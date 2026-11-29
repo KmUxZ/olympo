@@ -38,6 +38,7 @@ export async function settingsOf(companyId: string) {
     extraRules: (r.extra_rules as string) ?? '',
     model: (r.model as string) ?? 'claude-opus-5-5',
     createOrders: (r.create_orders as boolean) ?? true,
+    dataRequest: (r.data_request as string) ?? '',
     orderDestination: ((r.order_destination as string) === 'formulario' ? 'formulario' : 'hermes') as 'hermes' | 'formulario',
     formHomeUrl: (r.form_home_url as string) ?? '',
     formOfficeUrl: (r.form_office_url as string) ?? '',
@@ -70,7 +71,7 @@ async function knowledgeOf(companyId: string): Promise<{ k: Knowledge; model: st
     hermes,
     form,
     k: {
-      assistantName: s.assistantName, companyName: company.name, about: s.businessAbout, tone: s.tone, shipping: s.shippingPolicy, payment: s.paymentPolicy, rules: s.extraRules,
+      assistantName: s.assistantName, companyName: company.name, about: s.businessAbout, tone: s.tone, shipping: s.shippingPolicy, payment: s.paymentPolicy, rules: s.extraRules, dataRequest: s.dataRequest,
       canCreateOrders: s.createOrders && (s.orderDestination === 'formulario' ? Boolean(form) : hermes), products: products.rows, faqs: faqs.rows,
       orderMode: s.orderDestination, categories, officePickup: Boolean(form?.officeId),
     },

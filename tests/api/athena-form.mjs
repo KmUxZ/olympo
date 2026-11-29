@@ -154,6 +154,14 @@ await call('POST', '/api/athena/simulate', sup, { text: 'sí', conversationId: s
 d = await conv(s.conversationId);
 check('una conversación de prueba no escribe en el formulario', posts.length === n && d.conversation.orderCode === 'PRUEBA' && d.messages.some((m) => m.role === 'sistema' && m.body.includes('no se envió')), d.conversation);
 
+// ── Mensaje para pedir los datos ──
+const promptNow = () => seen.at(-1).system[0].text;
+check('por defecto pide los datos en un solo mensaje, con domicilio u oficina', promptNow().includes('<mensaje_de_datos>') && promptNow().includes('• Nombre completo') && promptNow().includes('• Barrio y un punto de referencia') && promptNow().includes('oficina de Interrapidísimo'), promptNow().slice(-1500));
+await call('PUT', '/api/athena/settings', adm, { ...settings, orderDestination: 'formulario', dataRequest: 'Regálame:\n1. Nombre\n2. Ciudad\n3. Dirección y barrio' });
+await say('3007770020', 'hola');
+check('si la empresa escribe su propio mensaje, se usa ese', promptNow().includes('Regálame:\n1. Nombre\n2. Ciudad\n3. Dirección y barrio') && !promptNow().includes('• Nombre completo'), promptNow().slice(-900));
+check('guardar otros ajustes no borra el mensaje', (await call('PUT', '/api/athena/settings', adm, { ...settings, orderDestination: 'formulario' })).status === 200 && (await call('GET', '/api/athena/settings', adm)).json.settings.dataRequest.startsWith('Regálame:'));
+
 // ── Volver a Hermes ──
 await call('PUT', '/api/athena/settings', adm, { ...settings, orderDestination: 'hermes' });
 r = await call('GET', '/api/athena/settings', adm);

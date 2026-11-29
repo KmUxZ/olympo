@@ -12,6 +12,8 @@ export interface Knowledge {
   shipping: string;
   payment: string;
   rules: string;
+  /** Mensaje con el que pide los datos del pedido. Vacío = el mensaje por defecto. */
+  dataRequest: string;
   canCreateOrders: boolean;
   /** A dónde va la venta: pedido en Hermes o formulario de Google del equipo. */
   orderMode: 'hermes' | 'formulario';
@@ -36,6 +38,14 @@ export interface BrainOutput { reply: string; mode: 'ia' | 'guion'; usage?: { in
 export const aiReady = (): boolean => Boolean(process.env.ANTHROPIC_API_KEY?.startsWith('sk-ant-') || process.env.ANTHROPIC_AUTH_TOKEN);
 
 const money = (n: number) => `$${n.toLocaleString('es-CO')}`;
+
+/** El mensaje con el que se piden los datos de una vez: el que escribió la empresa o uno por defecto según a dónde va la venta. */
+export function dataRequestOf(k: Knowledge): string {
+  if (k.dataRequest.trim()) return k.dataRequest.trim();
+  const lines = ['Para dejar tu pedido listo, regálame estos datos:', '', '• Nombre completo', '• Ciudad y departamento', '• Dirección (calle o carrera y número)', '• Barrio y un punto de referencia'];
+  if (k.orderMode === 'formulario' && k.officePickup) lines.push('', '¿Te lo enviamos a tu dirección o prefieres recogerlo en una oficina de Interrapidísimo?');
+  return lines.join('\n');
+}
 
 /** Qué datos reunir cuando la venta se registra en el formulario del equipo. */
 const FORM_NEEDS = (k: Knowledge) => `- Necesitas: nombre completo; qué productos, cantidades y tallas; el valor total según el catálogo; la ciudad; y cómo lo recibe. El teléfono ya lo tienes: es el número desde el que escribe. Si da un segundo celular, guárdalo en celular2.
@@ -86,7 +96,11 @@ Cómo responder:
 
 Cómo tomar un pedido:
 ${k.orderMode === 'formulario' ? FORM_NEEDS(k) : `- Necesitas: nombre completo, dirección con nomenclatura (por ejemplo "Calle 10 # 5-20 apto 201"), barrio, ciudad, qué productos y cantidades, y el valor total según el catálogo. El teléfono ya lo tienes: es el número desde el que escribe.`}
-- Cada vez que el cliente te dé alguno de esos datos, guárdalo con guardar_datos. La herramienta te dice qué falta o qué está mal en la dirección; pídeselo al cliente con naturalidad, de a una cosa.
+- Cuando el cliente diga que quiere comprar, pídele los datos que falten en UN solo mensaje, con este texto (quita de la lista lo que ya te haya dado):
+<mensaje_de_datos>
+${dataRequestOf(k)}
+</mensaje_de_datos>
+- Cada vez que el cliente te dé alguno de esos datos, guárdalo con guardar_datos. La herramienta te dice qué falta o qué está mal; después del mensaje de datos, pregunta solo por eso, de a una cosa y con naturalidad, sin volver a mandar la lista completa.
 - Antes de crear el pedido, repítele al cliente el resumen (productos, total, dirección) y espera a que diga que sí.
 - ${k.canCreateOrders ? 'Con su confirmación, usa crear_pedido. Si la herramienta devuelve un problema, resuélvelo con el cliente o pásalo a una persona.' : 'Con su confirmación, usa pasar_a_humano con el motivo "Pedido listo para crear": una persona del equipo lo registra.'}
 - ${k.orderMode === 'formulario' ? 'Después de registrar el pedido, avísale que quedó anotado y que el equipo de despachos le escribe con la guía.' : 'Después de crear el pedido, avísale que recibirá un mensaje de confirmación del área de despachos.'}
