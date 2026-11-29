@@ -16,6 +16,8 @@ export interface Conversation {
   phone: string;
   customer_name: string;
   is_test: boolean;
+  /** Conversación real leída de Pancake en modo sombra: Athena prepara respuestas pero no se envía nada. */
+  is_shadow: boolean;
   status: 'bot' | 'humano' | 'cerrada';
   attention: boolean;
   draft: Draft;
@@ -80,6 +82,12 @@ async function knowledgeOf(companyId: string): Promise<{ k: Knowledge; model: st
 }
 
 export async function addMessage(c: { id: string; company_id: string }, role: 'cliente' | 'athena' | 'persona' | 'sistema', body: string, sender = '', meta: Record<string, unknown> = {}): Promise<void> {
+  // En sombra, lo que Athena habría dicho se guarda con la hora del turno del cliente, para que quede en su lugar de la conversación.
+  const clock = (c as { shadowClock?: { t: number } }).shadowClock;
+  if (clock) {
+    await db.query(`INSERT INTO athena_messages (company_id, conversation_id, role, body, sender, meta, created_at) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7)`, [c.company_id, c.id, role, body, sender, JSON.stringify(meta), new Date(clock.t++)]);
+    return;
+  }
   await db.query(`INSERT INTO athena_messages (company_id, conversation_id, role, body, sender, meta) VALUES ($1, $2, $3, $4, $5, $6::jsonb)`, [c.company_id, c.id, role, body, sender, JSON.stringify(meta)]);
   await db.query(`UPDATE athena_conversations SET last_message_at = now() WHERE id = $1`, [c.id]);
 }
@@ -99,6 +107,11 @@ export async function openConversation(companyId: string, rawPhone: string, name
 }
 
 export async function handoff(c: Conversation, reason: string, by = 'Athena'): Promise<void> {
+  if (c.is_shadow) {
+    // La conversación real ya la lleva una persona: solo se anota qué habría hecho Athena.
+    await addMessage(c, 'sistema', `En sombra: ${by} habría pasado la conversación a una persona. Motivo: ${reason}`);
+    return;
+  }
   if (c.status !== 'bot') return;
   await db.query(`UPDATE athena_conversations SET status = 'humano', attention = true, handoff_reason = $2 WHERE id = $1`, [c.id, reason]);
   c.status = 'humano';
@@ -169,11 +182,13 @@ function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: n
       if (form && canCreate) {
         try {
           // Las conversaciones de prueba no escriben en el formulario real: se comprueba todo y se muestra qué se enviaría.
-          const sale = await sendSale(form, c.phone, d, c.is_test, shipping);
-          c.order_code = c.is_test ? 'PRUEBA' : 'FORMULARIO';
+          // Ni las pruebas ni la sombra escriben en el formulario real.
+          const dry = c.is_test || c.is_shadow;
+          const sale = await sendSale(form, c.phone, d, dry, shipping);
+          c.order_code = c.is_shadow ? 'SOMBRA' : c.is_test ? 'PRUEBA' : 'FORMULARIO';
           await db.query(`UPDATE athena_conversations SET order_code = $2 WHERE id = $1`, [c.id, c.order_code]);
-          await addMessage(c, 'sistema', c.is_test
-            ? `Prueba: aquí Athena registraría la venta en el formulario de ${sale.form === 'oficina' ? 'oficina' : 'País y Bogotá'} (${sale.summary}). El formulario se leyó y la respuesta es válida; no se envió.`
+          await addMessage(c, 'sistema', dry
+            ? `${c.is_shadow ? 'En sombra' : 'Prueba'}: aquí Athena registraría la venta en el formulario de ${sale.form === 'oficina' ? 'oficina' : 'País y Bogotá'} (${sale.summary}). El formulario se leyó y la respuesta es válida; no se envió.`
             : `Athena registró la venta en el formulario de ${sale.form === 'oficina' ? 'oficina' : 'País y Bogotá'} (${sale.summary}).`);
           return 'Pedido registrado. Dile al cliente que su pedido quedó anotado y que el equipo de despachos le escribe con la guía.';
         } catch (err) {
@@ -198,9 +213,9 @@ function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: n
         return 'No se puede crear el pedido para este cliente. La conversación se pasó a una persona: dile al cliente que alguien del equipo le escribe, sin dar más detalles.';
       }
       if (pre.errors.length) return `No se puede crear: ${pre.errors.join(' ')}`;
-      if (c.is_test) {
-        // Las pruebas no crean pedidos reales en Hermes ni le escriben a nadie.
-        await addMessage(c, 'sistema', `Prueba: aquí Athena crearía el pedido en Hermes (${d.productos} · $${(d.total ?? 0).toLocaleString('es-CO')} · ${pre.fullAddress}, ${d.ciudad}).`);
+      if (c.is_test || c.is_shadow) {
+        // Ni las pruebas ni la sombra crean pedidos reales en Hermes ni le escriben a nadie.
+        await addMessage(c, 'sistema', `${c.is_shadow ? 'En sombra' : 'Prueba'}: aquí Athena crearía el pedido en Hermes (${d.productos} · $${(d.total ?? 0).toLocaleString('es-CO')} · ${pre.fullAddress}, ${d.ciudad}).`);
         c.order_code = 'PRUEBA';
         await db.query(`UPDATE athena_conversations SET order_code = 'PRUEBA' WHERE id = $1`, [c.id]);
         return 'Pedido creado (número de prueba). Avísale al cliente que recibirá la confirmación de despachos.';
@@ -224,7 +239,7 @@ function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: n
       const sent = await db.query(`SELECT 1 FROM athena_messages WHERE conversation_id = $1 AND meta->>'product' = $2 LIMIT 1`, [c.id, name]);
       if (sent.rows.length) return `Ya le enviaste las fotos de ${name} en esta conversación. No las mandes otra vez.`;
       const images = rows.filter((r) => r.name === name).map((r) => r.id);
-      await addMessage(c, 'athena', `[${images.length} foto${images.length === 1 ? '' : 's'} de ${name}]`, assistantName, { mode: 'ia', images, product: name });
+      await addMessage(c, 'athena', `[${images.length} foto${images.length === 1 ? '' : 's'} de ${name}]`, assistantName, { mode: 'ia', images, product: name, ...(c.is_shadow ? { shadow: true } : {}) });
       return `Se enviaron ${images.length} foto(s) de ${name}. Sigue la conversación sin describirlas una por una.`;
     },
     async pasar_a_humano(reason) {
@@ -272,6 +287,35 @@ export function handleInbound(companyId: string, conversationId: string, text: s
       // Si Athena falla no se le inventa nada al cliente: la conversación pasa a una persona.
       await handoff(c, `Athena no pudo responder (${(err as Error).message.slice(0, 120)})`, 'El sistema');
       return { answered: false, mode: 'error' };
+    }
+  });
+}
+
+/**
+ * Modo sombra: prepara la respuesta que Athena habría dado al turno del cliente que terminó en `at`, con la conversación
+ * real como contexto (lo que escribió el cliente y lo que respondió la persona del equipo). No envía nada a nadie.
+ */
+export function shadowReply(companyId: string, conversationId: string, at: Date): Promise<boolean> {
+  return inOrder(conversationId, async () => {
+    const c = await getConversation(companyId, conversationId);
+    if (!c || !c.is_shadow || !aiReady()) return false;
+    const turn = at.toISOString();
+    const done = await db.query(`SELECT 1 FROM athena_messages WHERE conversation_id = $1 AND role = 'athena' AND meta->>'turn' = $2 LIMIT 1`, [c.id, turn]);
+    if (done.rows.length) return false;
+    (c as Conversation & { shadowClock?: { t: number } }).shadowClock = { t: at.getTime() + 1 };
+    const { k, model, hermes, form } = await knowledgeOf(companyId);
+    const tools = toolsFor(c, hermes, k.canCreateOrders, priceFloor(k.products), form, k.categories, k.shippingCost, k.assistantName);
+    // Las sugerencias anteriores de Athena no cuentan como historia: nunca se le enviaron al cliente.
+    const history = (await db.query(`SELECT role, body FROM athena_messages WHERE conversation_id = $1 AND role IN ('cliente', 'persona') AND created_at <= $2 ORDER BY created_at, id`, [c.id, at])).rows as Turn[];
+    const state = `Teléfono del cliente: ${c.phone || 'no disponible'}\nDatos guardados: ${JSON.stringify(c.draft)}\n${c.order_code ? `Pedido ya registrado: ${c.order_code}` : 'Aún no hay pedido creado.'}`;
+    try {
+      const out = await replyWithAI(k, model, history, state, tools);
+      if (!out.reply) return false;
+      await addMessage(c, 'athena', out.reply, k.assistantName, { mode: 'ia', shadow: true, turn, ...(out.usage ? { usage: out.usage } : {}) });
+      return true;
+    } catch (err) {
+      await addMessage(c, 'sistema', `En sombra: Athena no pudo preparar la respuesta (${(err as Error).message.slice(0, 120)}).`, '', { turn });
+      return false;
     }
   });
 }

@@ -8,6 +8,9 @@ import { aiReady } from './brain.ts';
 import { checkForms } from './form-orders.ts';
 import { FormError, isFormUrl, resolveFormId } from './gforms.ts';
 import * as engine from './engine.ts';
+import * as shadow from './shadow.ts';
+import * as pancake from '../hermes/pancake.ts';
+import { encryptSecret } from '../core/secrets.ts';
 
 const idParam = z.object({ id: z.uuid() });
 const MODELS = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'] as const;
@@ -167,12 +170,14 @@ export function athenaRoutes(app: FastifyInstance): void {
 
   // ───────── Conversaciones ─────────
   app.get('/api/athena/conversations', guard('admin', 'supervisor'), async (req) => {
-    const q = parse(z.object({ view: z.enum(['persona', 'bot', 'cerrada', 'prueba']).optional(), q: z.string().trim().max(80).optional() }), req.query);
+    const q = parse(z.object({ view: z.enum(['persona', 'bot', 'cerrada', 'prueba', 'sombra']).optional(), q: z.string().trim().max(80).optional() }), req.query);
     const params: unknown[] = [req.ctx.companyId];
     let where = '';
     if (q.view === 'prueba') where += ' AND c.is_test';
+    else if (q.view === 'sombra') where += ' AND c.is_shadow';
     else {
-      where += ' AND NOT c.is_test';
+      // Las conversaciones en sombra las lleva el equipo en Pancake: no entran en las bandejas de Athena.
+      where += ' AND NOT c.is_test AND NOT c.is_shadow';
       if (q.view === 'persona') where += ` AND c.status = 'humano'`;
       if (q.view === 'bot') where += ` AND c.status = 'bot'`;
       if (q.view === 'cerrada') where += ` AND c.status = 'cerrada'`;
@@ -183,7 +188,7 @@ export function athenaRoutes(app: FastifyInstance): void {
     }
     const [list, counts] = await Promise.all([
       db.query(
-        `SELECT c.id, c.phone, c.customer_name AS "customerName", c.is_test AS "isTest", c.status, c.attention, c.handoff_reason AS "handoffReason", c.taken_by AS "takenBy",
+        `SELECT c.id, c.phone, c.customer_name AS "customerName", c.is_test AS "isTest", c.is_shadow AS "isShadow", c.status, c.attention, c.handoff_reason AS "handoffReason", c.taken_by AS "takenBy",
                 c.order_code AS "orderCode", c.last_message_at AS "lastMessageAt",
                 m.body AS "lastBody", m.role AS "lastRole"
            FROM athena_conversations c
@@ -193,11 +198,12 @@ export function athenaRoutes(app: FastifyInstance): void {
         params,
       ),
       db.query(
-        `SELECT (count(*) FILTER (WHERE NOT is_test AND status = 'humano'))::int AS persona,
-                (count(*) FILTER (WHERE NOT is_test AND attention))::int AS attention,
-                (count(*) FILTER (WHERE NOT is_test AND status = 'bot'))::int AS bot,
-                (count(*) FILTER (WHERE NOT is_test AND order_code <> ''))::int AS orders,
-                (count(*) FILTER (WHERE NOT is_test))::int AS total,
+        `SELECT (count(*) FILTER (WHERE NOT is_test AND NOT is_shadow AND status = 'humano'))::int AS persona,
+                (count(*) FILTER (WHERE NOT is_test AND NOT is_shadow AND attention))::int AS attention,
+                (count(*) FILTER (WHERE NOT is_test AND NOT is_shadow AND status = 'bot'))::int AS bot,
+                (count(*) FILTER (WHERE NOT is_test AND NOT is_shadow AND order_code <> ''))::int AS orders,
+                (count(*) FILTER (WHERE NOT is_test AND NOT is_shadow))::int AS total,
+                (count(*) FILTER (WHERE is_shadow))::int AS shadow,
                 (count(*) FILTER (WHERE is_test))::int AS tests
            FROM athena_conversations WHERE company_id = $1`,
         [req.ctx.companyId],
@@ -215,12 +221,53 @@ export function athenaRoutes(app: FastifyInstance): void {
     const raw = c as unknown as Record<string, unknown>;
     return {
       conversation: {
-        id: c.id, phone: c.phone, customerName: c.customer_name, isTest: c.is_test, status: c.status, attention: c.attention, handoffReason: raw.handoff_reason, takenBy: raw.taken_by,
+        id: c.id, phone: c.phone, customerName: c.customer_name, isTest: c.is_test, isShadow: c.is_shadow, status: c.status, attention: c.attention, handoffReason: raw.handoff_reason, takenBy: raw.taken_by,
         draft: c.draft, orderId: c.order_id, orderCode: c.order_code,
       },
       messages: messages.rows,
     };
   });
+
+  // ───────── Modo sombra ─────────
+  const shadowState = async (companyId: string) => {
+    const { rows } = await db.query(
+      `SELECT pancake_page_id AS "pageId", (pancake_token IS NOT NULL) AS "hasToken", shadow_enabled AS enabled, shadow_since AS since, shadow_checked_at AS "checkedAt",
+              shadow_status AS status, shadow_daily_limit AS "dailyLimit",
+              (SELECT count(*)::int FROM athena_conversations c WHERE c.company_id = s.company_id AND c.is_shadow AND c.created_at >= date_trunc('day', now())) AS today,
+              (SELECT count(*)::int FROM athena_conversations c WHERE c.company_id = s.company_id AND c.is_shadow) AS total
+         FROM athena_settings s WHERE s.company_id = $1`,
+      [companyId],
+    );
+    return rows[0] ?? { pageId: '', hasToken: false, enabled: false, since: null, checkedAt: null, status: '', dailyLimit: 50, today: 0, total: 0 };
+  };
+  app.get('/api/athena/shadow', guard('admin', 'supervisor'), async (req) => ({ ...(await shadowState(req.ctx.companyId)), aiReady: aiReady() }));
+
+  /** Conecta la página (solo lectura) y enciende o apaga la sombra. El token se comprueba contra Pancake antes de guardarlo. */
+  app.put('/api/athena/shadow', guard('admin'), async (req) => {
+    const b = parse(z.object({ pageId: z.string().trim().min(3).max(80), token: z.string().trim().min(10).max(500).optional(), enabled: z.boolean(), dailyLimit: z.number().int().min(1).max(500).default(50) }), req.body);
+    const prev = await db.query<{ pancake_page_id: string; pancake_token: string | null; shadow_enabled: boolean }>(`SELECT pancake_page_id, pancake_token, shadow_enabled FROM athena_settings WHERE company_id = $1`, [req.ctx.companyId]);
+    const samePage = prev.rows[0]?.pancake_page_id === b.pageId;
+    if (!b.token && !(samePage && prev.rows[0]?.pancake_token)) throw badRequest('Pega el token de esa página de Pancake.', 'falta_token');
+    if (b.token) {
+      const check = await pancake.checkConnection({ pageId: b.pageId, token: b.token });
+      if (!check.ok) throw badRequest(check.error ?? 'Pancake no aceptó la conexión.', 'pancake_rechazo');
+    }
+    if (b.enabled && !aiReady()) throw badRequest('La IA no está conectada: sin ella Athena no puede preparar respuestas.', 'sin_ia');
+    const turningOn = b.enabled && !(prev.rows[0]?.shadow_enabled && samePage);
+    await db.query(
+      `INSERT INTO athena_settings (company_id, pancake_page_id, pancake_token, shadow_enabled, shadow_daily_limit, shadow_since, shadow_cursor, shadow_status)
+       VALUES ($1, $2, $3, $4, $5, CASE WHEN $6 THEN now() END, CASE WHEN $6 THEN now() END, '')
+       ON CONFLICT (company_id) DO UPDATE SET pancake_page_id = $2, pancake_token = COALESCE($3, athena_settings.pancake_token), shadow_enabled = $4, shadow_daily_limit = $5,
+         shadow_since = CASE WHEN $6 THEN now() ELSE athena_settings.shadow_since END, shadow_cursor = CASE WHEN $6 THEN now() ELSE athena_settings.shadow_cursor END,
+         shadow_status = CASE WHEN $6 THEN '' ELSE athena_settings.shadow_status END`,
+      [req.ctx.companyId, b.pageId, b.token ? encryptSecret(b.token) : null, b.enabled, b.dailyLimit, turningOn],
+    );
+    await auditBy(req.ctx, { action: 'athena.sombra', entityType: 'empresa', entityId: req.ctx.companyId, summary: b.enabled ? `Encendió el modo sombra de Athena en la página ${b.pageId}` : 'Apagó el modo sombra de Athena' });
+    return shadowState(req.ctx.companyId);
+  });
+
+  /** Lee la página ahora, sin esperar a la consulta de cada minuto. */
+  app.post('/api/athena/shadow/poll', guard('admin', 'supervisor'), async (req) => ({ ...(await shadow.pollCompany(req.ctx.companyId)), state: await shadowState(req.ctx.companyId) }));
 
   /** Una persona escribe en la conversación. Al hacerlo la toma: Athena deja de responder ahí. */
   app.post('/api/athena/conversations/:id/message', guard('admin', 'supervisor'), async (req) => {
@@ -228,6 +275,7 @@ export function athenaRoutes(app: FastifyInstance): void {
     const b = parse(z.object({ body: z.string().trim().min(1).max(1500) }), req.body);
     const c = await engine.getConversation(req.ctx.companyId, id);
     if (!c) throw notFound('Conversación no encontrada.');
+    if (c.is_shadow) throw badRequest('Esta conversación es de solo lectura: la atiende el equipo en Pancake.', 'solo_lectura');
     const { driver } = await engine.settingsOf(req.ctx.companyId);
     // El envío real se conecta cuando se configure el número; hasta entonces queda registrado como simulado.
     await engine.addMessage(c, 'persona', b.body, req.ctx.name, { status: c.is_test || driver === 'simulado' ? 'simulado' : 'pendiente_de_canal' });
@@ -241,6 +289,7 @@ export function athenaRoutes(app: FastifyInstance): void {
     const b = parse(z.object({ human: z.boolean() }), req.body);
     const c = await engine.getConversation(req.ctx.companyId, id);
     if (!c) throw notFound('Conversación no encontrada.');
+    if (c.is_shadow) throw badRequest('Esta conversación es de solo lectura: la atiende el equipo en Pancake.', 'solo_lectura');
     if (b.human) {
       await db.query(`UPDATE athena_conversations SET status = 'humano', taken_by = $2 WHERE id = $1`, [id, req.ctx.name]);
       await engine.addMessage(c, 'sistema', `${req.ctx.name} tomó la conversación.`);

@@ -8,15 +8,15 @@ import { fmtTime } from '../../lib/format';
 import { Badge, Empty, ErrorNote, Freshness, Loading } from '../../components/ui';
 import { Icon } from '../../components/Icon';
 
-interface Row { id: string; phone: string; customerName: string; isTest: boolean; status: 'bot' | 'humano' | 'cerrada'; attention: boolean; handoffReason: string; takenBy: string; orderCode: string; lastMessageAt: string; lastBody: string | null; lastRole: string | null }
-interface Counts { persona: number; attention: number; bot: number; orders: number; total: number; tests: number }
+interface Row { id: string; phone: string; customerName: string; isTest: boolean; isShadow: boolean; status: 'bot' | 'humano' | 'cerrada'; attention: boolean; handoffReason: string; takenBy: string; orderCode: string; lastMessageAt: string; lastBody: string | null; lastRole: string | null }
+interface Counts { shadow: number; persona: number; attention: number; bot: number; orders: number; total: number; tests: number }
 interface Msg { id: string; role: 'cliente' | 'athena' | 'persona' | 'sistema'; body: string; sender: string; meta: { mode?: 'ia' | 'guion'; images?: string[] }; createdAt: string }
 interface Detail {
-  conversation: { id: string; phone: string; customerName: string; isTest: boolean; status: 'bot' | 'humano' | 'cerrada'; attention: boolean; handoffReason: string; takenBy: string; orderCode: string; draft: Record<string, string | number> };
+  conversation: { id: string; phone: string; customerName: string; isTest: boolean; isShadow: boolean; status: 'bot' | 'humano' | 'cerrada'; attention: boolean; handoffReason: string; takenBy: string; orderCode: string; draft: Record<string, string | number> };
   messages: Msg[];
 }
 
-const TABS: [string, string][] = [['', 'Todas'], ['persona', 'Con una persona'], ['bot', 'Con Athena'], ['cerrada', 'Cerradas'], ['prueba', 'Pruebas']];
+const TABS: [string, string][] = [['', 'Todas'], ['persona', 'Con una persona'], ['bot', 'Con Athena'], ['cerrada', 'Cerradas'], ['prueba', 'Pruebas'], ['sombra', 'Sombra']];
 const STATUS: Record<string, { label: string; tone: string }> = { bot: { label: 'La lleva Athena', tone: 'ok' }, humano: { label: 'La lleva una persona', tone: 'warn' }, cerrada: { label: 'Cerrada', tone: '' } };
 const DRAFT_LABEL: [string, string][] = [['nombre', 'Nombre'], ['productos', 'Productos'], ['total', 'Valor'], ['direccion', 'Dirección'], ['barrio', 'Barrio'], ['ciudad', 'Ciudad'], ['indicaciones', 'Indicaciones']];
 const initials = (name: string) => name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]?.toUpperCase()).join('') || '?';
@@ -87,7 +87,7 @@ export function AthenaChats() {
             <div className="chips" role="tablist">
               {TABS.map(([v, label]) => (
                 <button key={v} role="tab" aria-selected={view === v} onClick={() => setView(v)}>
-                  {label}{v === 'persona' && counts?.persona ? <em> {counts.persona}</em> : v === 'prueba' && counts?.tests ? <em> {counts.tests}</em> : null}
+                  {label}{v === 'persona' && counts?.persona ? <em> {counts.persona}</em> : v === 'prueba' && counts?.tests ? <em> {counts.tests}</em> : v === 'sombra' && counts?.shadow ? <em> {counts.shadow}</em> : null}
                 </button>
               ))}
             </div>
@@ -100,15 +100,18 @@ export function AthenaChats() {
                   <span className="inbox-item-top"><strong>{c.customerName || c.phone}</strong><time>{fmtTime(c.lastMessageAt)}</time></span>
                   <span className="inbox-item-snippet">{c.lastBody ? <>{c.lastRole === 'athena' ? 'Athena: ' : c.lastRole === 'persona' ? 'Equipo: ' : ''}{c.lastBody}</> : 'Sin mensajes'}</span>
                   <span className="inbox-item-tags">
-                    <span className={`badge ${c.attention ? 'danger' : STATUS[c.status].tone}`}>{c.attention ? 'Te espera' : STATUS[c.status].label}</span>
-                    {c.orderCode && <span className="xs muted">Pedido {c.orderCode}</span>}
+                    {c.isShadow
+                      ? <span className="badge info">La atiende el equipo</span>
+                      : <span className={`badge ${c.attention ? 'danger' : STATUS[c.status].tone}`}>{c.attention ? 'Te espera' : STATUS[c.status].label}</span>}
+                    {c.orderCode && !c.isShadow && <span className="xs muted">Pedido {c.orderCode}</span>}
                     {c.isTest && <span className="xs muted">· prueba</span>}
+                    {c.isShadow && <span className="xs muted">· sombra</span>}
                   </span>
                 </span>
               </button>
             )) : (
               <Empty>
-                {view === 'prueba' ? 'Aún no hay pruebas. Pulsa «Probar Athena» y escribe como si fueras un cliente.' : search ? 'Ninguna conversación coincide.' : 'Aún no hay conversaciones con clientes. Llegarán aquí cuando se conecte el número de WhatsApp; mientras tanto puedes probar Athena.'}
+                {view === 'sombra' ? 'Aún no hay conversaciones en sombra. Se enciende en Ajustes de Athena → Modo sombra; después aparecen aquí las conversaciones nuevas de esa página.' : view === 'prueba' ? 'Aún no hay pruebas. Pulsa «Probar Athena» y escribe como si fueras un cliente.' : search ? 'Ninguna conversación coincide.' : 'Aún no hay conversaciones con clientes. Llegarán aquí cuando se conecte el número de WhatsApp; mientras tanto puedes probar Athena.'}
               </Empty>
             )}
           </div>
@@ -151,23 +154,25 @@ function Thread({ id, agent, onChanged }: { id: string; agent: string; onChanged
   const { conversation: c, messages } = detail.data;
   const draft = DRAFT_LABEL.filter(([k]) => c.draft[k] !== undefined && c.draft[k] !== '');
 
+  const agentName = [...messages].reverse().find((m) => m.role === 'athena')?.sender || 'Athena';
   return (
     <>
       <section className="inbox-thread" aria-label={`Conversación con ${c.customerName || c.phone}`}>
         <header className="thread-head">
           <div>
             <strong>{c.customerName || 'Cliente sin nombre'}</strong>
-            <div className="xs muted">{c.phone}{c.isTest ? ' · conversación de prueba' : ''}</div>
+            <div className="xs muted">{c.phone}{c.isTest ? ' · conversación de prueba' : ''}{c.isShadow ? ' · conversación real, en sombra' : ''}</div>
           </div>
           <div className="actions">
-            <Badge tone={STATUS[c.status].tone}>{STATUS[c.status].label}{c.takenBy ? ` · ${c.takenBy}` : ''}</Badge>
-            {c.status === 'bot' && <button className="btn sm" disabled={busy} onClick={() => void run(() => api('POST', `/api/athena/conversations/${id}/takeover`, { human: true }))} title="Athena dejará de responder aquí hasta que se la devuelvas">Tomar la conversación</button>}
-            {c.status === 'humano' && <button className="btn sm primary" disabled={busy} onClick={() => void run(() => api('POST', `/api/athena/conversations/${id}/takeover`, { human: false }))} title="Athena volverá a responder en esta conversación">Devolver a Athena</button>}
-            {c.status !== 'cerrada' && <button className="btn sm" disabled={busy} onClick={() => void run(() => api('POST', `/api/athena/conversations/${id}/close`))}>Cerrar</button>}
+            {c.isShadow ? <Badge tone="info">Solo lectura</Badge> : <Badge tone={STATUS[c.status].tone}>{STATUS[c.status].label}{c.takenBy ? ` · ${c.takenBy}` : ''}</Badge>}
+            {!c.isShadow && c.status === 'bot' && <button className="btn sm" disabled={busy} onClick={() => void run(() => api('POST', `/api/athena/conversations/${id}/takeover`, { human: true }))} title="Athena dejará de responder aquí hasta que se la devuelvas">Tomar la conversación</button>}
+            {!c.isShadow && c.status === 'humano' && <button className="btn sm primary" disabled={busy} onClick={() => void run(() => api('POST', `/api/athena/conversations/${id}/takeover`, { human: false }))} title="Athena volverá a responder en esta conversación">Devolver a Athena</button>}
+            {!c.isShadow && c.status !== 'cerrada' && <button className="btn sm" disabled={busy} onClick={() => void run(() => api('POST', `/api/athena/conversations/${id}/close`))}>Cerrar</button>}
           </div>
         </header>
 
         {c.attention && <div className="thread-alert" role="status"><Icon name="alert" size={16} /> <span><strong>Te espera.</strong> {c.handoffReason}</span></div>}
+        {c.isShadow && <div className="thread-note">Esta conversación la atiende el equipo en Pancake. Los mensajes con borde punteado son lo que {agentName} <strong>habría respondido</strong>: no se le enviaron al cliente.</div>}
         {c.status === 'humano' && !c.attention && <div className="thread-note">La lleva una persona: Athena no responde aquí hasta que se la devuelvas.</div>}
         <ErrorNote error={error} />
 
@@ -175,9 +180,9 @@ function Thread({ id, agent, onChanged }: { id: string; agent: string; onChanged
           {messages.map((m) => m.role === 'sistema' ? (
             <div key={m.id} className="stream-event"><span>{m.body}</span><time>{fmtTime(m.createdAt)}</time></div>
           ) : (
-            <div key={m.id} className={`bubble ${m.role === 'cliente' ? 'in' : 'out'} ${m.role === 'persona' ? 'human' : ''}`}>
+            <div key={m.id} className={`bubble ${m.role === 'cliente' ? 'in' : 'out'} ${m.role === 'persona' ? 'human' : ''}`} style={c.isShadow && m.role === 'athena' ? { outline: '2px dashed var(--color-border-strong, #94a3b8)', outlineOffset: 2, opacity: 0.92 } : undefined}>
               <div className="bubble-meta">
-                {m.role === 'cliente' ? 'Cliente' : m.role === 'athena' ? `${m.sender || 'Athena'}${m.meta.mode === 'guion' ? ' · modo básico, sin IA' : ' · IA'}` : m.sender} · {fmtTime(m.createdAt)}
+                {m.role === 'cliente' ? 'Cliente' : m.role === 'athena' ? (c.isShadow ? `${m.sender || 'Athena'} habría respondido · no se envió` : `${m.sender || 'Athena'}${m.meta.mode === 'guion' ? ' · modo básico, sin IA' : ' · IA'}`) : c.isShadow ? `${m.sender} · respuesta real` : m.sender} · {fmtTime(m.createdAt)}
               </div>
               {m.meta.images?.length ? (
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(96px, 1fr))', gap: 6, marginTop: 4 }}>
@@ -188,10 +193,10 @@ function Thread({ id, agent, onChanged }: { id: string; agent: string; onChanged
           ))}
         </div>
 
-        <form className="composer" onSubmit={(e: FormEvent) => { e.preventDefault(); if (text.trim()) void run(() => api('POST', `/api/athena/conversations/${id}/message`, { body: text.trim() })).then(() => setText('')); }}>
+        {!c.isShadow && <form className="composer" onSubmit={(e: FormEvent) => { e.preventDefault(); if (text.trim()) void run(() => api('POST', `/api/athena/conversations/${id}/message`, { body: text.trim() })).then(() => setText('')); }}>
           <textarea aria-label="Escribir al cliente" value={text} onChange={(e) => setText(e.target.value)} placeholder={`Escribe como ${agent.split(' ')[0]}. Al enviar tomas la conversación y Athena deja de responder aquí.`} maxLength={1500} rows={2} />
           <button className="btn primary" disabled={busy || !text.trim()}>Enviar</button>
-        </form>
+        </form>}
         {c.isTest && (
           <div className="sim">
             <strong className="xs">Prueba · escribe lo que diría el cliente</strong>

@@ -1,0 +1,151 @@
+// Athena en modo sombra: lee las conversaciones reales de una página de Pancake y prepara la respuesta que daría,
+// sin enviar nada. Usa un Pancake imitado (4199), una IA imitada (4200) y un Google imitado (4192).
+// Uso: node athena-sombra.mjs <credenciales>
+import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { fileURLToPath } from 'node:url';
+const BASE = 'http://127.0.0.1:4100';
+const pass = /cuentas\): (\S+)/.exec(readFileSync(process.argv[2], 'utf8'))[1];
+let f = 0; const check = (n, c, x = '') => { console.log(`${c ? 'OK  ' : 'FAIL'} ${n} ${c ? '' : JSON.stringify(x).slice(0, 700)}`); if (!c) f++; };
+const call = async (m, p, c, b) => { const r = await fetch(BASE + p, { method: m, headers: { ...(m !== 'GET' && m !== 'DELETE' ? { 'content-type': 'application/json' } : {}), ...(c ? { cookie: c } : {}) }, body: m !== 'GET' && m !== 'DELETE' ? JSON.stringify(b ?? {}) : undefined }); return { status: r.status, json: await r.json().catch(() => ({})), cookie: r.headers.get('set-cookie')?.split(';')[0] }; };
+const login = async (who) => (await call('POST', '/api/auth/login', null, { email: `${who}@demo.olympo.test`, password: pass })).cookie;
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ── Pancake imitado ──
+const PAGE = 'waba_tienda', TOKEN = 'tok-sombra-1234567890';
+const stamp = (d = new Date()) => d.toISOString().replace('Z', '000'); // como Pancake: UTC, sin zona
+const convs = {}; const updated = {}; const writes = []; let seq = 0;
+createServer((req, res) => {
+  const url = new URL(req.url, 'http://x');
+  const reply = (status, json) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(json)); };
+  if (req.method !== 'GET') { writes.push(`${req.method} ${url.pathname}`); return reply(200, { success: true, id: 'x' }); }
+  if (url.searchParams.get('page_access_token') !== TOKEN) return reply(401, { success: false });
+  const m = /^\/(v1|v2)\/pages\/([^/]+)\/(users|conversations|conversations\/([^/]+)\/messages)$/.exec(url.pathname);
+  if (!m || m[2] !== PAGE) return reply(404, { success: false });
+  if (m[3] === 'users') return reply(200, { success: true, users: [] });
+  if (m[3] === 'conversations') {
+    const since = Number(url.searchParams.get('since')) * 1000;
+    return reply(200, { success: true, conversations: Object.entries(updated).filter(([, at]) => at.getTime() >= since).map(([id, at]) => ({ id, type: 'INBOX', updated_at: stamp(at) })) });
+  }
+  reply(200, { success: true, messages: convs[decodeURIComponent(m[4])] ?? [] });
+}).listen(4199, '127.0.0.1');
+/** Alguien escribe en la conversación real. `staff` = nombre de la persona del equipo, o nada si es el cliente. */
+const write = (conv, message, staff, at = new Date(), attachments) => {
+  (convs[conv] ??= []).unshift({ id: `m_${++seq}`, message, attachments, inserted_at: stamp(at), from: staff ? { admin_id: 'a1', admin_name: staff } : { id: 'cliente', name: 'Cliente' } });
+  updated[conv] = new Date();
+};
+
+// ── Google imitado ──
+const HOME = 'FORMULARIO-PAIS-DE-PRUEBA-0001';
+const posts = [];
+createServer((req, res) => {
+  let body = '';
+  req.on('data', (d) => (body += d));
+  req.on('end', () => {
+    if (req.method === 'GET' && req.url.startsWith(`/forms/d/e/${HOME}/viewform`)) { res.writeHead(200, { 'content-type': 'text/html' }); return res.end(readFileSync(fileURLToPath(new URL('../fixtures/form-pais.html', import.meta.url)), 'utf8')); }
+    if (req.method === 'POST') { posts.push(req.url); res.writeHead(200); return res.end('ok'); }
+    res.writeHead(404); res.end();
+  });
+}).listen(4192, '127.0.0.1');
+
+// ── IA imitada ──
+const seen = [];
+createServer((req, res) => {
+  let body = '';
+  req.on('data', (d) => (body += d));
+  req.on('end', () => {
+    const b = JSON.parse(body || '{}');
+    seen.push(b);
+    const msg = (content, stop) => ({ id: 'msg_test', type: 'message', role: 'assistant', model: 'claude-haiku-5-5', content, stop_reason: stop, stop_sequence: null, usage: { input_tokens: 100, output_tokens: 20 } });
+    const tool = (name, input) => msg([{ type: 'tool_use', id: `toolu_${seen.length}`, name, input }], 'tool_use');
+    const last = b.messages.at(-1);
+    res.setHeader('content-type', 'application/json');
+    if (Array.isArray(last.content) && last.content[0]?.type === 'tool_result') return res.end(JSON.stringify(msg([{ type: 'text', text: `RESULTADO: ${last.content[0].content}` }], 'end_turn')));
+    const said = b.messages.filter((x) => x.role === 'user' && typeof x.content === 'string' && !x.content.startsWith('<estado>')).at(-1)?.content ?? '';
+    const out = /^s[ií]$/i.test(said.trim()) ? tool('crear_pedido', {})
+      : /asesor/i.test(said) ? tool('pasar_a_humano', { motivo: 'El cliente pide una persona' })
+      : /cartagena/i.test(said) ? tool('guardar_datos', { nombre: 'Laura Gómez', productos: '5 camisetas', total: 99900, categoria: 'camisetas basicas', entrega: 'domicilio', ciudad: 'Cartagena', direccion: 'carrera 15 # 20-19', barrio: 'Remanso' })
+      : msg([{ type: 'text', text: `SUGERENCIA para: ${said}` }], 'end_turn');
+    res.end(JSON.stringify(out));
+  });
+}).listen(4200, '127.0.0.1');
+
+const adm = await login('admin'), sup = await login('supervisora'), v1 = await login('vendedora1');
+const conv = async (id) => (await call('GET', `/api/athena/conversations/${id}`, sup)).json;
+const shadowList = async () => (await call('GET', '/api/athena/conversations?view=sombra', sup)).json;
+const poll = async () => (await call('POST', '/api/athena/shadow/poll', sup, {})).json;
+const settings = { enabled: false, assistantName: 'Camila', businessAbout: 'Ropa.', tone: '', shippingPolicy: 'Todo el país.', paymentPolicy: 'Contraentrega.', extraRules: '', model: 'claude-haiku-5-5', createOrders: true };
+await call('PUT', '/api/athena/settings', adm, { ...settings, orderDestination: 'formulario', formHomeUrl: `https://docs.google.com/forms/d/e/${HOME}/viewform`, formSeller: 'asesora numero 4', formPage: 'tienda 35' });
+await call('POST', '/api/athena/products', sup, { name: 'Camisetas Básicas', price: 39900, offers: '5 x $99.900', category: 'Camisetas Basicas' });
+
+// ── Conexión ──
+let r = await call('GET', '/api/athena/shadow', sup);
+check('al empezar la sombra está apagada y sin página', r.status === 200 && r.json.enabled === false && r.json.hasToken === false && r.json.total === 0, r.json);
+check('la vendedora no ve ni cambia la sombra', (await call('GET', '/api/athena/shadow', v1)).status === 403 && (await call('PUT', '/api/athena/shadow', sup, { pageId: PAGE, token: TOKEN, enabled: true })).status === 403);
+check('sin token no se conecta', (await call('PUT', '/api/athena/shadow', adm, { pageId: PAGE, enabled: true })).json.error?.code === 'falta_token');
+check('un token que Pancake rechaza no se guarda', (await call('PUT', '/api/athena/shadow', adm, { pageId: PAGE, token: 'token-equivocado-123', enabled: true })).json.error?.code === 'pancake_rechazo' && (await call('GET', '/api/athena/shadow', adm)).json.hasToken === false);
+
+// Una conversación que ya venía de antes de encender la sombra.
+write(`${PAGE}_573001110000`, 'Hola, ya hice el pedido ayer', null, new Date(Date.now() - 3_600_000));
+await wait(1100);
+r = await call('PUT', '/api/athena/shadow', adm, { pageId: PAGE, token: TOKEN, enabled: true, dailyLimit: 2 });
+check('conecta la página y enciende la sombra, sin devolver el token', r.status === 200 && r.json.enabled === true && r.json.hasToken === true && r.json.pageId === PAGE && !JSON.stringify(r.json).includes(TOKEN), r.json);
+await wait(1100);
+write(`${PAGE}_573001110000`, 'y cuándo llega?', null);
+r = await poll();
+check('una conversación que empezó antes de la sombra no entra', r.status === 'ok' && r.suggestions === 0 && (await shadowList()).conversations.length === 0, r);
+
+// ── Conversación nueva ──
+const C1 = `${PAGE}_573001112233`;
+write(C1, '¡Hola! Quiero más información.', null);
+r = await poll();
+let list = (await shadowList()).conversations;
+check('una conversación nueva entra y Athena prepara su respuesta', r.suggestions === 1 && list.length === 1 && list[0].isShadow === true, [r, list]);
+let d = await conv(list[0].id);
+check('quedan el mensaje real del cliente y la sugerencia, marcada como no enviada', d.messages.length === 2 && d.messages[0].role === 'cliente' && d.messages[1].role === 'athena' && d.messages[1].meta.shadow === true && d.messages[1].body.includes('SUGERENCIA para: ¡Hola!'), d.messages);
+check('la sugerencia queda justo después del mensaje del cliente', new Date(d.messages[1].createdAt).getTime() - new Date(d.messages[0].createdAt).getTime() < 50, d.messages.map((m) => m.createdAt));
+check('consultar otra vez no repite la sugerencia', (await poll()).suggestions === 0 && (await conv(list[0].id)).messages.length === 2);
+
+// La vendedora responde con texto y fotos; el cliente sigue.
+write(C1, '5 camisetas por $99.900', 'Carolina');
+write(C1, null, 'Carolina', new Date(), [{ type: 'photo' }]);
+write(C1, 'soy de cartagena, carrera 15 # 20-19 barrio Remanso', null);
+r = await poll();
+d = await conv(list[0].id);
+const roles = d.messages.map((m) => m.role);
+check('la respuesta real de la vendedora queda guardada, fotos incluidas', d.messages.some((m) => m.role === 'persona' && m.sender === 'Carolina' && m.body === '5 camisetas por $99.900') && d.messages.some((m) => m.role === 'persona' && m.body === '[Foto o archivo]'), d.messages);
+check('Athena prepara una respuesta para el nuevo turno del cliente', r.suggestions === 1 && roles.join() === 'cliente,athena,persona,persona,cliente,athena' && /Los datos están completos/.test(d.messages.at(-1).body), roles);
+const sent = seen.at(-2).messages.filter((m) => typeof m.content === 'string' && !m.content.startsWith('<estado>'));
+check('Athena ve la conversación real, no sus propias sugerencias', sent.map((m) => m.role).join() === 'user,assistant,assistant,user' && sent[1].content === '5 camisetas por $99.900' && !sent.some((m) => m.content.includes('SUGERENCIA')), sent);
+
+// El cliente confirma: Athena registraría la venta, pero no escribe en el formulario.
+write(C1, 'sí', null);
+await poll();
+d = await conv(list[0].id);
+check('en sombra no registra la venta de verdad', posts.length === 0 && d.conversation.orderCode === 'SOMBRA' && d.messages.some((m) => m.role === 'sistema' && m.body.startsWith('En sombra: aquí Athena registraría la venta')), [posts, d.conversation.orderCode, d.messages.filter((m) => m.role === 'sistema')]);
+write(C1, 'quiero hablar con un asesor', null);
+await poll();
+d = await conv(list[0].id);
+check('en sombra no cambia quién lleva la conversación ni pide atención', d.conversation.status === 'bot' && d.conversation.attention === false && d.messages.some((m) => m.role === 'sistema' && m.body.includes('habría pasado la conversación a una persona')), d.conversation);
+check('nunca le escribe a Pancake', writes.length === 0, writes);
+
+// ── Solo lectura y separada de las bandejas ──
+check('no se puede escribir ni tomar una conversación en sombra', (await call('POST', `/api/athena/conversations/${list[0].id}/message`, sup, { body: 'hola' })).json.error?.code === 'solo_lectura' && (await call('POST', `/api/athena/conversations/${list[0].id}/takeover`, sup, { human: true })).json.error?.code === 'solo_lectura');
+r = await call('GET', '/api/athena/conversations', sup);
+check('la sombra no aparece en las bandejas normales ni en sus contadores', r.json.conversations.length === 0 && r.json.counts.total === 0 && r.json.counts.attention === 0 && r.json.counts.shadow === 1, r.json.counts);
+
+// ── Tope diario ──
+write(`${PAGE}_573001114444`, 'hola', null);
+write(`${PAGE}_573001115555`, 'hola', null);
+await poll();
+check('respeta el tope de conversaciones nuevas por día', (await shadowList()).conversations.length === 2 && (await call('GET', '/api/athena/shadow', sup)).json.today === 2, (await shadowList()).conversations.length);
+
+// ── Apagar ──
+r = await call('PUT', '/api/athena/shadow', adm, { pageId: PAGE, enabled: false });
+check('se apaga conservando la página y el token', r.json.enabled === false && r.json.hasToken === true);
+write(C1, 'siguen ahí?', null);
+r = await poll();
+check('apagada, no lee nada', r.status === 'apagado' && (await conv(list[0].id)).messages.at(-1).body !== 'siguen ahí?', r);
+
+console.log(f ? `\n${f} FALLARON` : '\nTODO OK');
+process.exit(f ? 1 : 0);

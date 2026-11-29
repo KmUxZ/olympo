@@ -61,6 +61,8 @@ export function AthenaSettings() {
         </div>
       </div>
 
+      <ShadowCard canEdit={canEdit} />
+
       <form className="card card-pad stack" onSubmit={save}>
         <ErrorNote error={error} />
         {!canEdit && <div className="alert info" role="status">Solo el administrador puede cambiar estos ajustes.</div>}
@@ -140,5 +142,68 @@ export function AthenaSettings() {
         {canEdit && <div className="actions"><button className="btn primary" disabled={busy}>{busy ? 'Guardando…' : 'Guardar ajustes'}</button>{saved && <span className="small" style={{ color: 'var(--color-ok)' }}>Guardado.</span>}</div>}
       </form>
     </>
+  );
+}
+
+interface Shadow { pageId: string; hasToken: boolean; enabled: boolean; since: string | null; checkedAt: string | null; status: string; dailyLimit: number; today: number; total: number; aiReady?: boolean }
+
+/** Modo sombra: Athena lee las conversaciones reales de una página y prepara lo que respondería, sin enviar nada. */
+function ShadowCard({ canEdit }: { canEdit: boolean }) {
+  const state = useApi<Shadow>('/api/athena/shadow', 60_000);
+  const [pageId, setPageId] = useState('');
+  const [token, setToken] = useState('');
+  const [limit, setLimit] = useState(50);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const s = state.data;
+  useEffect(() => {
+    if (s) { setPageId((v) => v || s.pageId); setLimit(s.dailyLimit); }
+  }, [s]);
+  if (!s) return state.error ? <ErrorNote error={state.error} /> : null;
+
+  async function run(action: () => Promise<unknown>, done: string) {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await action();
+      setToken('');
+      setNotice(done);
+      await state.reload();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  const save = (enabled: boolean) => run(() => api('PUT', '/api/athena/shadow', { pageId: pageId.trim(), ...(token.trim() ? { token: token.trim() } : {}), enabled, dailyLimit: limit }), enabled ? 'Modo sombra encendido. Las conversaciones nuevas de esa página aparecerán en Conversaciones → Sombra.' : 'Modo sombra apagado.');
+
+  return (
+    <div className="card card-pad stack">
+      <div className="row"><h3 className="grow">Modo sombra</h3>{s.enabled ? <Badge tone="ok">Encendido</Badge> : <Badge tone="plain">Apagado</Badge>}</div>
+      <p className="small muted" style={{ margin: 0 }}>
+        Athena lee las conversaciones reales de una página de Pancake y prepara la respuesta que daría, <strong>sin enviarla</strong>: no le escribe al cliente, no toca Pancake y no registra ventas.
+        Sirve para comparar lo que diría con lo que respondió tu equipo. Solo entran conversaciones que empiecen después de encenderlo.
+      </p>
+      <ErrorNote error={error} />
+      {notice && <div className="alert ok" role="status">{notice}</div>}
+      <fieldset disabled={!canEdit || busy} className="stack" style={{ border: 0, padding: 0, margin: 0 }}>
+        <div className="row" style={{ flexWrap: 'wrap', alignItems: 'flex-start' }}>
+          <div className="grow"><Field label="Identificador de la página en Pancake" hint="Ej.: waba_1133695733166225. Está en Pancake → Configuración de la página."><input maxLength={80} value={pageId} onChange={(e) => setPageId(e.target.value)} /></Field></div>
+          <div className="grow"><Field label="Token de esa página" hint={s.hasToken ? 'Ya hay uno guardado. Déjalo vacío para conservarlo.' : 'Se guarda cifrado y no se vuelve a mostrar.'}><input type="password" autoComplete="off" maxLength={500} value={token} onChange={(e) => setToken(e.target.value)} placeholder={s.hasToken ? '••••••••' : ''} /></Field></div>
+          <Field label="Conversaciones nuevas por día" hint="Tope para controlar el gasto de la IA."><input type="number" min={1} max={500} style={{ width: 120 }} value={limit} onChange={(e) => setLimit(Math.max(1, Math.min(500, Math.round(Number(e.target.value) || 1))))} /></Field>
+        </div>
+      </fieldset>
+      {s.enabled && <p className="small" style={{ margin: 0 }}>Hoy: <strong>{s.today}</strong> de {s.dailyLimit} conversaciones · {s.total} en total. {s.status}</p>}
+      {canEdit ? (
+        <div className="actions">
+          {s.enabled
+            ? <><button type="button" className="btn" disabled={busy} onClick={() => void save(true)}>Guardar cambios</button><button type="button" className="btn danger" disabled={busy} onClick={() => void save(false)}>Apagar</button></>
+            : <button type="button" className="btn primary" disabled={busy || !pageId.trim() || (!token.trim() && !s.hasToken)} onClick={() => void save(true)}>Encender modo sombra</button>}
+          {s.enabled && <button type="button" className="btn" disabled={busy} onClick={() => void run(() => api('POST', '/api/athena/shadow/poll', {}), 'Página consultada.')}>Consultar ahora</button>}
+        </div>
+      ) : <div className="alert info" role="status">Solo el administrador puede encender o apagar el modo sombra.</div>}
+    </div>
   );
 }

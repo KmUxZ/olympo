@@ -7,7 +7,9 @@ const call = async (m, p, auth, b) => { const r = await fetch(BASE + p, { method
 const ext = async (who) => (await call('POST', '/api/auth/login', null, { email: `${who}@demo.olympo.test`, password: pass, client: 'extension' })).json.token;
 const adm = (await call('POST', '/api/auth/login', null, { email: 'admin@demo.olympo.test', password: pass })).cookie;
 const t1 = await ext('vendedora1'), t2 = await ext('vendedora2');
-const minute = (ago) => new Date(Math.floor((Date.now() - ago * 60000) / 60000) * 60000).toISOString();
+// La hora de referencia se toma una sola vez: si el reloj cambia de minuto a mitad de la prueba, «minute(0)» debe seguir siendo el mismo minuto.
+const T0 = Date.now();
+const minute = (ago) => new Date(Math.floor((T0 - ago * 60000) / 60000) * 60000).toISOString();
 
 let r = await call('GET', '/api/argos/me/state', t1);
 check('la extensión recibe su estado, con los productos de la empresa', r.status === 200 && r.json.shift === null && Array.isArray(r.json.company.products) && r.json.tools.length > 0, r.json);
