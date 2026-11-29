@@ -1,0 +1,163 @@
+// Athena registra la venta en el formulario de Google del equipo en vez de crear el pedido en Hermes.
+// Usa una IA imitada (puerto 4200) y un Google imitado (puerto 4192) que sirve copias de los formularios de ventas.
+// Uso: node athena-form.mjs <credenciales>
+import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { fileURLToPath } from 'node:url';
+const BASE = 'http://127.0.0.1:4100';
+const pass = /cuentas\): (\S+)/.exec(readFileSync(process.argv[2], 'utf8'))[1];
+let f = 0; const check = (n, c, x = '') => { console.log(`${c ? 'OK  ' : 'FAIL'} ${n} ${c ? '' : JSON.stringify(x).slice(0, 700)}`); if (!c) f++; };
+const call = async (m, p, c, b) => { const r = await fetch(BASE + p, { method: m, headers: { ...(m !== 'GET' && m !== 'DELETE' ? { 'content-type': 'application/json' } : {}), ...(c ? { cookie: c } : {}) }, body: m !== 'GET' && m !== 'DELETE' ? JSON.stringify(b ?? {}) : undefined }); return { status: r.status, json: await r.json().catch(() => ({})), cookie: r.headers.get('set-cookie')?.split(';')[0] }; };
+const login = async (who) => (await call('POST', '/api/auth/login', null, { email: `${who}@demo.olympo.test`, password: pass })).cookie;
+const fixture = (name) => readFileSync(fileURLToPath(new URL(`../fixtures/${name}`, import.meta.url)), 'utf8');
+
+// ── Google imitado ──
+const HOME = 'FORMULARIO-PAIS-DE-PRUEBA-0001', OFFICE = 'FORMULARIO-OFICINA-DE-PRUEBA-01';
+const posts = []; let reject = false;
+createServer((req, res) => {
+  let body = '';
+  req.on('data', (d) => (body += d));
+  req.on('end', () => {
+    const m = /^\/forms\/d\/e\/([^/]+)\/(viewform|formResponse)/.exec(req.url ?? '');
+    if (m && req.method === 'GET' && m[2] === 'viewform' && (m[1] === HOME || m[1] === OFFICE)) { res.writeHead(200, { 'content-type': 'text/html' }); return res.end(fixture(m[1] === HOME ? 'form-pais.html' : 'form-oficina.html')); }
+    if (m && req.method === 'POST' && m[2] === 'formResponse') { posts.push({ id: m[1], a: Object.fromEntries(new URLSearchParams(body)) }); res.writeHead(reject ? 400 : 200); return res.end('ok'); }
+    res.writeHead(404); res.end();
+  });
+}).listen(4192, '127.0.0.1');
+
+// ── IA imitada: elige la herramienta por una palabra del mensaje y luego repite lo que respondió la herramienta ──
+const base = { nombre: 'Laura Gómez', productos: '2 buzos talla L', total: 97800, categoria: 'promo buzos' };
+const SCRIPT = [
+  [/cartagena/i, { ...base, entrega: 'domicilio', ciudad: 'Cartagena', direccion: 'carrera 15 # 20-19 apto 2', barrio: 'Remanso', indicaciones: 'portería', celular2: '310 555 0000' }],
+  [/bogot/i, { ...base, entrega: 'domicilio', ciudad: 'Bogotá', direccion: 'Manzana 7 casa 8', barrio: 'La Madrid' }],
+  [/recoger/i, { ...base, entrega: 'oficina', ciudad: 'Soacha', oficina: 'Oficina principal de Interrapidísimo' }],
+  [/no sé la dirección/i, { ...base, entrega: 'oficina', ciudad: 'Cali', barrio: 'barrio San Fernando' }],
+  [/oficina sin nada/i, { ...base, entrega: 'oficina', ciudad: 'Cali' }],
+  [/buenavista/i, { ...base, entrega: 'domicilio', ciudad: 'Buenavista', direccion: 'Calle 1 # 2-3', barrio: 'Centro' }],
+  [/magdalena/i, { departamento: 'Magdalena' }],
+  [/sin datos/i, { nombre: 'Pepe Ruiz', ciudad: 'Cali' }],
+  [/esquina/i, { ...base, entrega: 'domicilio', ciudad: 'Cali', direccion: 'por la esquina de la iglesia', barrio: 'Centro' }],
+];
+const seen = [];
+createServer((req, res) => {
+  let body = '';
+  req.on('data', (d) => (body += d));
+  req.on('end', () => {
+    const b = JSON.parse(body || '{}');
+    seen.push(b);
+    const msg = (content, stop) => ({ id: 'msg_test', type: 'message', role: 'assistant', model: 'claude-opus-5-5', content, stop_reason: stop, stop_sequence: null, usage: { input_tokens: 100, output_tokens: 20 } });
+    const last = b.messages.at(-1);
+    res.setHeader('content-type', 'application/json');
+    if (Array.isArray(last.content) && last.content[0]?.type === 'tool_result') return res.end(JSON.stringify(msg([{ type: 'text', text: `RESULTADO: ${last.content[0].content}` }], 'end_turn')));
+    const said = b.messages.filter((x) => x.role === 'user' && typeof x.content === 'string' && !x.content.startsWith('<estado>')).at(-1)?.content ?? '';
+    const hit = SCRIPT.find(([re]) => re.test(said));
+    const out = /^s[ií]$/i.test(said.trim()) ? msg([{ type: 'tool_use', id: `toolu_${seen.length}`, name: 'crear_pedido', input: {} }], 'tool_use')
+      : hit ? msg([{ type: 'tool_use', id: `toolu_${seen.length}`, name: 'guardar_datos', input: hit[1] }], 'tool_use')
+      : msg([{ type: 'text', text: '¡Hola! ¿En qué te ayudo?' }], 'end_turn');
+    res.end(JSON.stringify(out));
+  });
+}).listen(4200, '127.0.0.1');
+
+const adm = await login('admin'), sup = await login('supervisora');
+const conv = async (id) => (await call('GET', `/api/athena/conversations/${id}`, sup)).json;
+const lastBot = (d) => d.messages.filter((m) => m.role === 'athena').at(-1)?.body ?? '';
+const say = async (phone, text) => (await call('POST', '/api/athena/inbound', adm, { phone, name: '', text })).json;
+const url = (id) => `https://docs.google.com/forms/d/e/${id}/viewform`;
+const settings = { enabled: false, assistantName: 'Sofi', businessAbout: 'Ropa.', tone: '', shippingPolicy: 'Todo el país.', paymentPolicy: 'Contraentrega.', extraRules: '', model: 'claude-opus-5-5', createOrders: true };
+
+// ── Ajustes ──
+let r = await call('GET', '/api/athena/settings', adm);
+check('por defecto las ventas van a Hermes', r.json.settings.orderDestination === 'hermes' && r.json.settings.formSeller === 'Athena', r.json.settings);
+check('no se puede elegir el formulario sin pegar su enlace', (await call('PUT', '/api/athena/settings', adm, { ...settings, orderDestination: 'formulario' })).json.error?.code === 'falta_formulario');
+check('un enlace que no es de Google se rechaza', (await call('PUT', '/api/athena/settings', adm, { ...settings, orderDestination: 'formulario', formHomeUrl: 'https://sitio-malo.example/forms/d/e/' + HOME + '/viewform' })).json.error?.code === 'enlace_no_valido');
+r = await call('PUT', '/api/athena/settings', adm, { ...settings, orderDestination: 'formulario', formHomeUrl: url(HOME), formOfficeUrl: url(OFFICE), formSeller: 'Athena', formPage: 'tienda 35' });
+check('guarda el destino y los dos formularios', r.status === 200 && (await call('GET', '/api/athena/settings', adm)).json.settings.orderDestination === 'formulario', r);
+r = await call('GET', '/api/athena/forms', sup);
+check('avisa que «Athena» no está en la lista de Vendedor', r.json.forms.length === 2 && r.json.forms.every((x) => !x.ok && x.problems.some((p) => p.includes('Vendedor'))), r.json.forms);
+check('trae las categorías y las páginas del formulario', r.json.categories.includes('Promo buzos') && r.json.pages.includes('Tienda 35'), [r.json.categories, r.json.pages.length]);
+
+// Con el vendedor mal configurado la venta no se pierde: pasa a una persona.
+await call('POST', '/api/athena/products', sup, { name: 'Buzo', price: 48900, category: 'Promo buzos' });
+let s = await say('3007770001', 'quiero dos buzos para cartagena');
+check('con los datos completos, la herramienta lo confirma', lastBot(await conv(s.conversationId)).includes('Los datos están completos'), lastBot(await conv(s.conversationId)));
+check('la IA recibe las categorías del formulario y la del producto', seen[0].system[0].text.includes('Debe ser exactamente una de:') && seen[0].system[0].text.includes('Promo buzos') && seen[0].system[0].text.includes('Categoría: Promo buzos'), seen[0].system[0].text.slice(-900));
+await say('3007770001', 'sí');
+let d = await conv(s.conversationId);
+check('si el vendedor no existe en el formulario, no se envía y pasa a una persona', posts.length === 0 && d.conversation.status === 'humano' && /Athena/.test(d.conversation.handoffReason) && !d.conversation.orderCode, d.conversation);
+
+await call('PUT', '/api/athena/settings', adm, { ...settings, orderDestination: 'formulario', formHomeUrl: url(HOME), formOfficeUrl: url(OFFICE), formSeller: 'asesora numero 4', formPage: 'tienda 35' });
+r = await call('GET', '/api/athena/forms', sup);
+check('con el vendedor correcto, los dos formularios quedan listos', r.json.forms.every((x) => x.ok), r.json.forms);
+
+// ── Venta a domicilio, País ──
+s = await say('3007770002', 'quiero dos buzos para cartagena');
+await say('3007770002', 'sí');
+d = await conv(s.conversationId);
+let a = posts.at(-1)?.a ?? {};
+check('registra la venta en el formulario de País y Bogotá', posts.length === 1 && posts[0].id === HOME && d.conversation.orderCode === 'FORMULARIO' && d.messages.some((m) => m.role === 'sistema' && m.body.includes('registró la venta')), [posts.length, d.conversation]);
+check('la dirección va separada en sus casillas', a['entry.1026698853'] === 'KR' && a['entry.1777544353'] === '15' && a['entry.2103579609'] === '#' && a['entry.820046072'] === '20' && a['entry.1162553361'] === '-' && a['entry.83375407'] === '19', a);
+check('barrio, referencia e indicaciones van juntos', a['entry.767562270'] === 'Remanso, apto 2, portería', a['entry.767562270']);
+check('tipo País y la ciudad como está en el Excel', a['entry.372852446'] === 'País' && a['entry.169647275'] === 'CARTAGENA/BOLIVAR', [a['entry.372852446'], a['entry.169647275']]);
+check('vendedor, página y categoría con la escritura exacta del formulario', a['entry.1265129504'] === 'Asesora Número 4' && a['entry.1888450940'] === 'Tienda 35' && a['entry.1141661275'] === 'Promo buzos', a);
+check('celulares de 10 dígitos, valor sin puntos y el pedido', a['entry.780806907'] === '3007770002' && a['entry.2114539845'] === '3105550000' && a['entry.1945381881'] === '97800' && a['entry.1579593791'] === '2 buzos talla L', a);
+check('no se crea ningún pedido en Hermes', (await call('GET', '/api/hermes/orders', sup)).json.orders.length === 0);
+await say('3007770002', 'sí');
+check('no se registra dos veces la misma venta', posts.length === 1);
+
+// ── Bogotá ──
+s = await say('3007770003', 'es para bogotá');
+await say('3007770003', 'sí');
+a = posts.at(-1).a;
+check('Bogotá: tipo Bogotá, ciudad de la lista de municipios y manzana en casillas', posts.length === 2 && a['entry.372852446'] === 'Bogotá' && a['entry.169647275'] === 'BOGOTÁ, D.C. - BOGOTA' && a['entry.1026698853'] === 'MZ' && a['entry.1777544353'] === '7' && a['entry.820046072'] === 'CASA' && a['entry.83375407'] === '8', a);
+
+// ── Recoge en oficina ──
+s = await say('3007770004', 'lo quiero recoger en soacha');
+await say('3007770004', 'sí');
+a = posts.at(-1).a;
+check('oficina: va al otro formulario, con la oficina y la ciudad de la lista de País', posts.length === 3 && posts[2].id === OFFICE && a['entry.1984856248'] === 'Oficina principal de Interrapidísimo' && a['entry.1618801323'] === 'SOACHA/CUNDINAMARCA' && a['entry.970937909'] === 'ASESORA NÚMERO 4' && a['entry.1053425562'] === 'TIENDA 35' && a['entry.213284690'] === 'Promo Buzos', a);
+
+// Si el cliente no sabe la dirección de la oficina, basta el barrio: se escribe como lo hace el equipo.
+s = await say('3007770014', 'la oficina sin nada más');
+check('oficina sin dirección ni barrio: pregunta por una de las dos', /dirección de la oficina/.test(lastBot(await conv(s.conversationId))) && /barrio/.test(lastBot(await conv(s.conversationId))), lastBot(await conv(s.conversationId)));
+s = await say('3007770015', 'no sé la dirección, queda en san fernando');
+await say('3007770015', 'sí');
+check('oficina con solo el barrio: «OFICINA INTERRAPIDISIMO BARRIO …»', posts.at(-1).id === OFFICE && posts.at(-1).a['entry.1984856248'] === 'OFICINA INTERRAPIDISIMO BARRIO SAN FERNANDO' && posts.at(-1).a['entry.1618801323'] === 'CALI/VALLE DEL CAUCA', posts.at(-1).a);
+
+// ── Lo que le falta, dicho al modelo ──
+s = await say('3007770005', 'es en buenavista');
+check('ciudad repetida en varios departamentos: pide el departamento', /departamento/.test(lastBot(await conv(s.conversationId))) && /MAGDALENA/.test(lastBot(await conv(s.conversationId))), lastBot(await conv(s.conversationId)));
+await say('3007770005', 'magdalena');
+check('con el departamento queda completo', lastBot(await conv(s.conversationId)).includes('Los datos están completos'), lastBot(await conv(s.conversationId)));
+await say('3007770005', 'sí');
+check('y se registra con esa ciudad', posts.at(-1).a['entry.169647275'] === 'BUENAVISTA/MAGDALENA', posts.at(-1).a['entry.169647275']);
+s = await say('3007770006', 'sin datos todavía');
+let t = lastBot(await conv(s.conversationId));
+check('pregunta cómo lo recibe y qué falta', /cómo lo recibe/.test(t) && /productos/.test(t) && /valor total/.test(t) && /categor/i.test(t), t);
+s = await say('3007770007', 'vivo por la esquina');
+check('una dirección sin nomenclatura no pasa', /nomenclatura/.test(lastBot(await conv(s.conversationId))), lastBot(await conv(s.conversationId)));
+const before = posts.length;
+await say('3007770007', 'sí');
+check('y sin los datos completos no se envía nada', posts.length === before && !(await conv(s.conversationId)).conversation.orderCode);
+
+// ── Google rechaza ──
+reject = true;
+s = await say('3007770008', 'quiero dos buzos para cartagena');
+await say('3007770008', 'sí');
+d = await conv(s.conversationId);
+check('si Google rechaza la respuesta, pasa a una persona con el motivo y no dice que quedó', d.conversation.status === 'humano' && /no se pudo registrar/.test(d.conversation.handoffReason) && !d.conversation.orderCode && /no se pudo registrar/.test(lastBot(d)), d.conversation);
+reject = false;
+
+// ── Conversación de prueba ──
+const n = posts.length;
+s = (await call('POST', '/api/athena/simulate', sup, { text: 'quiero dos buzos para cartagena' })).json;
+await call('POST', '/api/athena/simulate', sup, { text: 'sí', conversationId: s.conversationId });
+d = await conv(s.conversationId);
+check('una conversación de prueba no escribe en el formulario', posts.length === n && d.conversation.orderCode === 'PRUEBA' && d.messages.some((m) => m.role === 'sistema' && m.body.includes('no se envió')), d.conversation);
+
+// ── Volver a Hermes ──
+await call('PUT', '/api/athena/settings', adm, { ...settings, orderDestination: 'hermes' });
+r = await call('GET', '/api/athena/settings', adm);
+check('al volver a Hermes se conservan los enlaces guardados', r.json.settings.orderDestination === 'hermes' && r.json.settings.formHomeUrl === url(HOME), r.json.settings);
+
+console.log(f ? `\n${f} FALLARON` : '\nTODO OK');
+process.exit(f ? 1 : 0);

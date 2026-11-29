@@ -5,6 +5,8 @@ import { z } from 'zod';
 import { db } from '../db/db.ts';
 import { auditBy, badRequest, guard, notFound, parse } from '../core/http.ts';
 import { aiReady } from './brain.ts';
+import { checkForms } from './form-orders.ts';
+import { FormError, isFormUrl, resolveFormId } from './gforms.ts';
 import * as engine from './engine.ts';
 
 const idParam = z.object({ id: z.uuid() });
@@ -15,6 +17,8 @@ const productBody = z.object({
   description: z.string().trim().max(1000).default(''),
   price: z.number().int().min(0).max(100_000_000),
   offers: z.string().trim().max(600).default(''),
+  /** Categoría del formulario de ventas a la que pertenece. */
+  category: z.string().trim().max(80).default(''),
   active: z.boolean().default(true),
 });
 const faqBody = z.object({ question: z.string().trim().min(3).max(300), answer: z.string().trim().min(2).max(1500), active: z.boolean().default(true) });
@@ -38,34 +42,66 @@ export function athenaRoutes(app: FastifyInstance): void {
         extraRules: z.string().trim().max(3000),
         model: z.enum(MODELS),
         createOrders: z.boolean(),
+        orderDestination: z.enum(['hermes', 'formulario']).optional(),
+        formHomeUrl: z.string().trim().max(300).optional(),
+        formOfficeUrl: z.string().trim().max(300).optional(),
+        formSeller: z.string().trim().min(1).max(60).optional(),
+        formPage: z.string().trim().max(80).optional(),
       }),
       req.body,
     );
+    // Destino de las ventas. Lo que no venga en la petición conserva su valor.
+    const prev = await engine.settingsOf(req.ctx.companyId);
+    const dest = b.orderDestination ?? prev.orderDestination;
+    const form = { homeUrl: b.formHomeUrl ?? prev.formHomeUrl, officeUrl: b.formOfficeUrl ?? prev.formOfficeUrl, homeId: prev.formHomeId, officeId: prev.formOfficeId };
+    for (const [urlKey, idKey, label] of [['homeUrl', 'homeId', 'de País y Bogotá'], ['officeUrl', 'officeId', 'de oficina']] as const) {
+      const url = form[urlKey];
+      if (!url) { form[idKey] = ''; continue; }
+      if (url === (urlKey === 'homeUrl' ? prev.formHomeUrl : prev.formOfficeUrl) && form[idKey]) continue;
+      if (!isFormUrl(url)) throw badRequest(`El enlace del formulario ${label} no es de un formulario de Google.`, 'enlace_no_valido');
+      try {
+        form[idKey] = await resolveFormId(url);
+      } catch (err) {
+        throw badRequest(err instanceof FormError ? `Formulario ${label}: ${err.message}` : `No se pudo abrir el formulario ${label}.`, 'formulario_no_disponible');
+      }
+    }
+    if (dest === 'formulario' && !form.homeId) throw badRequest('Para enviar las ventas al formulario, pega primero el enlace del formulario de País y Bogotá.', 'falta_formulario');
     await db.query(
       `INSERT INTO athena_settings (company_id, enabled, assistant_name, business_about, tone, shipping_policy, payment_policy, extra_rules, model, create_orders)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
        ON CONFLICT (company_id) DO UPDATE SET enabled = $2, assistant_name = $3, business_about = $4, tone = $5, shipping_policy = $6, payment_policy = $7, extra_rules = $8, model = $9, create_orders = $10`,
       [req.ctx.companyId, b.enabled, b.assistantName, b.businessAbout, b.tone, b.shippingPolicy, b.paymentPolicy, b.extraRules, b.model, b.createOrders],
     );
-    await auditBy(req.ctx, { action: 'athena.ajustes', entityType: 'empresa', entityId: req.ctx.companyId, summary: 'Cambió los ajustes de Athena' });
+    await db.query(
+      `UPDATE athena_settings SET order_destination = $2, form_home_url = $3, form_home_id = $4, form_office_url = $5, form_office_id = $6, form_seller = $7, form_page = $8 WHERE company_id = $1`,
+      [req.ctx.companyId, dest, form.homeUrl, form.homeId, form.officeUrl, form.officeId, b.formSeller ?? prev.formSeller, b.formPage ?? prev.formPage],
+    );
+    await auditBy(req.ctx, { action: 'athena.ajustes', entityType: 'empresa', entityId: req.ctx.companyId, summary: `Cambió los ajustes de Athena (las ventas van a ${dest === 'formulario' ? 'el formulario de Google' : 'Hermes'})` });
     return { ok: true };
+  });
+
+  /** Lee los formularios configurados y dice si Athena puede llenarlos, con las listas de páginas y categorías. */
+  app.get('/api/athena/forms', guard('admin', 'supervisor'), async (req) => {
+    const s = await engine.settingsOf(req.ctx.companyId);
+    if (!s.formHomeId && !s.formOfficeId) return { forms: [], categories: [], pages: [] };
+    return checkForms({ homeId: s.formHomeId, officeId: s.formOfficeId, seller: s.formSeller, page: s.formPage });
   });
 
   // ───────── Catálogo ─────────
   app.get('/api/athena/products', guard('admin', 'supervisor'), async (req) => {
-    const { rows } = await db.query(`SELECT id, name, description, price, offers, active FROM athena_products WHERE company_id = $1 ORDER BY active DESC, created_at`, [req.ctx.companyId]);
+    const { rows } = await db.query(`SELECT id, name, description, price, offers, category, active FROM athena_products WHERE company_id = $1 ORDER BY active DESC, created_at`, [req.ctx.companyId]);
     return { products: rows };
   });
   app.post('/api/athena/products', guard('admin', 'supervisor'), async (req) => {
     const b = parse(productBody, req.body);
-    const { rows } = await db.query(`INSERT INTO athena_products (company_id, name, description, price, offers, active) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`, [req.ctx.companyId, b.name, b.description, b.price, b.offers, b.active]);
+    const { rows } = await db.query(`INSERT INTO athena_products (company_id, name, description, price, offers, active, category) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`, [req.ctx.companyId, b.name, b.description, b.price, b.offers, b.active, b.category]);
     await auditBy(req.ctx, { action: 'athena.producto_creado', entityType: 'producto', entityId: rows[0].id, summary: `Añadió «${b.name}» al catálogo de Athena` });
     return { id: rows[0].id };
   });
   app.put('/api/athena/products/:id', guard('admin', 'supervisor'), async (req) => {
     const { id } = parse(idParam, req.params);
     const b = parse(productBody, req.body);
-    const r = await db.query(`UPDATE athena_products SET name = $3, description = $4, price = $5, offers = $6, active = $7 WHERE id = $1 AND company_id = $2 RETURNING id`, [id, req.ctx.companyId, b.name, b.description, b.price, b.offers, b.active]);
+    const r = await db.query(`UPDATE athena_products SET name = $3, description = $4, price = $5, offers = $6, active = $7, category = $8 WHERE id = $1 AND company_id = $2 RETURNING id`, [id, req.ctx.companyId, b.name, b.description, b.price, b.offers, b.active, b.category]);
     if (!r.rows.length) throw notFound('Producto no encontrado.');
     await auditBy(req.ctx, { action: 'athena.producto_editado', entityType: 'producto', entityId: id, summary: `Editó «${b.name}» en el catálogo de Athena (precio ${b.price})` });
     return { ok: true };

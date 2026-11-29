@@ -1,0 +1,144 @@
+// Athena · registrar la venta en el formulario de Google del equipo, en vez de crear el pedido en Hermes.
+// Hay dos formularios: el de entrega a domicilio (País y Bogotá), con la dirección por casillas, y el de oficina,
+// para quien recoge el paquete en una oficina de la transportadora. Lo decide el cliente.
+import { joinAddress, splitAddress } from './address-parts.ts';
+import { resolveCity } from './cities.ts';
+import { buildAnswers, FormError, mapRoles, pickOption, readForm, submitForm } from './gforms.ts';
+import type { FormInfo, Role } from './gforms.ts';
+
+export interface FormConfig { homeId: string; officeId: string; seller: string; page: string }
+export interface FormDraft {
+  nombre?: string; direccion?: string; barrio?: string; ciudad?: string; departamento?: string; productos?: string; total?: number; indicaciones?: string;
+  /** Cómo lo recibe: en su dirección o en una oficina de la transportadora. */
+  entrega?: 'domicilio' | 'oficina';
+  /** Oficina donde lo recoge (solo con entrega en oficina). */
+  oficina?: string;
+  /** Categoría del producto, una de las opciones del formulario. */
+  categoria?: string;
+  celular2?: string;
+}
+
+// Los formularios cambian poco: se leen como mucho una vez cada cinco minutos, y siempre de nuevo justo antes de enviar.
+const cache = new Map<string, { at: number; form: FormInfo }>();
+const TTL = 5 * 60_000;
+export async function formOf(id: string, fresh = false): Promise<FormInfo> {
+  const hit = cache.get(id);
+  if (!fresh && hit && Date.now() - hit.at < TTL) return hit.form;
+  const form = await readForm(id);
+  cache.set(id, { at: Date.now(), form });
+  return form;
+}
+
+/** Categorías de producto que acepta el formulario de domicilio (y, si existe, el de oficina). */
+export async function categoriesOf(cfg: FormConfig): Promise<string[]> {
+  const out: string[] = [];
+  for (const id of [cfg.homeId, cfg.officeId]) {
+    if (!id) continue;
+    const q = mapRoles(await formOf(id)).producto;
+    for (const o of q?.options ?? []) if (!out.some((x) => x.toLowerCase() === o.toLowerCase())) out.push(o);
+  }
+  return out;
+}
+
+/**
+ * Lo que va en «Oficina dirección»: la dirección de la oficina si el cliente la dio; si solo sabe el barrio,
+ * «OFICINA INTERRAPIDISIMO» y el barrio, que es como lo escribe el equipo.
+ */
+export function officeText(d: FormDraft): string {
+  const address = (d.oficina ?? '').trim();
+  const barrio = (d.barrio ?? '').trim().replace(/^barrio\s+/i, '');
+  if (address) return barrio && !address.toLowerCase().includes(barrio.toLowerCase()) ? `${address}, BARRIO ${barrio.toUpperCase()}` : address;
+  return barrio ? `OFICINA INTERRAPIDISIMO BARRIO ${barrio.toUpperCase()}` : '';
+}
+
+const local10 = (phone: string) => { const d = phone.replace(/\D/g, ''); return d.startsWith('57') && d.length === 12 ? d.slice(2) : d; };
+
+/** Qué falta para poder registrar la venta, en palabras que entienda el cerebro. Vacío = está completo. */
+export function missingForForm(d: FormDraft, categories: string[]): string[] {
+  const out: string[] = [];
+  if (!d.nombre?.trim()) out.push('nombre completo');
+  if (!d.productos?.trim()) out.push('productos, cantidades y tallas');
+  if (!d.total) out.push('valor total');
+  if (!d.entrega) out.push('cómo lo recibe: pregúntale si se lo enviamos a su dirección (entrega: domicilio) o si lo recoge en una oficina de la transportadora (entrega: oficina)');
+  if (!d.ciudad?.trim()) out.push('ciudad');
+  else {
+    const city = resolveCity(d.ciudad, d.departamento, { office: d.entrega === 'oficina' });
+    if (!city.ok && city.reason === 'ambigua') out.push(`el departamento: hay más de un lugar llamado «${d.ciudad.trim()}» (${city.departments.slice(0, 8).join(', ')}). Pregúntale en cuál y guárdalo en departamento`);
+    else if (!city.ok) out.push(`la ciudad: «${d.ciudad.trim()}» no está en la lista de envíos. Confirma con el cliente el nombre del municipio y el departamento; si sigue sin aparecer, pásalo a una persona`);
+  }
+  if (d.entrega === 'domicilio') {
+    const parts = d.direccion?.trim() ? splitAddress(d.direccion) : null;
+    if (!d.direccion?.trim()) out.push('dirección');
+    else if (!parts) out.push('la dirección con nomenclatura completa: tipo de vía, número, y los dos números de la placa (por ejemplo «Carrera 15 # 20-19» o «Manzana 7 casa 8»)');
+    if (!d.barrio?.trim() && !parts?.resto) out.push('barrio y un punto de referencia');
+  }
+  if (d.entrega === 'oficina' && !officeText(d)) out.push('en qué oficina lo recoge: la dirección de la oficina (guárdala en oficina) o, si no la sabe, el barrio donde queda (guárdalo en barrio)');
+  if (categories.length && !(d.categoria && categories.some((c) => c.toLowerCase() === d.categoria!.trim().toLowerCase()))) {
+    out.push(`categoría del producto (categoria): exactamente una de ${categories.map((c) => `«${c}»`).join(', ')}`);
+  }
+  return out;
+}
+
+/** Los datos de la venta puestos en las casillas del formulario que corresponde. */
+export function formValues(cfg: FormConfig, phone: string, d: FormDraft): { form: 'domicilio' | 'oficina'; id: string; values: Partial<Record<Role, string>>; address: string; city: string } {
+  const office = d.entrega === 'oficina';
+  const id = office ? cfg.officeId : cfg.homeId;
+  if (!id) throw new FormError('sin_formulario', office ? 'Falta configurar el formulario de ventas de oficina.' : 'Falta configurar el formulario de ventas a domicilio.');
+  const city = resolveCity(d.ciudad ?? '', d.departamento, { office });
+  if (!city.ok) throw new FormError('falta_dato', 'La ciudad no está resuelta contra la lista de envíos.');
+  const common: Partial<Record<Role, string>> = {
+    vendedor: cfg.seller, pagina: cfg.page, nombre: (d.nombre ?? '').trim(), ciudad: city.value, celular1: local10(phone), celular2: d.celular2 ? local10(d.celular2) : '',
+    valor: String(d.total ?? ''), pedido: (d.productos ?? '').trim(), producto: (d.categoria ?? '').trim(),
+  };
+  if (office) return { form: 'oficina', id, values: { ...common, direccionOficina: officeText(d) }, address: officeText(d), city: city.value };
+  const parts = splitAddress(d.direccion ?? '');
+  if (!parts) throw new FormError('falta_dato', 'La dirección no se pudo separar en las casillas del formulario.');
+  const reference = [d.barrio, parts.resto, d.indicaciones].map((s) => (s ?? '').trim()).filter(Boolean).join(', ');
+  return {
+    form: 'domicilio', id, city: city.value, address: `${joinAddress(parts)}, ${reference}`,
+    values: { ...common, tipoVenta: city.saleType, viaTipo: parts.viaTipo, viaNumero: parts.viaNumero, placa1: parts.placa1, placa2: parts.placa2, barrio: reference },
+  };
+}
+
+/** Envía la venta al formulario. Lee el formulario de nuevo antes de enviar: si cambió, falla con el motivo y no manda nada. */
+export async function sendSale(cfg: FormConfig, phone: string, d: FormDraft, dryRun = false): Promise<{ form: 'domicilio' | 'oficina'; summary: string }> {
+  const v = formValues(cfg, phone, d);
+  const form = await formOf(v.id, true);
+  const answers = buildAnswers(form, v.values);
+  if (!dryRun) await submitForm(v.id, answers);
+  return { form: v.form, summary: `${d.productos} · $${(d.total ?? 0).toLocaleString('es-CO')} · ${v.address} · ${v.city}` };
+}
+
+/** Revisión para la pantalla de ajustes: qué formularios se leen bien y qué les falta para que Athena pueda llenarlos. */
+export async function checkForms(cfg: FormConfig): Promise<{ forms: { kind: 'domicilio' | 'oficina'; ok: boolean; title: string; problems: string[] }[]; categories: string[]; pages: string[] }> {
+  const NEED: Record<'domicilio' | 'oficina', Role[]> = {
+    domicilio: ['vendedor', 'tipoVenta', 'pagina', 'nombre', 'viaTipo', 'viaNumero', 'placa1', 'placa2', 'barrio', 'ciudad', 'celular1', 'valor', 'pedido', 'producto'],
+    oficina: ['vendedor', 'nombre', 'direccionOficina', 'pagina', 'ciudad', 'celular1', 'valor', 'pedido', 'producto'],
+  };
+  const LABEL: Partial<Record<Role, string>> = { vendedor: 'Vendedor', tipoVenta: 'Tipos de venta', pagina: 'Página', nombre: 'Nombre del cliente', viaTipo: 'Tipo de vía', viaNumero: 'Número de vía', placa1: 'la casilla después del #', placa2: 'la casilla después del guion', barrio: 'Barrio', direccionOficina: 'Oficina dirección', ciudad: 'Ciudad-departamento', celular1: 'Celular 1', valor: 'Valor de venta', pedido: 'Pedido', producto: 'Producto' };
+  const forms = [];
+  const categories: string[] = [];
+  const pages: string[] = [];
+  for (const [kind, id] of [['domicilio', cfg.homeId], ['oficina', cfg.officeId]] as const) {
+    if (!id) continue;
+    const problems: string[] = [];
+    let title = '';
+    try {
+      const form = await formOf(id, true);
+      title = form.title;
+      const roles = mapRoles(form);
+      for (const r of NEED[kind]) if (!roles[r]) problems.push(`No se encontró la pregunta «${LABEL[r]}».`);
+      if (roles.vendedor && !pickOption(roles.vendedor, cfg.seller)) problems.push(`«${cfg.seller}» no está en la lista de Vendedor: agrégalo como opción en el formulario.`);
+      if (roles.pagina && cfg.page && !pickOption(roles.pagina, cfg.page)) problems.push(`La página «${cfg.page}» no está en la lista de Página de este formulario.`);
+      if (roles.pagina && !cfg.page) problems.push('Falta elegir la página con la que Athena registra las ventas.');
+      const known = new Set(Object.values(roles).map((q) => q!.entry));
+      for (const q of form.questions) if (q.required && !known.has(q.entry)) problems.push(`Hay una pregunta obligatoria que Athena no sabe llenar: «${q.title || 'sin título'}».`);
+      for (const o of roles.producto?.options ?? []) if (!categories.some((x) => x.toLowerCase() === o.toLowerCase())) categories.push(o);
+      for (const o of roles.pagina?.options ?? []) if (!pages.some((x) => x.toLowerCase() === o.toLowerCase())) pages.push(o);
+    } catch (err) {
+      problems.push(err instanceof FormError ? err.message : 'No se pudo leer el formulario.');
+    }
+    forms.push({ kind, ok: problems.length === 0, title, problems });
+  }
+  return { forms, categories, pages };
+}

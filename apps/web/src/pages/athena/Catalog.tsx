@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { api, useApi } from '../../lib/api';
 import { Badge, Empty, ErrorNote, Field, FormModal, Loading, PageHero } from '../../components/ui';
 
-interface Product { id: string; name: string; description: string; price: number; offers: string; active: boolean }
+interface Product { id: string; name: string; description: string; price: number; offers: string; category: string; active: boolean }
 interface Faq { id: string; question: string; answer: string; active: boolean }
 const money = (n: number) => `$${n.toLocaleString('es-CO')}`;
 
@@ -87,7 +87,9 @@ export function AthenaCatalog() {
 }
 
 function ProductModal({ product, onClose, onSaved }: { product: Product | null; onClose: () => void; onSaved: () => Promise<void> }) {
-  const [f, setF] = useState({ name: product?.name ?? '', description: product?.description ?? '', price: product ? String(product.price) : '', offers: product?.offers ?? '', active: product?.active ?? true });
+  const [f, setF] = useState({ name: product?.name ?? '', description: product?.description ?? '', price: product ? String(product.price) : '', offers: product?.offers ?? '', category: product?.category ?? '', active: product?.active ?? true });
+  // Las categorías salen del formulario de ventas configurado en los ajustes; sin formulario, el campo es libre.
+  const categories = useApi<{ categories: string[] }>('/api/athena/forms').data?.categories ?? [];
   async function save() {
     const body = { ...f, price: Math.max(0, Math.round(Number(f.price) || 0)) };
     await (product ? api('PUT', `/api/athena/products/${product.id}`, body) : api('POST', '/api/athena/products', body));
@@ -104,6 +106,14 @@ function ProductModal({ product, onClose, onSaved }: { product: Product | null; 
       </Field>
       <Field label="Ofertas (opcional)" hint="Ej.: 2 por $170.000 · 3 por $240.000. Athena no ofrece descuentos que no estén aquí.">
         <input maxLength={600} value={f.offers} onChange={(e) => setF({ ...f, offers: e.target.value })} />
+      </Field>
+      <Field label="Categoría en el formulario de ventas (opcional)" hint="Solo si Athena registra las ventas en el formulario de Google: la opción de «Producto» que le corresponde.">
+        {categories.length ? (
+          <select value={f.category} onChange={(e) => setF({ ...f, category: e.target.value })}>
+            <option value="">Sin categoría</option>
+            {[...new Set([f.category, ...categories].filter(Boolean))].map((c) => <option key={c} value={c}>{c}</option>)}
+          </select>
+        ) : <input maxLength={80} value={f.category} onChange={(e) => setF({ ...f, category: e.target.value })} placeholder="Ej.: Camisetas Basicas" />}
       </Field>
       <label className="check"><input type="checkbox" checked={f.active} onChange={(e) => setF({ ...f, active: e.target.checked })} /> Athena puede ofrecerlo</label>
     </FormModal>

@@ -5,7 +5,8 @@ import { useAuth } from '../../auth';
 import { api, useApi } from '../../lib/api';
 import { Badge, ErrorNote, Field, Loading, PageHero } from '../../components/ui';
 
-interface S { enabled: boolean; assistantName: string; businessAbout: string; tone: string; shippingPolicy: string; paymentPolicy: string; extraRules: string; model: string; createOrders: boolean }
+interface S { enabled: boolean; assistantName: string; businessAbout: string; tone: string; shippingPolicy: string; paymentPolicy: string; extraRules: string; model: string; createOrders: boolean; orderDestination: 'hermes' | 'formulario'; formHomeUrl: string; formOfficeUrl: string; formSeller: string; formPage: string }
+interface FormsCheck { forms: { kind: 'domicilio' | 'oficina'; ok: boolean; title: string; problems: string[] }[]; categories: string[]; pages: string[] }
 const MODEL_LABEL: Record<string, string> = {
   'claude-opus-5-5': 'Claude Opus 5.5 · el más capaz (recomendado)',
   'claude-sonnet-5-5': 'Claude Sonnet 5.5 · más rápido y económico',
@@ -16,6 +17,7 @@ export function AthenaSettings() {
   const { me } = useAuth();
   const canEdit = me!.user.role === 'admin';
   const data = useApi<{ settings: S; aiReady: boolean; hermesActive: boolean; models: string[] }>('/api/athena/settings');
+  const forms = useApi<FormsCheck>('/api/athena/forms');
   const [f, setF] = useState<S | null>(null);
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -33,6 +35,7 @@ export function AthenaSettings() {
     try {
       await api('PUT', '/api/athena/settings', f);
       setSaved(true);
+      await forms.reload();
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -76,13 +79,50 @@ export function AthenaSettings() {
           <Field label="Reglas" hint="Lo que no debe prometer, cuándo pasar a una persona, cambios y garantías.">
             <textarea rows={4} maxLength={3000} value={f.extraRules} onChange={(e) => set('extraRules', e.target.value)} placeholder="Ej.: No prometas resultados médicos. Si preguntan por ventas al por mayor, pasa a una persona." />
           </Field>
+          <div className="card card-pad stack">
+            <h3>A dónde van los pedidos</h3>
+            <Field label="Cuando Athena cierra una venta" hint={f.orderDestination === 'formulario' ? 'Llena el formulario de ventas del equipo, igual que una vendedora. El pedido sigue el camino de siempre desde la hoja.' : 'Crea el pedido directamente en Hermes.'}>
+              <select value={f.orderDestination} onChange={(e) => set('orderDestination', e.target.value as S['orderDestination'])} style={{ maxWidth: 420 }}>
+                <option value="hermes">Crear el pedido en Hermes</option>
+                <option value="formulario">Llenar el formulario de Google</option>
+              </select>
+            </Field>
+            {f.orderDestination === 'formulario' && (
+              <>
+                <div className="row" style={{ flexWrap: 'wrap', alignItems: 'flex-start' }}>
+                  <div className="grow"><Field label="Formulario de País y Bogotá" hint="El enlace que abren las vendedoras para ventas a domicilio."><input maxLength={300} value={f.formHomeUrl} onChange={(e) => set('formHomeUrl', e.target.value)} placeholder="https://forms.gle/…" /></Field></div>
+                  <div className="grow"><Field label="Formulario de oficina (opcional)" hint="Para clientes que recogen en una oficina de la transportadora."><input maxLength={300} value={f.formOfficeUrl} onChange={(e) => set('formOfficeUrl', e.target.value)} placeholder="https://forms.gle/…" /></Field></div>
+                </div>
+                <div className="row" style={{ flexWrap: 'wrap', alignItems: 'flex-start' }}>
+                  <div className="grow"><Field label="Nombre en «Vendedor»" hint="Debe existir como opción en los formularios."><input required maxLength={60} value={f.formSeller} onChange={(e) => set('formSeller', e.target.value)} /></Field></div>
+                  <div className="grow">
+                    <Field label="Página de sus ventas" hint="La opción de «Página» con la que registra. Se elige de la lista del formulario.">
+                      {forms.data?.pages.length ? (
+                        <select value={f.formPage} onChange={(e) => set('formPage', e.target.value)}>
+                          <option value="">Elegir…</option>
+                          {[...new Set([f.formPage, ...forms.data.pages].filter(Boolean))].map((p) => <option key={p} value={p}>{p}</option>)}
+                        </select>
+                      ) : <input maxLength={80} value={f.formPage} onChange={(e) => set('formPage', e.target.value)} placeholder="Guarda primero el enlace para ver la lista" />}
+                    </Field>
+                  </div>
+                </div>
+                {forms.data?.forms.map((x) => (
+                  <div key={x.kind} className={`alert ${x.ok ? 'ok' : 'warn'}`} role="status">
+                    <strong>{x.kind === 'oficina' ? 'Formulario de oficina' : 'Formulario de País y Bogotá'}{x.title ? ` · ${x.title}` : ''}:</strong>{' '}
+                    {x.ok ? 'Athena puede llenarlo.' : <ul style={{ margin: '6px 0 0', paddingLeft: 18 }}>{x.problems.map((p) => <li key={p}>{p}</li>)}</ul>}
+                  </div>
+                ))}
+                <p className="xs muted" style={{ margin: 0 }}>Las conversaciones de prueba no escriben en el formulario: comprueban que la respuesta sería válida y muestran qué se enviaría.</p>
+              </>
+            )}
+          </div>
           <div className="row">
             <div className="grow">
               <Field label="Modelo de IA"><select value={f.model} onChange={(e) => set('model', e.target.value)}>{data.data.models.map((m) => <option key={m} value={m}>{MODEL_LABEL[m] ?? m}</option>)}</select></Field>
             </div>
             <div className="grow stack" style={{ justifyContent: 'center' }}>
               <label className="check">
-                <input type="checkbox" checked={f.createOrders} disabled={!data.data.hermesActive} onChange={(e) => set('createOrders', e.target.checked)} /> Athena crea el pedido en Hermes cuando el cliente confirma
+                <input type="checkbox" checked={f.createOrders} disabled={!data.data.hermesActive && f.orderDestination !== 'formulario'} onChange={(e) => set('createOrders', e.target.checked)} /> {f.orderDestination === 'formulario' ? 'Athena registra la venta en el formulario cuando el cliente confirma' : 'Athena crea el pedido en Hermes cuando el cliente confirma'}
               </label>
               <span className="xs muted">{data.data.hermesActive ? 'Si lo desmarcas, reúne los datos y le pasa la conversación a una persona para que lo registre.' : 'Tu empresa no tiene Hermes activo: Athena reúne los datos y una persona registra el pedido.'}</span>
               <label className="check">

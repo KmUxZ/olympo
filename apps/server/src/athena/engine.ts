@@ -6,6 +6,9 @@ import { checkAddress, composeAddress } from '../hermes/address.ts';
 import { createOrder, inspectOrder, parseOrder } from '../hermes/routes.ts';
 import { aiReady, replyWithAI, replyWithScript } from './brain.ts';
 import type { Knowledge, Tools, Turn } from './brain.ts';
+import { categoriesOf, missingForForm, sendSale } from './form-orders.ts';
+import type { FormConfig } from './form-orders.ts';
+import { FormError } from './gforms.ts';
 
 export interface Conversation {
   id: string;
@@ -19,7 +22,7 @@ export interface Conversation {
   order_id: string | null;
   order_code: string;
 }
-interface Draft { nombre?: string; direccion?: string; barrio?: string; ciudad?: string; productos?: string; total?: number; indicaciones?: string }
+interface Draft { nombre?: string; direccion?: string; barrio?: string; ciudad?: string; departamento?: string; productos?: string; total?: number; indicaciones?: string; entrega?: 'domicilio' | 'oficina'; oficina?: string; categoria?: string; celular2?: string }
 
 export async function settingsOf(companyId: string) {
   const { rows } = await db.query(`SELECT * FROM athena_settings WHERE company_id = $1`, [companyId]);
@@ -35,6 +38,13 @@ export async function settingsOf(companyId: string) {
     extraRules: (r.extra_rules as string) ?? '',
     model: (r.model as string) ?? 'claude-opus-5-5',
     createOrders: (r.create_orders as boolean) ?? true,
+    orderDestination: ((r.order_destination as string) === 'formulario' ? 'formulario' : 'hermes') as 'hermes' | 'formulario',
+    formHomeUrl: (r.form_home_url as string) ?? '',
+    formOfficeUrl: (r.form_office_url as string) ?? '',
+    formHomeId: (r.form_home_id as string) ?? '',
+    formOfficeId: (r.form_office_id as string) ?? '',
+    formSeller: (r.form_seller as string) ?? 'Athena',
+    formPage: (r.form_page as string) ?? '',
   };
 }
 
@@ -43,20 +53,26 @@ async function companyInfo(companyId: string): Promise<{ name: string; products:
   return { name: rows[0]?.name ?? '', products: rows[0]?.products ?? [] };
 }
 
-async function knowledgeOf(companyId: string): Promise<{ k: Knowledge; model: string; hermes: boolean }> {
+async function knowledgeOf(companyId: string): Promise<{ k: Knowledge; model: string; hermes: boolean; form: FormConfig | null }> {
   const [s, company, products, faqs] = await Promise.all([
     settingsOf(companyId),
     companyInfo(companyId),
-    db.query(`SELECT name, description, price, offers FROM athena_products WHERE company_id = $1 AND active ORDER BY created_at`, [companyId]),
+    db.query(`SELECT name, description, price, offers, category FROM athena_products WHERE company_id = $1 AND active ORDER BY created_at`, [companyId]),
     db.query(`SELECT question, answer FROM athena_knowledge WHERE company_id = $1 AND active ORDER BY created_at`, [companyId]),
   ]);
   const hermes = company.products.includes('hermes');
+  // Con destino «formulario» las ventas se registran en el formulario del equipo y no dependen de Hermes.
+  const form: FormConfig | null = s.orderDestination === 'formulario' && s.formHomeId ? { homeId: s.formHomeId, officeId: s.formOfficeId, seller: s.formSeller, page: s.formPage } : null;
+  // Si el formulario no se puede leer ahora, se sigue sin la lista: el envío volverá a comprobarlo.
+  const categories = form ? await categoriesOf(form).catch(() => [] as string[]) : [];
   return {
     model: s.model,
     hermes,
+    form,
     k: {
       assistantName: s.assistantName, companyName: company.name, about: s.businessAbout, tone: s.tone, shipping: s.shippingPolicy, payment: s.paymentPolicy, rules: s.extraRules,
-      canCreateOrders: s.createOrders && hermes, products: products.rows, faqs: faqs.rows,
+      canCreateOrders: s.createOrders && (s.orderDestination === 'formulario' ? Boolean(form) : hermes), products: products.rows, faqs: faqs.rows,
+      orderMode: s.orderDestination, categories, officePickup: Boolean(form?.officeId),
     },
   };
 }
@@ -118,27 +134,46 @@ function priceFloor(products: { price: number; offers?: string }[]): number {
   return values.length ? Math.min(...values) : 0;
 }
 
-function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: number): Tools {
+function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: number, form: FormConfig | null, categories: string[]): Tools {
+  // Qué falta depende de a dónde va la venta: el formulario pide otros datos que Hermes.
+  const pending = (d: Draft) => (form ? missingForForm(d, categories) : missing(d));
   return {
     async guardar_datos(input) {
       const d: Draft = { ...c.draft };
-      for (const key of ['nombre', 'direccion', 'barrio', 'ciudad', 'productos', 'indicaciones'] as const) {
+      for (const key of ['nombre', 'direccion', 'barrio', 'ciudad', 'departamento', 'productos', 'indicaciones', 'oficina', 'categoria', 'celular2'] as const) {
         if (typeof input[key] === 'string') d[key] = (input[key] as string).trim().slice(0, 300);
       }
       if (input.total !== undefined) d.total = Math.max(0, Math.round(Number(input.total) || 0));
+      if (input.entrega === 'domicilio' || input.entrega === 'oficina') d.entrega = input.entrega;
       c.draft = d;
       await db.query(`UPDATE athena_conversations SET draft = $2::jsonb, customer_name = CASE WHEN $3 <> '' THEN $3 ELSE customer_name END WHERE id = $1`, [c.id, JSON.stringify(d), d.nombre ?? '']);
-      const left = missing(d);
+      const left = pending(d);
       return left.length ? `Guardado. Falta o hay que corregir: ${left.join('; ')}.` : 'Guardado. Los datos están completos: confirma el resumen con el cliente antes de crear el pedido.';
     },
     async crear_pedido() {
-      if (c.order_id) return `Esta conversación ya tiene el pedido ${c.order_code}. No se crea otro.`;
+      if (c.order_id || c.order_code) return `Esta conversación ya tiene su pedido registrado (${c.order_code}). No se crea otro.`;
       const d = c.draft;
-      const left = missing(d);
+      const left = pending(d);
       if (left.length) return `No se puede crear todavía. Falta o hay que corregir: ${left.join('; ')}.`;
       if (floor > 0 && (d.total ?? 0) < floor) {
         await handoff(c, `El total anotado ($${(d.total ?? 0).toLocaleString('es-CO')}) está por debajo de los precios del catálogo: revisar antes de crear el pedido`);
         return 'El valor del pedido no coincide con los precios del catálogo, así que no se creó. La conversación se pasó a una persona: dile al cliente que alguien del equipo le confirma el valor y el pedido.';
+      }
+      if (form && canCreate) {
+        try {
+          // Las conversaciones de prueba no escriben en el formulario real: se comprueba todo y se muestra qué se enviaría.
+          const sale = await sendSale(form, c.phone, d, c.is_test);
+          c.order_code = c.is_test ? 'PRUEBA' : 'FORMULARIO';
+          await db.query(`UPDATE athena_conversations SET order_code = $2 WHERE id = $1`, [c.id, c.order_code]);
+          await addMessage(c, 'sistema', c.is_test
+            ? `Prueba: aquí Athena registraría la venta en el formulario de ${sale.form === 'oficina' ? 'oficina' : 'País y Bogotá'} (${sale.summary}). El formulario se leyó y la respuesta es válida; no se envió.`
+            : `Athena registró la venta en el formulario de ${sale.form === 'oficina' ? 'oficina' : 'País y Bogotá'} (${sale.summary}).`);
+          return 'Pedido registrado. Dile al cliente que su pedido quedó anotado y que el equipo de despachos le escribe con la guía.';
+        } catch (err) {
+          const why = err instanceof FormError ? err.message : 'no se pudo enviar al formulario';
+          await handoff(c, `La venta está lista pero no se pudo registrar en el formulario: ${why}`);
+          return 'El pedido no se pudo registrar automáticamente. La conversación ya se le pasó a una persona con todos los datos: dile al cliente que en un momento le confirman.';
+        }
       }
       if (!hermes || !canCreate) {
         await handoff(c, 'Pedido listo para crear: los datos están en la conversación');
@@ -198,8 +233,8 @@ export function handleInbound(companyId: string, conversationId: string, text: s
       await db.query(`UPDATE athena_conversations SET attention = true WHERE id = $1`, [c.id]);
       return { answered: false, mode: 'persona' };
     }
-    const { k, model, hermes } = await knowledgeOf(companyId);
-    const tools = toolsFor(c, hermes, k.canCreateOrders, priceFloor(k.products));
+    const { k, model, hermes, form } = await knowledgeOf(companyId);
+    const tools = toolsFor(c, hermes, k.canCreateOrders, priceFloor(k.products), form, k.categories);
     try {
       let out;
       if (aiReady()) {
