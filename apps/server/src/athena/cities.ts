@@ -26,7 +26,7 @@ let index: Map<string, Entry[]> | null = null;
 function load(): Map<string, Entry[]> {
   if (index) return index;
   index = new Map();
-  const lines = readFileSync(fileURLToPath(new URL('./data/ciudades-pais.txt', import.meta.url)), 'utf8').split(/\r?\n/);
+  const lines = readFileSync(fileURLToPath(new URL('./listas/ciudades-pais.txt', import.meta.url)), 'utf8').split(/\r?\n/);
   for (const value of lines) {
     // Solo se usan las líneas con la forma «CIUDAD/DEPARTAMENTO»; las pocas mal formadas del Excel se ignoran.
     const cut = value.lastIndexOf('/');
