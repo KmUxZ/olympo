@@ -10,7 +10,7 @@ import { Icon } from '../../components/Icon';
 
 interface Row { id: string; phone: string; customerName: string; isTest: boolean; status: 'bot' | 'humano' | 'cerrada'; attention: boolean; handoffReason: string; takenBy: string; orderCode: string; lastMessageAt: string; lastBody: string | null; lastRole: string | null }
 interface Counts { persona: number; attention: number; bot: number; orders: number; total: number; tests: number }
-interface Msg { id: string; role: 'cliente' | 'athena' | 'persona' | 'sistema'; body: string; sender: string; meta: { mode?: 'ia' | 'guion' }; createdAt: string }
+interface Msg { id: string; role: 'cliente' | 'athena' | 'persona' | 'sistema'; body: string; sender: string; meta: { mode?: 'ia' | 'guion'; images?: string[] }; createdAt: string }
 interface Detail {
   conversation: { id: string; phone: string; customerName: string; isTest: boolean; status: 'bot' | 'humano' | 'cerrada'; attention: boolean; handoffReason: string; takenBy: string; orderCode: string; draft: Record<string, string | number> };
   messages: Msg[];
@@ -179,7 +179,11 @@ function Thread({ id, agent, onChanged }: { id: string; agent: string; onChanged
               <div className="bubble-meta">
                 {m.role === 'cliente' ? 'Cliente' : m.role === 'athena' ? `${m.sender || 'Athena'}${m.meta.mode === 'guion' ? ' · modo básico, sin IA' : ' · IA'}` : m.sender} · {fmtTime(m.createdAt)}
               </div>
-              <div style={{ whiteSpace: 'pre-wrap' }}>{m.body}</div>
+              {m.meta.images?.length ? (
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(96px, 1fr))', gap: 6, marginTop: 4 }}>
+                  {m.meta.images.map((id) => <img key={id} src={`/api/athena/images/${id}`} alt="Foto del producto" loading="lazy" style={{ width: '100%', aspectRatio: '1', objectFit: 'cover', borderRadius: 8 }} />)}
+                </div>
+              ) : <div style={{ whiteSpace: 'pre-wrap' }}>{m.body}</div>}
             </div>
           ))}
         </div>

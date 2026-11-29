@@ -39,6 +39,7 @@ export async function settingsOf(companyId: string) {
     model: (r.model as string) ?? 'claude-opus-5-5',
     createOrders: (r.create_orders as boolean) ?? true,
     dataRequest: (r.data_request as string) ?? '',
+    shippingCost: Number(r.shipping_cost ?? 0) || 0,
     orderDestination: ((r.order_destination as string) === 'formulario' ? 'formulario' : 'hermes') as 'hermes' | 'formulario',
     formHomeUrl: (r.form_home_url as string) ?? '',
     formOfficeUrl: (r.form_office_url as string) ?? '',
@@ -58,7 +59,7 @@ async function knowledgeOf(companyId: string): Promise<{ k: Knowledge; model: st
   const [s, company, products, faqs] = await Promise.all([
     settingsOf(companyId),
     companyInfo(companyId),
-    db.query(`SELECT name, description, price, offers, category FROM athena_products WHERE company_id = $1 AND active ORDER BY created_at`, [companyId]),
+    db.query(`SELECT p.name, p.description, p.price, p.offers, p.category, (SELECT count(*)::int FROM athena_images i WHERE i.product_id = p.id) AS photos FROM athena_products p WHERE p.company_id = $1 AND p.active ORDER BY p.created_at`, [companyId]),
     db.query(`SELECT question, answer FROM athena_knowledge WHERE company_id = $1 AND active ORDER BY created_at`, [companyId]),
   ]);
   const hermes = company.products.includes('hermes');
@@ -73,7 +74,7 @@ async function knowledgeOf(companyId: string): Promise<{ k: Knowledge; model: st
     k: {
       assistantName: s.assistantName, companyName: company.name, about: s.businessAbout, tone: s.tone, shipping: s.shippingPolicy, payment: s.paymentPolicy, rules: s.extraRules, dataRequest: s.dataRequest,
       canCreateOrders: s.createOrders && (s.orderDestination === 'formulario' ? Boolean(form) : hermes), products: products.rows, faqs: faqs.rows,
-      orderMode: s.orderDestination, categories, officePickup: Boolean(form?.officeId),
+      orderMode: s.orderDestination, categories, officePickup: Boolean(form?.officeId), shippingCost: s.shippingCost,
     },
   };
 }
@@ -135,7 +136,10 @@ function priceFloor(products: { price: number; offers?: string }[]): number {
   return values.length ? Math.min(...values) : 0;
 }
 
-function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: number, form: FormConfig | null, categories: string[]): Tools {
+const cop = (n: number) => `$${n.toLocaleString('es-CO')}`;
+const plainName = (s: string) => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+
+function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: number, form: FormConfig | null, categories: string[], shipping: number, assistantName: string): Tools {
   // Qué falta depende de a dónde va la venta: el formulario pide otros datos que Hermes.
   const pending = (d: Draft) => (form ? missingForForm(d, categories) : missing(d));
   return {
@@ -149,7 +153,9 @@ function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: n
       c.draft = d;
       await db.query(`UPDATE athena_conversations SET draft = $2::jsonb, customer_name = CASE WHEN $3 <> '' THEN $3 ELSE customer_name END WHERE id = $1`, [c.id, JSON.stringify(d), d.nombre ?? '']);
       const left = pending(d);
-      return left.length ? `Guardado. Falta o hay que corregir: ${left.join('; ')}.` : 'Guardado. Los datos están completos: confirma el resumen con el cliente antes de crear el pedido.';
+      if (left.length) return `Guardado. Falta o hay que corregir: ${left.join('; ')}.`;
+      const toPay = shipping > 0 && d.total ? ` Total a pagar: ${cop(d.total + shipping)} (productos ${cop(d.total)} + envío ${cop(shipping)}).` : '';
+      return `Guardado. Los datos están completos: confirma el resumen con el cliente antes de crear el pedido.${toPay}`;
     },
     async crear_pedido() {
       if (c.order_id || c.order_code) return `Esta conversación ya tiene su pedido registrado (${c.order_code}). No se crea otro.`;
@@ -163,7 +169,7 @@ function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: n
       if (form && canCreate) {
         try {
           // Las conversaciones de prueba no escriben en el formulario real: se comprueba todo y se muestra qué se enviaría.
-          const sale = await sendSale(form, c.phone, d, c.is_test);
+          const sale = await sendSale(form, c.phone, d, c.is_test, shipping);
           c.order_code = c.is_test ? 'PRUEBA' : 'FORMULARIO';
           await db.query(`UPDATE athena_conversations SET order_code = $2 WHERE id = $1`, [c.id, c.order_code]);
           await addMessage(c, 'sistema', c.is_test
@@ -182,7 +188,7 @@ function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: n
       }
       const parsed = parseOrder({
         customerName: d.nombre, phone: c.phone, address: d.direccion, neighborhood: d.barrio ?? '', city: d.ciudad, notes: d.indicaciones ?? '',
-        items: [{ free: true, name: d.productos, qty: 1, price: d.total }], externalRef: '',
+        items: [{ free: true, name: d.productos, qty: 1, price: d.total }, ...(shipping > 0 ? [{ name: 'Envío', qty: 1, price: shipping }] : [])], externalRef: '',
       });
       if (!parsed.success) return `No se puede crear: revisa ${parsed.error.issues.map((i) => String(i.path[0])).join(', ')}.`;
       const actor = { companyId: c.company_id, role: 'system', userId: null, name: 'Athena' };
@@ -205,6 +211,21 @@ function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: n
       await db.query(`UPDATE athena_conversations SET order_id = $2, order_code = $3 WHERE id = $1`, [c.id, res.id, res.code]);
       await addMessage(c, 'sistema', `Athena creó el pedido ${res.code} en Hermes.`);
       return `Pedido ${res.code} creado. Avísale al cliente que recibirá un mensaje de confirmación del área de despachos.`;
+    },
+    async enviar_fotos(product) {
+      const wanted = plainName(product);
+      const { rows } = await db.query<{ name: string; id: string }>(
+        `SELECT p.name, i.id FROM athena_products p JOIN athena_images i ON i.product_id = p.id WHERE p.company_id = $1 AND p.active ORDER BY p.created_at, i.created_at`,
+        [c.company_id],
+      );
+      const names = [...new Set(rows.map((r) => r.name))];
+      const name = names.find((n) => plainName(n) === wanted) ?? names.find((n) => wanted && (plainName(n).includes(wanted) || wanted.includes(plainName(n))));
+      if (!name) return 'Ese producto no tiene fotos cargadas. No digas que las enviaste: descríbelo con lo que está escrito en el catálogo.';
+      const sent = await db.query(`SELECT 1 FROM athena_messages WHERE conversation_id = $1 AND meta->>'product' = $2 LIMIT 1`, [c.id, name]);
+      if (sent.rows.length) return `Ya le enviaste las fotos de ${name} en esta conversación. No las mandes otra vez.`;
+      const images = rows.filter((r) => r.name === name).map((r) => r.id);
+      await addMessage(c, 'athena', `[${images.length} foto${images.length === 1 ? '' : 's'} de ${name}]`, assistantName, { mode: 'ia', images, product: name });
+      return `Se enviaron ${images.length} foto(s) de ${name}. Sigue la conversación sin describirlas una por una.`;
     },
     async pasar_a_humano(reason) {
       await handoff(c, reason.trim().slice(0, 200) || 'Athena pasó la conversación');
@@ -235,7 +256,7 @@ export function handleInbound(companyId: string, conversationId: string, text: s
       return { answered: false, mode: 'persona' };
     }
     const { k, model, hermes, form } = await knowledgeOf(companyId);
-    const tools = toolsFor(c, hermes, k.canCreateOrders, priceFloor(k.products), form, k.categories);
+    const tools = toolsFor(c, hermes, k.canCreateOrders, priceFloor(k.products), form, k.categories, k.shippingCost, k.assistantName);
     try {
       let out;
       if (aiReady()) {

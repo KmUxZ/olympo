@@ -41,6 +41,7 @@ export function athenaRoutes(app: FastifyInstance): void {
         paymentPolicy: z.string().trim().max(1500),
         extraRules: z.string().trim().max(3000),
         dataRequest: z.string().trim().max(1000).optional(),
+        shippingCost: z.number().int().min(0).max(500_000).optional(),
         model: z.enum(MODELS),
         createOrders: z.boolean(),
         orderDestination: z.enum(['hermes', 'formulario']).optional(),
@@ -74,8 +75,8 @@ export function athenaRoutes(app: FastifyInstance): void {
       [req.ctx.companyId, b.enabled, b.assistantName, b.businessAbout, b.tone, b.shippingPolicy, b.paymentPolicy, b.extraRules, b.model, b.createOrders],
     );
     await db.query(
-      `UPDATE athena_settings SET order_destination = $2, form_home_url = $3, form_home_id = $4, form_office_url = $5, form_office_id = $6, form_seller = $7, form_page = $8, data_request = $9 WHERE company_id = $1`,
-      [req.ctx.companyId, dest, form.homeUrl, form.homeId, form.officeUrl, form.officeId, b.formSeller ?? prev.formSeller, b.formPage ?? prev.formPage, b.dataRequest ?? prev.dataRequest],
+      `UPDATE athena_settings SET order_destination = $2, form_home_url = $3, form_home_id = $4, form_office_url = $5, form_office_id = $6, form_seller = $7, form_page = $8, data_request = $9, shipping_cost = $10 WHERE company_id = $1`,
+      [req.ctx.companyId, dest, form.homeUrl, form.homeId, form.officeUrl, form.officeId, b.formSeller ?? prev.formSeller, b.formPage ?? prev.formPage, b.dataRequest ?? prev.dataRequest, b.shippingCost ?? prev.shippingCost],
     );
     await auditBy(req.ctx, { action: 'athena.ajustes', entityType: 'empresa', entityId: req.ctx.companyId, summary: `Cambió los ajustes de Athena (las ventas van a ${dest === 'formulario' ? 'el formulario de Google' : 'Hermes'})` });
     return { ok: true };
@@ -88,9 +89,34 @@ export function athenaRoutes(app: FastifyInstance): void {
     return checkForms({ homeId: s.formHomeId, officeId: s.formOfficeId, seller: s.formSeller, page: s.formPage });
   });
 
+  // ───────── Fotos de producto ─────────
+  // Llegan ya reducidas desde el navegador. Solo las ve el equipo y, cuando haya canal, el cliente al que se le envían.
+  app.post('/api/athena/products/:id/images', guard('admin', 'supervisor'), async (req) => {
+    const { id } = parse(idParam, req.params);
+    const b = parse(z.object({ mime: z.enum(['image/jpeg', 'image/png', 'image/webp']), data: z.string().min(100).max(950_000).regex(/^[A-Za-z0-9+/]+=*$/, 'la imagen no es válida') }), req.body);
+    const owner = await db.query(`SELECT 1 FROM athena_products WHERE id = $1 AND company_id = $2`, [id, req.ctx.companyId]);
+    if (!owner.rows.length) throw notFound('Producto no encontrado.');
+    const count = (await db.query(`SELECT count(*)::int AS n FROM athena_images WHERE product_id = $1`, [id])).rows[0].n;
+    if (count >= 10) throw badRequest('Cada producto admite hasta 10 fotos. Quita alguna para añadir otra.', 'demasiadas_fotos');
+    const { rows } = await db.query(`INSERT INTO athena_images (company_id, product_id, mime, data) VALUES ($1, $2, $3, $4) RETURNING id`, [req.ctx.companyId, id, b.mime, b.data]);
+    return { id: rows[0].id };
+  });
+  app.get('/api/athena/images/:id', guard('admin', 'supervisor'), async (req, reply) => {
+    const { id } = parse(idParam, req.params);
+    const { rows } = await db.query<{ mime: string; data: string }>(`SELECT mime, data FROM athena_images WHERE id = $1 AND company_id = $2`, [id, req.ctx.companyId]);
+    if (!rows[0]) throw notFound('Imagen no encontrada.');
+    return reply.header('content-type', rows[0].mime).header('cache-control', 'private, max-age=86400').send(Buffer.from(rows[0].data, 'base64'));
+  });
+  app.delete('/api/athena/images/:id', guard('admin', 'supervisor'), async (req) => {
+    const { id } = parse(idParam, req.params);
+    const r = await db.query(`DELETE FROM athena_images WHERE id = $1 AND company_id = $2 RETURNING id`, [id, req.ctx.companyId]);
+    if (!r.rows.length) throw notFound('Imagen no encontrada.');
+    return { ok: true };
+  });
+
   // ───────── Catálogo ─────────
   app.get('/api/athena/products', guard('admin', 'supervisor'), async (req) => {
-    const { rows } = await db.query(`SELECT id, name, description, price, offers, category, active FROM athena_products WHERE company_id = $1 ORDER BY active DESC, created_at`, [req.ctx.companyId]);
+    const { rows } = await db.query(`SELECT p.id, p.name, p.description, p.price, p.offers, p.category, p.active, (SELECT coalesce(jsonb_agg(i.id ORDER BY i.created_at), '[]'::jsonb) FROM athena_images i WHERE i.product_id = p.id) AS images FROM athena_products p WHERE p.company_id = $1 ORDER BY p.active DESC, p.created_at`, [req.ctx.companyId]);
     return { products: rows };
   });
   app.post('/api/athena/products', guard('admin', 'supervisor'), async (req) => {

@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { api, useApi } from '../../lib/api';
 import { Badge, Empty, ErrorNote, Field, FormModal, Loading, PageHero } from '../../components/ui';
 
-interface Product { id: string; name: string; description: string; price: number; offers: string; category: string; active: boolean }
+interface Product { id: string; name: string; description: string; price: number; offers: string; category: string; active: boolean; images: string[] }
 interface Faq { id: string; question: string; answer: string; active: boolean }
 const money = (n: number) => `$${n.toLocaleString('es-CO')}`;
 
@@ -46,7 +46,7 @@ export function AthenaCatalog() {
               <tbody>
                 {list.map((p) => (
                   <tr key={p.id}>
-                    <td style={{ maxWidth: 380 }}><strong>{p.name}</strong><span className="sub">{p.description || 'Sin descripción'}</span></td>
+                    <td style={{ maxWidth: 380 }}><strong>{p.name}</strong><span className="sub">{p.description || 'Sin descripción'}</span><span className="sub">{p.images.length ? `${p.images.length} foto${p.images.length === 1 ? '' : 's'}` : 'Sin fotos'}</span></td>
                     <td className="nowrap">{money(p.price)}</td>
                     <td style={{ maxWidth: 260 }}>{p.offers || <span className="muted">—</span>}</td>
                     <td>{p.active ? <Badge tone="ok">Athena lo ofrece</Badge> : <Badge>Oculto</Badge>}</td>
@@ -80,13 +80,13 @@ export function AthenaCatalog() {
         ) : <Empty>Sin preguntas frecuentes. Añade las dudas que más se repiten: tallas, garantía, cómo se usa, tiempos.</Empty>}
       </div>
 
-      {product && <ProductModal product={product === 'new' ? null : product} onClose={() => setProduct(null)} onSaved={async () => { setProduct(null); await products.reload(); }} />}
+      {product && <ProductModal product={product === 'new' ? null : product} onClose={() => setProduct(null)} onSaved={async () => { setProduct(null); await products.reload(); }} onChanged={async () => { await products.reload(); }} />}
       {faq && <FaqModal faq={faq === 'new' ? null : faq} onClose={() => setFaq(null)} onSaved={async () => { setFaq(null); await faqs.reload(); }} />}
     </>
   );
 }
 
-function ProductModal({ product, onClose, onSaved }: { product: Product | null; onClose: () => void; onSaved: () => Promise<void> }) {
+function ProductModal({ product, onClose, onSaved, onChanged }: { product: Product | null; onClose: () => void; onSaved: () => Promise<void>; onChanged: () => Promise<void> }) {
   const [f, setF] = useState({ name: product?.name ?? '', description: product?.description ?? '', price: product ? String(product.price) : '', offers: product?.offers ?? '', category: product?.category ?? '', active: product?.active ?? true });
   // Las categorías salen del formulario de ventas configurado en los ajustes; sin formulario, el campo es libre.
   const categories = useApi<{ categories: string[] }>('/api/athena/forms').data?.categories ?? [];
@@ -116,6 +116,7 @@ function ProductModal({ product, onClose, onSaved }: { product: Product | null; 
         ) : <input maxLength={80} value={f.category} onChange={(e) => setF({ ...f, category: e.target.value })} placeholder="Ej.: Camisetas Basicas" />}
       </Field>
       <label className="check"><input type="checkbox" checked={f.active} onChange={(e) => setF({ ...f, active: e.target.checked })} /> Athena puede ofrecerlo</label>
+      {product ? <ProductPhotos product={product} onChanged={onChanged} /> : <p className="xs muted">Guarda el producto y ábrelo de nuevo para añadirle fotos.</p>}
     </FormModal>
   );
 }
@@ -132,5 +133,84 @@ function FaqModal({ faq, onClose, onSaved }: { faq: Faq | null; onClose: () => v
       <Field label="Athena responde"><textarea required minLength={2} maxLength={1500} rows={4} value={f.answer} onChange={(e) => setF({ ...f, answer: e.target.value })} /></Field>
       <label className="check"><input type="checkbox" checked={f.active} onChange={(e) => setF({ ...f, active: e.target.checked })} /> Activa</label>
     </FormModal>
+  );
+}
+
+/** Reduce la foto en el navegador antes de subirla: lado mayor de 1280 px, JPEG. Así pesa poco y carga rápido en el chat. */
+async function shrink(file: File): Promise<{ mime: string; data: string }> {
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, 1280 / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(bitmap.width * scale);
+  canvas.height = Math.round(bitmap.height * scale);
+  canvas.getContext('2d')!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  for (const quality of [0.82, 0.7, 0.55]) {
+    const data = canvas.toDataURL('image/jpeg', quality).split(',')[1];
+    if (data.length <= 900_000) return { mime: 'image/jpeg', data };
+  }
+  throw new Error('La foto es demasiado grande incluso reducida. Prueba con otra.');
+}
+
+/** Fotos que Athena le envía al cliente cuando pregunta por el producto. */
+function ProductPhotos({ product, onChanged }: { product: Product; onChanged: () => Promise<void> }) {
+  const [ids, setIds] = useState(product.images);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const MAX = 10;
+
+  async function add(files: FileList | null) {
+    if (!files?.length) return;
+    setBusy(true);
+    setError(null);
+    try {
+      let current = ids;
+      for (const file of [...files].slice(0, MAX - ids.length)) {
+        if (!file.type.startsWith('image/')) throw new Error(`«${file.name}» no es una imagen.`);
+        const res = await api<{ id: string }>('POST', `/api/athena/products/${product.id}/images`, await shrink(file));
+        current = [...current, res.id];
+        setIds(current);
+      }
+      await onChanged();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function drop(id: string) {
+    setBusy(true);
+    setError(null);
+    try {
+      await api('DELETE', `/api/athena/images/${id}`);
+      setIds(ids.filter((x) => x !== id));
+      await onChanged();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    // No es un <Field>: ese componente es una etiqueta, y un clic en cualquier parte activaría el primer botón de quitar.
+    <div className="field" role="group" aria-label="Fotos del producto">
+      <span>{`Fotos (${ids.length} de ${MAX})`}</span>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(88px, 1fr))', gap: 8 }}>
+        {ids.map((id) => (
+          <div key={id} style={{ position: 'relative' }}>
+            <img src={`/api/athena/images/${id}`} alt="Foto del producto" style={{ width: '100%', aspectRatio: '1', objectFit: 'cover', borderRadius: 8, display: 'block' }} />
+            <button type="button" className="btn sm" disabled={busy} onClick={() => void drop(id)} aria-label="Quitar foto" style={{ position: 'absolute', top: 4, right: 4, padding: '0 6px', lineHeight: '20px' }}>×</button>
+          </div>
+        ))}
+      </div>
+      {ids.length < MAX && (
+        <label className="btn sm" style={{ marginTop: 8, display: 'inline-block', cursor: busy ? 'wait' : 'pointer' }}>
+          {busy ? 'Subiendo…' : 'Añadir fotos'}
+          <input type="file" accept="image/*" multiple className="sr-only" disabled={busy} onChange={(e) => { void add(e.target.files); e.target.value = ''; }} />
+        </label>
+      )}
+      <span className="hint">Athena las envía cuando el cliente pregunta por este producto. Se guardan al instante, sin necesidad de pulsar Guardar.</span>
+      <ErrorNote error={error} />
+    </div>
   );
 }

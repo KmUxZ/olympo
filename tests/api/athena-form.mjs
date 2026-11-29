@@ -33,6 +33,7 @@ const SCRIPT = [
   [/recoger/i, { ...base, entrega: 'oficina', ciudad: 'Soacha', oficina: 'Oficina principal de Interrapidísimo' }],
   [/no sé la dirección/i, { ...base, entrega: 'oficina', ciudad: 'Cali', barrio: 'barrio San Fernando' }],
   [/oficina sin nada/i, { ...base, entrega: 'oficina', ciudad: 'Cali' }],
+  [/fotos/i, null],
   [/buenavista/i, { ...base, entrega: 'domicilio', ciudad: 'Buenavista', direccion: 'Calle 1 # 2-3', barrio: 'Centro' }],
   [/magdalena/i, { departamento: 'Magdalena' }],
   [/sin datos/i, { nombre: 'Pepe Ruiz', ciudad: 'Cali' }],
@@ -52,6 +53,7 @@ createServer((req, res) => {
     const said = b.messages.filter((x) => x.role === 'user' && typeof x.content === 'string' && !x.content.startsWith('<estado>')).at(-1)?.content ?? '';
     const hit = SCRIPT.find(([re]) => re.test(said));
     const out = /^s[ií]$/i.test(said.trim()) ? msg([{ type: 'tool_use', id: `toolu_${seen.length}`, name: 'crear_pedido', input: {} }], 'tool_use')
+      : hit && hit[1] === null ? msg([{ type: 'tool_use', id: `toolu_${seen.length}`, name: 'enviar_fotos', input: { producto: 'buzo' } }], 'tool_use')
       : hit ? msg([{ type: 'tool_use', id: `toolu_${seen.length}`, name: 'guardar_datos', input: hit[1] }], 'tool_use')
       : msg([{ type: 'text', text: '¡Hola! ¿En qué te ayudo?' }], 'end_turn');
     res.end(JSON.stringify(out));
@@ -59,6 +61,7 @@ createServer((req, res) => {
 }).listen(4200, '127.0.0.1');
 
 const adm = await login('admin'), sup = await login('supervisora');
+const promptText = () => seen.at(-1).system[0].text;
 const conv = async (id) => (await call('GET', `/api/athena/conversations/${id}`, sup)).json;
 const lastBot = (d) => d.messages.filter((m) => m.role === 'athena').at(-1)?.body ?? '';
 const say = async (phone, text) => (await call('POST', '/api/athena/inbound', adm, { phone, name: '', text })).json;
@@ -154,8 +157,42 @@ await call('POST', '/api/athena/simulate', sup, { text: 'sí', conversationId: s
 d = await conv(s.conversationId);
 check('una conversación de prueba no escribe en el formulario', posts.length === n && d.conversation.orderCode === 'PRUEBA' && d.messages.some((m) => m.role === 'sistema' && m.body.includes('no se envió')), d.conversation);
 
+// ── Costo de envío ──
+check('por defecto no se cobra envío aparte', (await call('GET', '/api/athena/settings', adm)).json.settings.shippingCost === 0);
+await call('PUT', '/api/athena/settings', adm, { ...settings, orderDestination: 'formulario', shippingCost: 16900 });
+s = await say('3007770030', 'quiero dos buzos para cartagena');
+check('la IA sabe el costo de envío y que lo paga el cliente', promptText().includes('El envío cuesta $16.900') && promptText().includes('valor del envío, total a pagar'), promptText().slice(-1400));
+check('al completar los datos se le da el total con envío', /Total a pagar: \$114\.700 \(productos \$97\.800 \+ envío \$16\.900\)/.test(lastBot(await conv(s.conversationId))), lastBot(await conv(s.conversationId)));
+await say('3007770030', 'sí');
+d = await conv(s.conversationId);
+check('al formulario va el valor con el envío sumado', posts.at(-1).a['entry.1945381881'] === '114700' && d.messages.some((m) => m.role === 'sistema' && m.body.includes('$114.700 (productos $97.800 + envío $16.900)')), [posts.at(-1).a['entry.1945381881'], d.messages.filter((m) => m.role === 'sistema').map((m) => m.body)]);
+await call('PUT', '/api/athena/settings', adm, { ...settings, orderDestination: 'formulario', shippingCost: 0 });
+
+// ── Fotos del producto ──
+const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+const buzo = (await call('GET', '/api/athena/products', sup)).json.products.find((x) => x.name === 'Buzo');
+check('un producto nuevo no tiene fotos', Array.isArray(buzo.images) && buzo.images.length === 0, buzo);
+s = await say('3007770031', 'me muestras fotos del buzo?');
+check('sin fotos cargadas no finge enviarlas', /no tiene fotos cargadas/.test(lastBot(await conv(s.conversationId))) && !(await conv(s.conversationId)).messages.some((m) => m.meta?.images), lastBot(await conv(s.conversationId)));
+check('lo que no es una imagen se rechaza', (await call('POST', `/api/athena/products/${buzo.id}/images`, sup, { mime: 'text/html', data: PNG })).status === 400 && (await call('POST', `/api/athena/products/${buzo.id}/images`, sup, { mime: 'image/png', data: '<script>alert(1)</script>'.repeat(10) })).status === 400);
+r = await call('POST', `/api/athena/products/${buzo.id}/images`, sup, { mime: 'image/png', data: PNG.repeat(2).replace(/=+/g, '') + '==' });
+const imageId = r.json.id;
+await call('POST', `/api/athena/products/${buzo.id}/images`, sup, { mime: 'image/png', data: PNG.repeat(2).replace(/=+/g, '') + '==' });
+check('sube fotos y quedan en el producto', r.status === 200 && (await call('GET', '/api/athena/products', sup)).json.products.find((x) => x.id === buzo.id).images.length === 2, r);
+const img = await fetch(`${BASE}/api/athena/images/${imageId}`, { headers: { cookie: sup } });
+check('la foto se sirve como imagen, solo con sesión', img.status === 200 && img.headers.get('content-type') === 'image/png' && (await fetch(`${BASE}/api/athena/images/${imageId}`)).status === 401, [img.status, img.headers.get('content-type')]);
+s = await say('3007770032', 'me muestras fotos del buzo?');
+d = await conv(s.conversationId);
+const photoMsg = d.messages.find((m) => m.meta?.images);
+check('Athena envía las fotos del producto en el chat', photoMsg?.role === 'athena' && photoMsg.meta.images.length === 2 && photoMsg.meta.images[0] === imageId && /Se enviaron 2 foto/.test(lastBot(d)), [photoMsg, lastBot(d)]);
+check('la IA ve qué productos tienen fotos', promptText().includes('(tiene fotos)') && promptText().includes('enviar_fotos'), promptText().slice(0, 900));
+await say('3007770032', 'mándame otra vez las fotos');
+d = await conv(s.conversationId);
+check('no manda las mismas fotos dos veces', d.messages.filter((m) => m.meta?.images).length === 1 && /Ya le enviaste las fotos/.test(lastBot(d)), lastBot(d));
+check('quitar una foto', (await call('DELETE', `/api/athena/images/${imageId}`, sup)).status === 200 && (await call('GET', '/api/athena/products', sup)).json.products.find((x) => x.id === buzo.id).images.length === 1);
+
 // ── Mensaje para pedir los datos ──
-const promptNow = () => seen.at(-1).system[0].text;
+const promptNow = promptText;
 check('por defecto pide los datos en un solo mensaje, con domicilio u oficina', promptNow().includes('<mensaje_de_datos>') && promptNow().includes('• Nombre completo') && promptNow().includes('• Barrio y un punto de referencia') && promptNow().includes('oficina de Interrapidísimo'), promptNow().slice(-1500));
 await call('PUT', '/api/athena/settings', adm, { ...settings, orderDestination: 'formulario', dataRequest: 'Regálame:\n1. Nombre\n2. Ciudad\n3. Dirección y barrio' });
 await say('3007770020', 'hola');

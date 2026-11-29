@@ -80,7 +80,7 @@ export function missingForForm(d: FormDraft, categories: string[]): string[] {
 }
 
 /** Los datos de la venta puestos en las casillas del formulario que corresponde. */
-export function formValues(cfg: FormConfig, phone: string, d: FormDraft): { form: 'domicilio' | 'oficina'; id: string; values: Partial<Record<Role, string>>; address: string; city: string } {
+export function formValues(cfg: FormConfig, phone: string, d: FormDraft, shipping = 0): { form: 'domicilio' | 'oficina'; id: string; values: Partial<Record<Role, string>>; address: string; city: string } {
   const office = d.entrega === 'oficina';
   const id = office ? cfg.officeId : cfg.homeId;
   if (!id) throw new FormError('sin_formulario', office ? 'Falta configurar el formulario de ventas de oficina.' : 'Falta configurar el formulario de ventas a domicilio.');
@@ -88,7 +88,7 @@ export function formValues(cfg: FormConfig, phone: string, d: FormDraft): { form
   if (!city.ok) throw new FormError('falta_dato', 'La ciudad no está resuelta contra la lista de envíos.');
   const common: Partial<Record<Role, string>> = {
     vendedor: cfg.seller, pagina: cfg.page, nombre: (d.nombre ?? '').trim(), ciudad: city.value, celular1: local10(phone), celular2: d.celular2 ? local10(d.celular2) : '',
-    valor: String(d.total ?? ''), pedido: (d.productos ?? '').trim(), producto: (d.categoria ?? '').trim(),
+    valor: d.total ? String(d.total + shipping) : '', pedido: (d.productos ?? '').trim(), producto: (d.categoria ?? '').trim(),
   };
   if (office) return { form: 'oficina', id, values: { ...common, direccionOficina: officeText(d) }, address: officeText(d), city: city.value };
   const parts = splitAddress(d.direccion ?? '');
@@ -101,12 +101,14 @@ export function formValues(cfg: FormConfig, phone: string, d: FormDraft): { form
 }
 
 /** Envía la venta al formulario. Lee el formulario de nuevo antes de enviar: si cambió, falla con el motivo y no manda nada. */
-export async function sendSale(cfg: FormConfig, phone: string, d: FormDraft, dryRun = false): Promise<{ form: 'domicilio' | 'oficina'; summary: string }> {
-  const v = formValues(cfg, phone, d);
+export async function sendSale(cfg: FormConfig, phone: string, d: FormDraft, dryRun = false, shipping = 0): Promise<{ form: 'domicilio' | 'oficina'; summary: string }> {
+  const v = formValues(cfg, phone, d, shipping);
   const form = await formOf(v.id, true);
   const answers = buildAnswers(form, v.values);
   if (!dryRun) await submitForm(v.id, answers);
-  return { form: v.form, summary: `${d.productos} · $${(d.total ?? 0).toLocaleString('es-CO')} · ${v.address} · ${v.city}` };
+  const total = (d.total ?? 0) + shipping;
+  const value = shipping > 0 ? `$${total.toLocaleString('es-CO')} (productos $${(d.total ?? 0).toLocaleString('es-CO')} + envío $${shipping.toLocaleString('es-CO')})` : `$${total.toLocaleString('es-CO')}`;
+  return { form: v.form, summary: `${d.productos} · ${value} · ${v.address} · ${v.city}` };
 }
 
 /** Revisión para la pantalla de ajustes: qué formularios se leen bien y qué les falta para que Athena pueda llenarlos. */
