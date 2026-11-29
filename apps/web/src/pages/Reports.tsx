@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useApi } from '../lib/api';
-import { connectedPct, pctTone, dayEndIso, dayStartIso, downloadCsv, fmtMinutes, fmtSeconds, isoDay } from '../lib/format';
+import { connectedPct, intensityPct, INTENSITY_HELP, pctTone, dayEndIso, dayStartIso, downloadCsv, fmtMinutes, fmtSeconds, isoDay } from '../lib/format';
 import { Badge, Empty, ErrorNote, Field, Loading, PageHero } from '../components/ui';
 import { Composition, StackedBars } from '../components/charts';
 
@@ -15,11 +15,12 @@ const parts = (r: Totals) => [
   { key: 'sin_datos', value: r.noDataMinutes },
 ];
 
-interface Totals { shifts: number; openShifts: number; durationMinutes: number; observedMinutes: number; noActivityMinutes: number; breakMinutes: number; noDataMinutes: number; incidents: number }
+interface Totals { shifts: number; openShifts: number; durationMinutes: number; observedMinutes: number; noActivityMinutes: number; breakMinutes: number; noDataMinutes: number; incidents: number; activeSeconds: number; intensityMinutes: number }
 interface UserRow extends Totals { userId: string; userName: string; teamName: string | null }
 interface DayRow extends Totals { day: string }
 interface Report { byUser: UserRow[]; byDay: DayRow[]; generatedAt: string }
 
+const intensityOf = (r: Totals) => (r.intensityMinutes > 0 ? intensityPct(r.activeSeconds, r.intensityMinutes) : null);
 const hours = (min: number) => (min / 60).toFixed(1).replace('.', ',');
 
 export function Reports() {
@@ -49,12 +50,12 @@ export function Reports() {
     if (!data) return;
     if (tab === 'persona') {
       downloadCsv(`reporte-por-persona_${from}_${to}.csv`,
-        ['Persona', 'Equipo', 'Turnos', '% conectada', 'Horas en turno', 'Horas con actividad observada', 'Horas sin actividad observada', 'Horas en pausa', 'Horas sin datos', 'Novedades'],
-        data.byUser.map((r) => [r.userName, r.teamName, r.shifts, pctOf(r), hours(r.durationMinutes), hours(r.observedMinutes), hours(r.noActivityMinutes), hours(r.breakMinutes), hours(r.noDataMinutes), r.incidents]));
+        ['Persona', 'Equipo', 'Turnos', '% conectada', 'Horas en turno', 'Horas con actividad observada', '% intensidad', 'Horas sin actividad observada', 'Horas en pausa', 'Horas sin datos', 'Novedades'],
+        data.byUser.map((r) => [r.userName, r.teamName, r.shifts, pctOf(r), hours(r.durationMinutes), hours(r.observedMinutes), intensityOf(r), hours(r.noActivityMinutes), hours(r.breakMinutes), hours(r.noDataMinutes), r.incidents]));
     } else {
       downloadCsv(`reporte-por-dia_${from}_${to}.csv`,
-        ['Día', 'Turnos', '% conectada', 'Horas en turno', 'Horas con actividad observada', 'Horas sin actividad observada', 'Horas en pausa', 'Horas sin datos', 'Novedades'],
-        data.byDay.map((r) => [r.day, r.shifts, pctOf(r), hours(r.durationMinutes), hours(r.observedMinutes), hours(r.noActivityMinutes), hours(r.breakMinutes), hours(r.noDataMinutes), r.incidents]));
+        ['Día', 'Turnos', '% conectada', 'Horas en turno', 'Horas con actividad observada', '% intensidad', 'Horas sin actividad observada', 'Horas en pausa', 'Horas sin datos', 'Novedades'],
+        data.byDay.map((r) => [r.day, r.shifts, pctOf(r), hours(r.durationMinutes), hours(r.observedMinutes), intensityOf(r), hours(r.noActivityMinutes), hours(r.breakMinutes), hours(r.noDataMinutes), r.incidents]));
     }
   }
 
@@ -115,7 +116,7 @@ export function Reports() {
             <table>
               <thead>
                 <tr>
-                  <th>{tab === 'persona' ? 'Persona' : 'Día'}</th><th>Turnos</th><th>En turno</th><th title="Parte del tiempo en turno con señal de la extensión">Conectada</th><th>Reparto del tiempo</th><th>Con actividad observada</th><th>Sin actividad observada</th><th>En pausa</th><th>Sin datos</th><th>Novedades</th>
+                  <th>{tab === 'persona' ? 'Persona' : 'Día'}</th><th>Turnos</th><th>En turno</th><th title="Parte del tiempo en turno con señal de la extensión">Conectada</th><th>Reparto del tiempo</th><th>Con actividad observada</th><th title={INTENSITY_HELP}>Intensidad</th><th>Sin actividad observada</th><th>En pausa</th><th>Sin datos</th><th>Novedades</th>
                 </tr>
               </thead>
               <tbody>
@@ -127,6 +128,7 @@ export function Reports() {
                     <td>{pctOf(r) === null ? '—' : <Badge tone={pctTone(pctOf(r)!)}>{pctOf(r)}%</Badge>}</td>
                     <td style={{ minWidth: 150, verticalAlign: 'middle' }}><Composition parts={parts(r)} /></td>
                     <td>{fmtMinutes(r.observedMinutes)}</td>
+                    <td>{intensityOf(r) === null ? '—' : `${intensityOf(r)}%`}</td>
                     <td>{fmtMinutes(r.noActivityMinutes)}</td>
                     <td>{fmtMinutes(r.breakMinutes)}</td>
                     <td>{fmtMinutes(r.noDataMinutes)}</td>
@@ -140,6 +142,7 @@ export function Reports() {
                   <td><strong>{pctOf({ observedMinutes: total(rows, 'observedMinutes'), noActivityMinutes: total(rows, 'noActivityMinutes'), breakMinutes: total(rows, 'breakMinutes'), noDataMinutes: total(rows, 'noDataMinutes') }) === null ? '—' : `${pctOf({ observedMinutes: total(rows, 'observedMinutes'), noActivityMinutes: total(rows, 'noActivityMinutes'), breakMinutes: total(rows, 'breakMinutes'), noDataMinutes: total(rows, 'noDataMinutes') })}%`}</strong></td>
                   <td></td>
                   <td><strong>{fmtMinutes(total(rows, 'observedMinutes'))}</strong></td>
+                  <td><strong>{total(rows, 'intensityMinutes') > 0 ? `${intensityPct(total(rows, 'activeSeconds'), total(rows, 'intensityMinutes'))}%` : '—'}</strong></td>
                   <td><strong>{fmtMinutes(total(rows, 'noActivityMinutes'))}</strong></td>
                   <td><strong>{fmtMinutes(total(rows, 'breakMinutes'))}</strong></td>
                   <td><strong>{fmtMinutes(total(rows, 'noDataMinutes'))}</strong></td>

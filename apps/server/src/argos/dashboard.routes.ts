@@ -13,6 +13,10 @@ import { effectiveSchedule, rosterToday } from './roster.ts';
  *  - sin_senal: la extensión dejó de sincronizar (sin conexión, navegador cerrado o equipo suspendido).
  *  - fuera_de_turno: no hay turno abierto.
  */
+/** Porcentaje de segundos con teclado o ratón sobre el tiempo trabajado. `null` si aún no hay un minuto completo. */
+export const intensityOf = (activeSeconds: number, workedMs: number): number | null =>
+  workedMs >= 60_000 ? Math.max(0, Math.min(100, Math.round((activeSeconds / (workedMs / 1000)) * 100))) : null;
+
 export type LiveState = 'actividad_observada' | 'sin_actividad_observada' | 'en_pausa' | 'sin_senal' | 'fuera_de_turno';
 
 interface Schedule {
@@ -84,8 +88,10 @@ export function dashboardRoutes(app: FastifyInstance): void {
         [shiftIds],
       ),
       db.query(
-        `SELECT shift_id, count(DISTINCT minute_start)::int AS observed FROM argos_activity_minutes
-          WHERE active_seconds > 0 AND shift_id ${inIds(1)} GROUP BY shift_id`,
+        `SELECT shift_id, count(*)::int AS observed, sum(LEAST(60, per_minute))::int AS active_seconds
+           FROM (SELECT shift_id, minute_start, sum(active_seconds) AS per_minute FROM argos_activity_minutes
+                  WHERE active_seconds > 0 AND shift_id ${inIds(1)} GROUP BY shift_id, minute_start) m
+          GROUP BY shift_id`,
         [shiftIds],
       ),
     ]);
@@ -170,6 +176,8 @@ export function dashboardRoutes(app: FastifyInstance): void {
         lastDataAt,
         observedMinutes: totals.rows.find((t) => t.shift_id === shift.id)?.observed ?? 0,
         breakMinutes: Math.round(breakMs / 60_000),
+        // Intensidad: de cada 100 segundos trabajados (sin pausas), en cuántos hubo teclado o ratón.
+        intensity: intensityOf(totals.rows.find((t) => t.shift_id === shift.id)?.active_seconds ?? 0, now.getTime() - shift.started_at.getTime() - breakMs),
       };
     });
 

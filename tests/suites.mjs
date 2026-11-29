@@ -15,6 +15,7 @@ export const SUITES = [
   { name: 'modulos', kind: 'api', file: 'modules.mjs', what: 'Alarmas, reportes, agenda, mensajes, acompañamiento y calidad' },
   { name: 'sin-senal', kind: 'api', file: 'gap.mjs', what: 'Turnos que se quedan sin señal', prep: [{ file: 'gap-prep.ts' }] },
   { name: 'horarios', kind: 'api', file: 'roster.mjs', what: 'Horarios y asistencia' },
+  { name: 'intensidad', kind: 'directo', file: 'intensidad.ts', what: 'Intensidad: segundos de teclado o ratón sobre el tiempo trabajado' },
 
   // ── Hermes ──
   { name: 'hermes', kind: 'api', file: 'hermes.mjs', what: 'Pedidos: confirmación, despacho, novedades, entrega' },

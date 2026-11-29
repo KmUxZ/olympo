@@ -3,11 +3,11 @@
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useApi } from '../lib/api';
-import { dayEndIso, dayStartIso, fmtMinutes, isoDay } from '../lib/format';
+import { dayEndIso, dayStartIso, fmtMinutes, intensityPct, INTENSITY_HELP, isoDay } from '../lib/format';
 import { Badge, Empty, ErrorNote, Loading } from './ui';
 import { Composition } from './charts';
 
-interface Totals { shifts: number; openShifts: number; durationMinutes: number; observedMinutes: number; noActivityMinutes: number; breakMinutes: number; noDataMinutes: number; incidents: number }
+interface Totals { shifts: number; openShifts: number; durationMinutes: number; observedMinutes: number; noActivityMinutes: number; breakMinutes: number; noDataMinutes: number; incidents: number; activeSeconds: number; intensityMinutes: number }
 interface UserRow extends Totals { userId: string; userName: string; teamName: string | null }
 interface DayRow extends Totals { day: string }
 interface Report { byUser: UserRow[]; byDay: DayRow[] }
@@ -31,7 +31,7 @@ const parts = (r: Totals) => [
   { key: 'pausa', value: r.breakMinutes },
   { key: 'sin_datos', value: r.noDataMinutes },
 ];
-const KEYS = ['shifts', 'openShifts', 'durationMinutes', 'observedMinutes', 'noActivityMinutes', 'breakMinutes', 'noDataMinutes', 'incidents'] as const;
+const KEYS = ['shifts', 'openShifts', 'durationMinutes', 'observedMinutes', 'noActivityMinutes', 'breakMinutes', 'noDataMinutes', 'incidents', 'activeSeconds', 'intensityMinutes'] as const;
 const sum = (rows: Totals[]): Totals => Object.fromEntries(KEYS.map((k) => [k, rows.reduce((n, r) => n + r[k], 0)])) as unknown as Totals;
 const dayLabel = (day: string) => new Date(`${day}T12:00:00`).toLocaleDateString('es-CO', { weekday: 'short', day: 'numeric', month: 'short' });
 
@@ -59,6 +59,7 @@ export function ReportSummary() {
         <td>{cell(r.shifts)}</td>
         <td className="nowrap">{cell(fmtMinutes(r.durationMinutes))}</td>
         <td>{active === null ? '—' : <Badge tone={activeTone(active)}>{active} %</Badge>}</td>
+        <td>{cell(pct(r.intensityMinutes > 0 ? intensityPct(r.activeSeconds, r.intensityMinutes) : null))}</td>
         <td>{cell(pct(share(r.noActivityMinutes, r)))}</td>
         <td>{cell(pct(share(r.breakMinutes, r)))}</td>
         <td>{cell(pct(share(r.noDataMinutes, r)))}</td>
@@ -90,7 +91,8 @@ export function ReportSummary() {
             <thead>
               <tr>
                 <th>{tab === 'persona' ? 'Persona' : 'Día'}</th><th>Turnos</th><th>En turno</th>
-                <th title="Tiempo con actividad observada en las herramientas de trabajo">% con actividad</th>
+                <th title="Minutos en los que hubo al menos un toque de teclado o ratón">% con actividad</th>
+                <th title={INTENSITY_HELP}>Intensidad</th>
                 <th title="Conectada, pero sin actividad observada">% sin actividad</th>
                 <th>% en pausa</th>
                 <th title="Sin señal de la extensión">% sin datos</th>

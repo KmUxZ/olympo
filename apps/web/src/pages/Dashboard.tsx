@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useAuth } from '../auth';
 import { Link } from 'react-router-dom';
 import { useApi, useNow } from '../lib/api';
-import { connectedPct, pctTone, ago, BREAK_LABEL, fmtLongDay, fmtSeconds, fmtMinutes, fmtTime, INCIDENT_LABEL, INCIDENT_STATUS, LIVE_STATE, scheduleText } from '../lib/format';
+import { connectedPct, INTENSITY_HELP, pctTone, ago, BREAK_LABEL, fmtLongDay, fmtSeconds, fmtMinutes, fmtTime, INCIDENT_LABEL, INCIDENT_STATUS, LIVE_STATE, scheduleText } from '../lib/format';
 import { Badge, Empty, ErrorNote, Freshness, Loading, StatePill } from '../components/ui';
 import { ShiftDetailModal } from '../components/ShiftDetail';
 import { ReportSummary } from '../components/ReportSummary';
@@ -159,6 +159,11 @@ export function Dashboard() {
                                 <Badge tone={activity >= 90 ? 'ok' : activity >= 80 ? 'warn' : 'danger'}>{activity}% con actividad</Badge>
                               </span>
                             )}
+                            {typeof s.intensity === 'number' && (
+                              <span title={INTENSITY_HELP} style={{ display: 'block', marginTop: 6 }}>
+                                <Badge tone="plain">{s.intensity}% de intensidad</Badge>
+                              </span>
+                            )}
                             <div style={{ marginTop: 6 }}><Composition parts={parts} height={8} /></div>
                             <span title="Parte del turno en que la extensión envió señal. No mide tecleo." style={{ display: 'block', marginTop: 6 }}>
                               <Badge tone={pctTone(pct)}>{pct}% conectada</Badge>
@@ -265,6 +270,8 @@ interface Row {
   lastTool: string | null;
   lastDataAt: string | null;
   observedMinutes: number;
+  /** De cada 100 segundos trabajados, en cuántos hubo teclado o ratón. */
+  intensity?: number | null;
   breakMinutes: number;
   lines: { id: string; label: string }[];
   openIncidents: number;

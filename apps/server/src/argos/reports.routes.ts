@@ -141,7 +141,10 @@ export function reportRoutes(app: FastifyInstance): void {
     const totals = `count(*)::int AS shifts, (count(*) FILTER (WHERE s.status = 'active'))::int AS "openShifts",
                     ${num('durationMinutes')} AS "durationMinutes", ${num('observedMinutes')} AS "observedMinutes",
                     ${num('noActivityMinutes')} AS "noActivityMinutes", ${num('breakMinutes')} AS "breakMinutes",
-                    ${num('noDataMinutes')} AS "noDataMinutes", ${num('incidents')} AS incidents`;
+                    ${num('noDataMinutes')} AS "noDataMinutes", ${num('incidents')} AS incidents,
+                    ${num('activeSeconds')} AS "activeSeconds",
+                    -- Minutos trabajados de los turnos que sí tienen la medida de intensidad (los muy antiguos no la tienen).
+                    coalesce(sum(((s.summary->>'observedMinutes')::int + (s.summary->>'noActivityMinutes')::int + (s.summary->>'noDataMinutes')::int)) FILTER (WHERE s.summary ? 'activeSeconds'), 0)::int AS "intensityMinutes"`;
 
     const tzParams = [...params, ctx.company.timezone];
     const [byUser, byDay] = await Promise.all([

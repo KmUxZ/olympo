@@ -54,6 +54,11 @@ export function connectedPct(totalMinutes: number, noDataMinutes: number): numbe
   if (!totalMinutes || totalMinutes <= 0) return null;
   return Math.max(0, Math.min(100, Math.round(((totalMinutes - noDataMinutes) / totalMinutes) * 100)));
 }
+/** Intensidad: porcentaje de segundos con teclado o ratón sobre los minutos trabajados. `null` si el turno no tiene el dato. */
+export const intensityPct = (activeSeconds: number | undefined | null, workedMinutes: number): number | null =>
+  activeSeconds == null || workedMinutes <= 0 ? null : Math.max(0, Math.min(100, Math.round((activeSeconds / (workedMinutes * 60)) * 100)));
+export const INTENSITY_HELP = 'De cada 100 segundos trabajados, en cuántos hubo teclado o ratón en las herramientas. Mide qué tanto se usó el equipo, no si la persona estaba ocupada: leer, pensar o atender una llamada bajan este número.';
+
 export const pctTone = (pct: number) => (pct >= 90 ? 'ok' : pct >= 80 ? 'warn' : 'danger');
 
 export function fmtSeconds(sec: number | null | undefined): string {

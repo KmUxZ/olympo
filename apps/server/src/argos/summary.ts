@@ -22,6 +22,11 @@ export interface ShiftSummary {
   /** Minutos con la extensión conectada pero sin eventos de entrada. No implica ausencia de trabajo. */
   noActivityMinutes: number;
   breakMinutes: number;
+  /**
+   * Segundos con teclado o ratón en las herramientas, fuera de las pausas (máximo 60 por minuto).
+   * Es la base de la intensidad. Falta en turnos cerrados antes de que existiera esta medida.
+   */
+  activeSeconds?: number;
   /** Minutos sin ningún dato: navegador cerrado, equipo suspendido o datos aún no sincronizados. */
   noDataMinutes: number;
   /** Minutos que llegaron con más de 5 minutos de retraso (hubo falta de conexión y se recuperaron). */
@@ -88,7 +93,7 @@ export async function computeSummary(q: Queryable, shift: ShiftRow, now = new Da
   const breakRanges = breaks.rows.map((b) => ({ from: b.started_at.getTime(), to: b.ended_at ? b.ended_at.getTime() : hardEnd }));
   const counts: Record<MinuteState, number> = { observada: 0, sin_actividad: 0, pausa: 0, sin_datos: 0 };
   const timeline: ShiftSummary['timeline'] = [];
-  let lateSyncMinutes = 0, lockedMinutes = 0;
+  let lateSyncMinutes = 0, lockedMinutes = 0, activeSeconds = 0;
 
   for (let m = start; m < end; m += MIN) {
     const mid = m + MIN / 2;
@@ -101,6 +106,7 @@ export async function computeSummary(q: Queryable, shift: ShiftRow, now = new Da
     if (p?.late) lateSyncMinutes++;
     if (p?.state === 'locked' && state !== 'pausa') lockedMinutes++;
     counts[state]++;
+    if (state !== 'pausa') activeSeconds += Math.min(60, activeByMinute.get(m) ?? 0);
     const last = timeline[timeline.length - 1];
     const endIso = new Date(Math.min(m + MIN, Math.max(end, m + 1))).toISOString();
     if (last && last.state === state) last.end = endIso;
@@ -114,6 +120,7 @@ export async function computeSummary(q: Queryable, shift: ShiftRow, now = new Da
     observedMinutes: counts.observada,
     noActivityMinutes: counts.sin_actividad,
     breakMinutes: counts.pausa,
+    activeSeconds,
     noDataMinutes: counts.sin_datos,
     lateSyncMinutes,
     lockedMinutes,
