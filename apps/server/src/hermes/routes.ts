@@ -542,11 +542,25 @@ export function hermesRoutes(app: FastifyInstance): void {
    * Se ordena por quién lleva más tiempo esperando.
    */
   app.get('/api/hermes/chats', guard('admin', 'supervisor'), async (req) => {
-    const q = parse(z.object({ ball: z.enum(['persona', 'cliente', 'proceso', 'cerrado']).optional(), q: z.string().trim().max(80).optional() }), req.query);
+    const q = parse(z.object({ ball: z.enum(['persona', 'cliente', 'proceso', 'cerrado']).optional(), stage: z.enum(['activa', 'transito', 'bodega', 'reparto', 'finalizada', 'novedad', 'oficina', 'devolucion']).optional(), q: z.string().trim().max(80).optional() }), req.query);
     const FINAL = `('entregado', 'devuelto', 'cancelado')`;
     const BALL = `CASE WHEN o.attention THEN 'persona' WHEN o.status IN ${FINAL} THEN 'cerrado' WHEN o.awaiting IS NOT NULL THEN 'cliente' ELSE 'proceso' END`;
+    // Etapa de la guía según el último estado que informó el operador (Hoko). Solo aplica a pedidos enlazados a una orden suya.
+    const STAGE = `CASE WHEN o.operator_ref = '' THEN NULL
+                        WHEN o.operator_state IN ('1', '5', '13') THEN 'activa'
+                        WHEN o.operator_state IN ('2', '9', '15') THEN 'transito'
+                        WHEN o.operator_state = '8' THEN 'bodega'
+                        WHEN o.operator_state = '7' THEN 'reparto'
+                        WHEN o.operator_state IN ('3', '17') THEN 'finalizada'
+                        WHEN o.operator_state = '6' THEN 'novedad'
+                        WHEN o.operator_state = '10' THEN 'oficina'
+                        WHEN o.operator_state IN ('11', '19', '20') THEN 'devolucion' END`;
     const params: unknown[] = [req.ctx.companyId];
     let where = '';
+    if (q.stage) {
+      params.push(q.stage);
+      where += ` AND ${STAGE} = $${params.length}`;
+    }
     if (q.ball) {
       params.push(q.ball);
       where += ` AND ${BALL} = $${params.length}`;
@@ -555,10 +569,10 @@ export function hermesRoutes(app: FastifyInstance): void {
       params.push(`%${q.q.toLowerCase()}%`);
       where += ` AND (lower(o.customer_name) LIKE $${params.length} OR o.phone LIKE $${params.length} OR lower(o.code) LIKE $${params.length} OR o.tracking_number LIKE $${params.length})`;
     }
-    const [rows, counts] = await Promise.all([
+    const [rows, counts, stages] = await Promise.all([
       db.query(
         `SELECT o.id, o.code, o.customer_name AS "customerName", o.phone, o.city, o.status, o.awaiting, o.attention, o.attention_reason AS "attentionReason",
-                o.bot_paused AS "botPaused", o.taken_by AS "takenBy", o.total, o.tracking_number AS "trackingNumber", ${BALL} AS ball,
+                o.bot_paused AS "botPaused", o.taken_by AS "takenBy", o.total, o.tracking_number AS "trackingNumber", ${BALL} AS ball, ${STAGE} AS stage,
                 CASE WHEN o.attention THEN o.attention_at WHEN o.awaiting IS NOT NULL THEN o.last_outbound_at END AS "waitingSince",
                 (o.last_inbound_at IS NOT NULL AND (o.seen_at IS NULL OR o.last_inbound_at > o.seen_at)) AS unread,
                 m.body AS "lastBody", m.direction AS "lastDirection", m.sender AS "lastSender", coalesce(m.created_at, o.created_at) AS "lastAt"
@@ -570,8 +584,9 @@ export function hermesRoutes(app: FastifyInstance): void {
         params,
       ),
       db.query(`SELECT ${BALL} AS ball, count(*)::int AS n FROM hermes_orders o WHERE o.company_id = $1 GROUP BY 1`, [req.ctx.companyId]),
+      db.query(`SELECT ${STAGE} AS stage, count(*)::int AS n FROM hermes_orders o WHERE o.company_id = $1 AND o.operator_ref <> '' GROUP BY 1`, [req.ctx.companyId]),
     ]);
-    return { serverTime: new Date(), chats: rows.rows, counts: Object.fromEntries(counts.rows.map((c) => [c.ball, c.n])) };
+    return { serverTime: new Date(), chats: rows.rows, counts: Object.fromEntries(counts.rows.map((c) => [c.ball, c.n])), stages: Object.fromEntries(stages.rows.filter((c) => c.stage).map((c) => [c.stage, c.n])) };
   });
 
   /** Marca la conversación como vista por el equipo. */

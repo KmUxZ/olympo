@@ -13,6 +13,8 @@ import type { Message } from './shared';
 import { BlockCustomerModal } from './Blocked';
 
 interface Chat {
+  /** Etapa de la guía en Hoko, si el pedido está enlazado a una orden suya. */
+  stage: string | null;
   id: string; code: string; customerName: string; phone: string; city: string; status: string; awaiting: string | null;
   attention: boolean; attentionReason: string; botPaused: boolean; ball: 'persona' | 'cliente' | 'proceso' | 'cerrado';
   waitingSince: string | null; unread: boolean; lastBody: string | null; lastDirection: 'in' | 'out' | null; lastSender: string | null; lastAt: string;
@@ -28,6 +30,20 @@ const TABS: [string, string][] = [['persona', 'Te toca'], ['cliente', 'Esperando
 // Hitos del pedido que se intercalan en la conversación.
 const STREAM_EVENTS = new Set(['creado', 'confirmado', 'cancelado', 'despachado', 'en_reparto', 'novedad', 'novedad_gestionada', 'entregado', 'devuelto', 'atencion', 'atendido', 'direccion_corregida', 'direccion_incompleta', 'bot_pausado', 'bot_reanudado']);
 const EVENT_TONE: Record<string, string> = { entregado: 'ok', confirmado: 'ok', novedad: 'danger', atencion: 'danger', devuelto: 'warn', cancelado: 'warn', bot_pausado: 'info', bot_reanudado: 'info' };
+
+/** Etapa de la guía según el último estado que informó Hoko. */
+const STAGES: [string, string, string][] = [
+  ['activa', 'Activa', 'Guía generada, aún sin despachar'],
+  ['transito', 'Tránsito', 'En camino'],
+  ['bodega', 'Bodega', 'En la bodega de destino'],
+  ['reparto', 'Reparto', 'Sale para la entrega'],
+  ['finalizada', 'Finalizada', 'Entregado o pagado'],
+  ['novedad', 'Novedad', 'La transportadora reportó una novedad'],
+  ['oficina', 'Oficina', 'Para reclamar en oficina'],
+  ['devolucion', 'Devolución', 'En devolución o devuelto'],
+];
+const STAGE_LABEL = Object.fromEntries(STAGES.map(([k, label]) => [k, label]));
+const STAGE_TONE: Record<string, string> = { activa: 'plain', transito: 'info', bodega: 'info', reparto: 'warn', finalizada: 'ok', novedad: 'danger', oficina: 'warn', devolucion: 'danger' };
 
 const initials = (name: string) => name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]!.toUpperCase()).join('');
 /** Tiempo de espera compacto: 45 s, 12 min, 2 h 05, 3 d. */
@@ -61,22 +77,27 @@ export function HermesChats() {
   const { me } = useAuth();
   const [ball, setBall] = useState('persona');
   const [search, setSearch] = useState('');
+  const [stage, setStage] = useState('');
   const [selected, setSelected] = useState<string | null>(null);
   const path = useMemo(() => {
     const q = new URLSearchParams();
     if (ball) q.set('ball', ball);
+    if (stage) q.set('stage', stage);
     if (search.trim()) q.set('q', search.trim());
     return `/api/hermes/chats?${q}`;
-  }, [ball, search]);
-  const list = useApi<{ chats: Chat[]; counts: Record<string, number> }>(path, 8000);
+  }, [ball, stage, search]);
+  const list = useApi<{ chats: Chat[]; counts: Record<string, number>; stages: Record<string, number> }>(path, 8000);
   const now = useNow(5000);
   const chats = list.data?.chats ?? [];
   const counts = list.data?.counts ?? {};
+  const stages = list.data?.stages ?? {};
+  // Al elegir una etapa de Hoko se muestran todas las conversaciones de esa etapa, sin el filtro de arriba.
+  const pickStage = (value: string) => { setStage(stage === value ? '' : value); if (stage !== value) setBall(''); setSelected(null); };
 
   // Si "Te toca" está vacío al entrar, se muestra todo para no abrir una bandeja en blanco.
   const autoSwitched = useRef(false);
   useEffect(() => {
-    if (!autoSwitched.current && list.data && ball === 'persona' && !list.data.chats.length) {
+    if (!autoSwitched.current && list.data && ball === 'persona' && !stage && !list.data.chats.length) {
       autoSwitched.current = true;
       setBall('');
     } else if (list.data) autoSwitched.current = true;
@@ -113,6 +134,14 @@ export function HermesChats() {
                 </button>
               ))}
             </div>
+            <div className="chips" role="group" aria-label="Estado de la guía en Hoko" style={{ marginTop: 6 }}>
+              <span className="xs muted" style={{ alignSelf: 'center' }}>Hoko:</span>
+              {STAGES.filter(([v]) => stages[v] || stage === v || ['activa', 'transito', 'bodega', 'reparto', 'finalizada'].includes(v)).map(([v, label, hint]) => (
+                <button key={v} type="button" title={hint} aria-pressed={stage === v} aria-selected={stage === v} onClick={() => pickStage(v)}>
+                  {label}{stages[v] ? <em>{stages[v]}</em> : null}
+                </button>
+              ))}
+            </div>
           </div>
           <div className="inbox-items">
             {!list.data ? <Loading /> : chats.length ? chats.map((c) => (
@@ -129,6 +158,7 @@ export function HermesChats() {
                   <span className="inbox-item-tags">
                     <span className={`badge ${BALL[c.ball].tone}`}>{BALL[c.ball].label}</span>
                     <span className="xs muted">{c.code} · {ORDER_STATUS[c.status]?.label}</span>
+                    {c.stage && <span className={`badge ${STAGE_TONE[c.stage] ?? 'plain'}`} title="Estado de la guía en Hoko">Hoko: {STAGE_LABEL[c.stage]}</span>}
                     {c.botPaused && <span className="xs" title="Una persona tomó esta conversación">· bot en pausa</span>}
                   </span>
                 </span>

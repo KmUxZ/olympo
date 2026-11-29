@@ -23,6 +23,7 @@ export const SUITES = [
   { name: 'validar', kind: 'api', file: 'validate.mjs', what: 'Validación de dirección, teléfono y duplicados al crear' },
   { name: 'importar', kind: 'api', file: 'import.mjs', what: 'Importación de pedidos en lote' },
   { name: 'chats', kind: 'api', file: 'chats.mjs', what: 'Bandeja de conversaciones de Hermes' },
+  { name: 'etapas-hoko', kind: 'api', file: 'etapas.mjs', what: 'Filtro de Chats por la etapa de la guía en Hoko' },
   { name: 'modo-confirmacion', kind: 'api', file: 'modo.mjs', what: 'Confirmación obligatoria, informativa o sin mensaje' },
   { name: 'operadores', kind: 'api', file: 'operators.mjs', what: 'Operadores logísticos y subida de guías' },
   { name: 'hoko', kind: 'api', file: 'hoko.mjs', what: 'Avisos de guía de Hoko' },
