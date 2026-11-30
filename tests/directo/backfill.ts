@@ -44,6 +44,8 @@ const p1 = await mk('Pedro Uno', '3007771001', false); await ev('7001', 'HK7001'
 const p2 = await mk('Pedro Dos', '3007771002'); await ev('7002', 'HK7002', '3', '573007771002');
 const p3 = await mk('Pedro Tres', '3007771003'); await ev('7003', 'HK7003', '9', '573007771003', '2 days'); await ev('7003', 'HK7003', '9', '573007771003');
 const p4 = await mk('Pedro Cuatro', '3007771004'); await ev('7004', '', '13', '573007771004');
+// La guía se generó en Hoko un rato antes de subir el pedido a Hermes.
+await ev('7005', 'HK7005', '5', '573007771005', '20 minutes'); const p5 = await mk('Pedro Cinco', '3007771005');
 await hoko.dispatchLinkedGuides();
 o = await get(p1);
 check('aviso recuperado: el pedido sin confirmar recibe su guía', o.status === 'despachado' && o.tracking_number === 'HK7001' && o.operator_ref === '7001', o);
@@ -52,6 +54,8 @@ check('el aviso queda enlazado al pedido', evRow.order_id === p1 && /Recuperado/
 check('una guía ya entregada no se recupera', (await get(p2)).status === 'confirmado');
 check('una guía anterior al pedido no se le pega', (await get(p3)).status === 'confirmado');
 check('un aviso sin número de guía no despacha', (await get(p4)).status === 'confirmado');
+o = await get(p5);
+check('la guía generada poco antes de subir el pedido sí se le envía', o.status === 'despachado' && o.tracking_number === 'HK7005', o);
 await hoko.dispatchLinkedGuides();
 const n7 = (await db.query(`SELECT count(*)::int AS n FROM hermes_messages WHERE order_id = $1 AND direction = 'out' AND body LIKE '%HK7001%'`, [p1])).rows[0].n;
 check('repetir no reenvía la guía recuperada', n7 === 1, n7);

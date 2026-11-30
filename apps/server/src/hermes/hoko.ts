@@ -211,10 +211,11 @@ async function recoverUnmatchedGuides(): Promise<void> {
     if (done >= 40) break;
     const step = STATES[Number(e.state)]?.step;
     if (!e.guide_number || e.phone.length < 10 || (step !== 'espera' && step !== 'transito')) continue;
-    // El pedido debe existir desde antes del primer aviso de esa orden: así una guía vieja no se le pega a un pedido nuevo del mismo cliente.
+    // El pedido debe ser de antes del primer aviso de esa orden o, como mucho, de las 24 horas siguientes (el equipo a veces genera
+    // la guía en Hoko y sube el pedido después): así una guía vieja no se le pega a un pedido nuevo del mismo cliente.
     const found = await db.query<{ id: string }>(
       `SELECT id FROM hermes_orders WHERE company_id = $1 AND phone = $2 AND status IN ('confirmado', 'por_confirmar') AND operator_ref = '' AND tracking_number = ''
-          AND (operator_id IS NULL OR operator_id = $3) AND created_at <= $4`,
+          AND (operator_id IS NULL OR operator_id = $3) AND created_at <= $4::timestamptz + interval '24 hours'`,
       [e.company_id, e.phone, e.operator_id, e.at],
     );
     if (found.rows.length !== 1) continue;
