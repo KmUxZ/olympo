@@ -8,7 +8,6 @@ import { itemsLabel, money, OrderDetailModal, ORDER_STATUS, ValidationBox } from
 import type { Validation } from './shared';
 import { ImportModal } from './Import';
 import { MyOrders } from './MyOrders';
-import { GuidesModal } from './Operators';
 import type { OperatorList } from './Operators';
 
 interface Order { id: string; code: string; customerName: string; phone: string; city: string; items: { name: string; qty: number; free?: boolean }[]; total: number; payment: string; status: string; attention: boolean; attentionReason: string; addressCheck: { level: string } | null; customerRisk: string; sellerName: string | null; carrier: string; trackingNumber: string; operatorId: string | null; operatorName: string | null; createdAt: string }
@@ -32,7 +31,6 @@ function ManageOrders() {
   const [operator, setOperator] = useState('');
   const [chosen, setChosen] = useState<string[]>([]);
   const [target, setTarget] = useState('');
-  const [guides, setGuides] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const ops = useApi<OperatorList>('/api/hermes/operators');
@@ -84,7 +82,6 @@ function ManageOrders() {
         <button className="btn primary" onClick={() => setCreating(true)}>Nuevo pedido</button>
         {me!.user.role !== 'seller' && <button className="btn" onClick={() => setImporting(true)}>Importar en lote</button>}
         {operators.some((op) => op.active) && <button className="btn" onClick={() => setExporting(true)}>Descargar para Hoko</button>}
-        {operators.some((op) => op.active) && <button className="btn" onClick={() => setGuides(true)}>Subir guías</button>}
         <Freshness updatedAt={list.updatedAt} error={list.error} />
       </PageHero>
       {notice && <div className="alert ok" role="status">{notice}</div>}
@@ -169,7 +166,6 @@ function ManageOrders() {
         />
       )}
       {importing && <ImportModal onClose={() => setImporting(false)} onImported={() => void list.reload()} />}
-      {guides && <GuidesModal operators={operators} onClose={() => setGuides(false)} onDone={() => { void list.reload(); void ops.reload(); }} />}
       {open && <OrderDetailModal orderId={open} onClose={() => setOpen(null)} onChanged={() => void list.reload()} />}
     </>
   );
