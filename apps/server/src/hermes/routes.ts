@@ -159,17 +159,17 @@ export async function createOrder(ctx: OrderActor, b: OrderData, pre: Awaited<Re
 
 /** Una fila de la importación en lote, tal como llega de la hoja de cálculo. */
 const importRow = z.object({
-  customerName: z.string().max(120).default(''),
-  phone: z.string().max(25).default(''),
-  address: z.string().max(300).default(''),
-  neighborhood: z.string().max(80).default(''),
-  city: z.string().max(80).default(''),
-  products: z.string().max(400).default(''),
+  customerName: z.string().max(2000).default(''),
+  phone: z.string().max(2000).default(''),
+  address: z.string().max(2000).default(''),
+  neighborhood: z.string().max(2000).default(''),
+  city: z.string().max(2000).default(''),
+  products: z.string().max(2000).default(''),
   total: z.union([z.number(), z.string()]).default(0),
-  payment: z.string().max(30).default(''),
-  notes: z.string().max(300).default(''),
-  seller: z.string().max(200).default(''),
-  externalRef: z.string().max(120).default(''),
+  payment: z.string().max(2000).default(''),
+  notes: z.string().max(2000).default(''),
+  seller: z.string().max(2000).default(''),
+  externalRef: z.string().max(2000).default(''),
 });
 const importBody = z.object({ rows: z.array(importRow).min(1).max(300) });
 
@@ -177,6 +177,14 @@ const importBody = z.object({ rows: z.array(importRow).min(1).max(300) });
 async function rowToOrder(ctx: Ctx, row: z.infer<typeof importRow>, sellers: { id: string; name: string; email: string }[]) {
   const errors: string[] = [];
   const warnings: string[] = [];
+  // Una celda más larga de lo que cabe no tumba el lote: se recorta y se avisa en esa fila.
+  const LIMITS: [keyof typeof row, number, string][] = [['customerName', 120, 'El nombre'], ['address', 300, 'La dirección'], ['neighborhood', 80, 'El barrio'], ['city', 80, 'La ciudad'], ['products', 400, 'El texto de productos'], ['notes', 300, 'Las indicaciones'], ['externalRef', 120, 'La referencia']];
+  row = { ...row };
+  for (const [key, max, label] of LIMITS) {
+    const value = String(row[key]).trim();
+    if (value.length > max) warnings.push(`${label} es muy largo: se recortó a ${max} letras.`);
+    (row as Record<string, unknown>)[key] = value.slice(0, max).trim();
+  }
   const total = Math.round(Number(String(row.total).replace(/[^\d]/g, '')) || 0);
   const paid = /pag/i.test(row.payment) && !/contra/i.test(row.payment);
   if (!row.customerName.trim()) errors.push('Falta el nombre del cliente.');

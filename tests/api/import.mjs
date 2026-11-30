@@ -49,6 +49,8 @@ const o6 = orders.find((o) => o.customerName === 'Nora Seis');
 const d6 = o6 && (await call('GET', `/api/hermes/orders/${o6.id}`, sup)).json;
 check('valor y confirmación del importado', d6 && Number(d6.order.total) === 85000 && d6.order.status === 'por_confirmar' && d6.messages.length >= 1, d6?.order);
 check('vendedora no importa', (await call('POST', '/api/hermes/import', v1, { rows })).status === 403);
+r = await call('POST', '/api/hermes/import/preview', sup, { rows: [good('Larga Barrio', '3002000077', { neighborhood: 'Los Almendros '.repeat(10) })] });
+check('un barrio demasiado largo no tumba el lote: se recorta y se avisa', r.status === 200 && r.json.rows[0].ok === true && r.json.rows[0].warnings.some((w) => /barrio.*recortó/.test(w)), r.json);
 check('lote vacío se rechaza', (await call('POST', '/api/hermes/import', sup, { rows: [] })).status === 400);
 r = await call('GET', '/api/audit', await login('admin'));
 check('queda en auditoría', JSON.stringify(r.json).includes('hermes.importacion') && JSON.stringify(r.json).includes('hermes.cliente_bloqueado'), Object.keys(r.json));
