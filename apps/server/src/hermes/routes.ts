@@ -550,7 +550,7 @@ export function hermesRoutes(app: FastifyInstance): void {
    * Se ordena por quién lleva más tiempo esperando.
    */
   app.get('/api/hermes/chats', guard('admin', 'supervisor'), async (req) => {
-    const q = parse(z.object({ ball: z.enum(['persona', 'cliente', 'proceso', 'cerrado']).optional(), stage: z.enum(['activa', 'transito', 'bodega', 'reparto', 'finalizada', 'novedad', 'oficina', 'devolucion']).optional(), q: z.string().trim().max(80).optional() }), req.query);
+    const q = parse(z.object({ ball: z.enum(['persona', 'cliente', 'proceso', 'cerrado', 'cancelado']).optional(), stage: z.enum(['activa', 'transito', 'bodega', 'reparto', 'finalizada', 'novedad', 'oficina', 'devolucion']).optional(), q: z.string().trim().max(80).optional() }), req.query);
     const FINAL = `('entregado', 'devuelto', 'cancelado')`;
     const BALL = `CASE WHEN o.attention THEN 'persona' WHEN o.status IN ${FINAL} THEN 'cerrado' WHEN o.awaiting IS NOT NULL THEN 'cliente' ELSE 'proceso' END`;
     // Etapa de la guía según el último estado que informó el operador (Hoko). Solo aplica a pedidos enlazados a una orden suya.
@@ -569,7 +569,9 @@ export function hermesRoutes(app: FastifyInstance): void {
       params.push(q.stage);
       where += ` AND ${STAGE} = $${params.length}`;
     }
-    if (q.ball) {
+    // «cancelado» es una bandeja aparte: todos los cancelados, tengan o no un aviso pendiente.
+    if (q.ball === 'cancelado') where += ` AND o.status = 'cancelado'`;
+    else if (q.ball) {
       params.push(q.ball);
       where += ` AND ${BALL} = $${params.length}`;
     }
@@ -591,7 +593,8 @@ export function hermesRoutes(app: FastifyInstance): void {
           LIMIT 200`,
         params,
       ),
-      db.query(`SELECT ${BALL} AS ball, count(*)::int AS n FROM hermes_orders o WHERE o.company_id = $1 GROUP BY 1`, [req.ctx.companyId]),
+      db.query(`SELECT ${BALL} AS ball, count(*)::int AS n FROM hermes_orders o WHERE o.company_id = $1 GROUP BY 1
+                UNION ALL SELECT 'cancelado', count(*)::int FROM hermes_orders o WHERE o.company_id = $1 AND o.status = 'cancelado'`, [req.ctx.companyId]),
       db.query(`SELECT ${STAGE} AS stage, count(*)::int AS n FROM hermes_orders o WHERE o.company_id = $1 AND o.operator_ref <> '' GROUP BY 1`, [req.ctx.companyId]),
     ]);
     return { serverTime: new Date(), chats: rows.rows, counts: Object.fromEntries(counts.rows.map((c) => [c.ball, c.n])), stages: Object.fromEntries(stages.rows.filter((c) => c.stage).map((c) => [c.stage, c.n])) };

@@ -26,7 +26,7 @@ const BALL: Record<string, { label: string; tone: string; help: string }> = {
   proceso: { label: 'En curso', tone: 'info', help: 'Nadie debe responder: el pedido sigue su camino.' },
   cerrado: { label: 'Cerrado', tone: 'plain', help: 'Entregado, devuelto o cancelado.' },
 };
-const TABS: [string, string][] = [['persona', 'Te toca'], ['cliente', 'Esperando al cliente'], ['proceso', 'En curso']];
+const TABS: [string, string][] = [['persona', 'Te toca'], ['cliente', 'Esperando al cliente'], ['proceso', 'En curso'], ['cancelado', 'Cancelados']];
 const MAIN_STAGES = ['activa', 'transito', 'bodega', 'reparto', 'finalizada'];
 // Hitos del pedido que se intercalan en la conversación.
 const STREAM_EVENTS = new Set(['creado', 'confirmado', 'cancelado', 'despachado', 'en_reparto', 'novedad', 'novedad_gestionada', 'entregado', 'devuelto', 'atencion', 'atendido', 'direccion_corregida', 'direccion_incompleta', 'bot_pausado', 'bot_reanudado']);
@@ -119,7 +119,7 @@ export function HermesChats() {
         </div>
         <div className="inbox-counts" role="group" aria-label="Filtrar conversaciones">
           {TABS.map(([v, label]) => (
-            <button key={v} type="button" className={`inbox-count ${v === 'persona' && counts.persona ? 'alert' : ''}`} aria-pressed={!stage && ball === v} title={BALL[v]?.help} onClick={() => pickBall(v)}>
+            <button key={v} type="button" className={`inbox-count ${v === 'persona' && counts.persona ? 'alert' : ''}`} aria-pressed={!stage && ball === v} title={BALL[v]?.help ?? 'Pedidos cancelados por el cliente o por el equipo'} onClick={() => pickBall(v)}>
               <b>{counts[v] ?? 0}</b><span>{label}</span>
             </button>
           ))}

@@ -45,5 +45,10 @@ await hook({ order_id: 5000, number: 'HK5000', last_state: 9 });
 all = await chats();
 check('cuando Hoko cambia el estado, la conversación cambia de etapa', stageOf('Ana Activa') === 'transito' && all.stages.transito === 2 && !all.stages.activa, [stageOf('Ana Activa'), all.stages]);
 
+// Bandeja de cancelados
+await call('POST', `/api/hermes/orders/${suelto.id}/simulate-reply`, sup, { payload: 'CANCELAR' });
+r = await chats('?ball=cancelado');
+check('la bandeja de cancelados trae los pedidos cancelados, con su contador', r.chats.length === 1 && r.chats[0].customerName === 'Sin Guía' && r.chats[0].status === 'cancelado' && r.counts.cancelado === 1, [r.chats.map((c) => [c.customerName, c.status]), r.counts]);
+
 console.log(f ? `\n${f} FALLARON` : '\nTODO OK');
 process.exit(f ? 1 : 0);
