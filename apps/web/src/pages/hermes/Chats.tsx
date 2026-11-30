@@ -26,7 +26,8 @@ const BALL: Record<string, { label: string; tone: string; help: string }> = {
   proceso: { label: 'En curso', tone: 'info', help: 'Nadie debe responder: el pedido sigue su camino.' },
   cerrado: { label: 'Cerrado', tone: 'plain', help: 'Entregado, devuelto o cancelado.' },
 };
-const TABS: [string, string][] = [['persona', 'Te toca'], ['cliente', 'Esperando al cliente'], ['proceso', 'En curso'], ['cerrado', 'Cerrados'], ['', 'Todos']];
+const TABS: [string, string][] = [['persona', 'Te toca'], ['cliente', 'Esperando al cliente'], ['proceso', 'En curso']];
+const MAIN_STAGES = ['activa', 'transito', 'bodega', 'reparto', 'finalizada'];
 // Hitos del pedido que se intercalan en la conversación.
 const STREAM_EVENTS = new Set(['creado', 'confirmado', 'cancelado', 'despachado', 'en_reparto', 'novedad', 'novedad_gestionada', 'entregado', 'devuelto', 'atencion', 'atendido', 'direccion_corregida', 'direccion_incompleta', 'bot_pausado', 'bot_reanudado']);
 const EVENT_TONE: Record<string, string> = { entregado: 'ok', confirmado: 'ok', novedad: 'danger', atencion: 'danger', devuelto: 'warn', cancelado: 'warn', bot_pausado: 'info', bot_reanudado: 'info' };
@@ -92,6 +93,8 @@ export function HermesChats() {
   const counts = list.data?.counts ?? {};
   const stages = list.data?.stages ?? {};
   // Al elegir una etapa de Hoko se muestran todas las conversaciones de esa etapa, sin el filtro de arriba.
+  // Un solo filtro a la vez; tocar el que ya está elegido lo quita y muestra todas.
+  const pickBall = (value: string) => { setBall(!stage && ball === value ? '' : value); setStage(''); setSelected(null); };
   const pickStage = (value: string) => { setStage(stage === value ? '' : value); if (stage !== value) setBall(''); setSelected(null); };
 
   // Si "Te toca" está vacío al entrar, se muestra todo para no abrir una bandeja en blanco.
@@ -114,10 +117,18 @@ export function HermesChats() {
           <h1>Chats</h1>
           <p className="muted small">Las conversaciones del bot con cada cliente. Primero, las que llevan más tiempo esperándote.</p>
         </div>
-        <div className="inbox-counts">
-          <div className={`inbox-count ${counts.persona ? 'alert' : ''}`}><b>{counts.persona ?? 0}</b><span>Te toca</span></div>
-          <div className="inbox-count"><b>{counts.cliente ?? 0}</b><span>Esperando al cliente</span></div>
-          <div className="inbox-count"><b>{counts.proceso ?? 0}</b><span>En curso</span></div>
+        <div className="inbox-counts" role="group" aria-label="Filtrar conversaciones">
+          {TABS.map(([v, label]) => (
+            <button key={v} type="button" className={`inbox-count ${v === 'persona' && counts.persona ? 'alert' : ''}`} aria-pressed={!stage && ball === v} title={BALL[v]?.help} onClick={() => pickBall(v)}>
+              <b>{counts[v] ?? 0}</b><span>{label}</span>
+            </button>
+          ))}
+          <span className="inbox-count-sep" aria-hidden="true" />
+          {STAGES.filter(([v]) => stages[v] || stage === v || MAIN_STAGES.includes(v)).map(([v, label, hint]) => (
+            <button key={v} type="button" className="inbox-count" aria-pressed={stage === v} title={`Hoko · ${hint}`} onClick={() => pickStage(v)}>
+              <b>{stages[v] ?? 0}</b><span>{label}</span>
+            </button>
+          ))}
           <Freshness updatedAt={list.updatedAt} error={list.error} staleAfterMs={30_000} />
         </div>
       </div>
@@ -127,21 +138,6 @@ export function HermesChats() {
         <aside className="inbox-list" aria-label="Conversaciones">
           <div className="inbox-filters">
             <input aria-label="Buscar conversación" placeholder="Buscar cliente, teléfono, pedido o guía" value={search} onChange={(e) => setSearch(e.target.value)} />
-            <div className="chips" role="tablist">
-              {TABS.map(([v, label]) => (
-                <button key={v} role="tab" aria-selected={ball === v} onClick={() => setBall(v)}>
-                  {label}{v && counts[v] ? <em>{counts[v]}</em> : null}
-                </button>
-              ))}
-            </div>
-            <div className="chips" role="group" aria-label="Estado de la guía en Hoko" style={{ marginTop: 6 }}>
-              <span className="xs muted" style={{ alignSelf: 'center' }}>Hoko:</span>
-              {STAGES.filter(([v]) => stages[v] || stage === v || ['activa', 'transito', 'bodega', 'reparto', 'finalizada'].includes(v)).map(([v, label, hint]) => (
-                <button key={v} type="button" title={hint} aria-pressed={stage === v} aria-selected={stage === v} onClick={() => pickStage(v)}>
-                  {label}{stages[v] ? <em>{stages[v]}</em> : null}
-                </button>
-              ))}
-            </div>
           </div>
           <div className="inbox-items">
             {!list.data ? <Loading /> : chats.length ? chats.map((c) => (

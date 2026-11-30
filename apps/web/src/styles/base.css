@@ -441,6 +441,10 @@ a.switcher-item:hover { background: var(--color-surface-alt); }
 .inbox-count span { font-size: var(--text-xs); color: var(--color-text-muted); }
 .inbox-count.alert { background: var(--color-danger-bg); border-color: #f2b8b3; }
 .inbox-count.alert b, .inbox-count.alert span { color: var(--color-danger); }
+button.inbox-count { font: inherit; text-align: left; cursor: pointer; color: inherit; min-width: 84px; }
+button.inbox-count:hover { border-color: var(--color-text-muted); }
+button.inbox-count[aria-pressed="true"] { border-color: var(--color-text); box-shadow: inset 0 0 0 1px var(--color-text); }
+.inbox-count-sep { width: 1px; align-self: stretch; background: var(--color-border); }
 .inbox { display: grid; grid-template-columns: 330px minmax(0, 1fr) 300px; height: calc(100vh - 250px); min-height: 520px; overflow: hidden; }
 .inbox > * { min-height: 0; }
 .inbox-list { display: flex; flex-direction: column; border-right: 1px solid var(--color-border); }
