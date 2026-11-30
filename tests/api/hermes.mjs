@@ -106,7 +106,7 @@ check('panel: totales', panel.totals.total === 6 && panel.totals.delivered === 2
 check('panel: por vendedora, ciudad, transportadora y novedad', panel.bySeller.some((s) => s.name === 'Vendedora Demo 1' && s.delivered === 1) && panel.byCity.length >= 2 && panel.byCarrier.some((c) => c.name === 'Interrapidísimo') && panel.byIncident.length === 2, panel);
 const list = (await call('GET', '/api/hermes/orders?q=laura', sup)).json;
 check('búsqueda y contadores', list.orders.length === 1 && list.counts.length >= 3, list.counts);
-check('avisos del menú cuentan pedidos por atender', (await call('GET', '/api/argos/notifications', sup)).json.hermesAttention === 1);
+check('avisos del menú cuentan pedidos por atender', (await call('GET', '/api/argos/notifications', sup)).json.hermesAttention === 2); // el que pide atención y el que canceló el cliente
 
 console.log(failures ? `\n${failures} FALLOS` : '\nTODO OK');
 process.exit(failures ? 1 : 0);

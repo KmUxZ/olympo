@@ -468,11 +468,15 @@ async function confirmBySilence(o: Order): Promise<void> {
   await logEvent(o, 'confirmado', 'Confirmado automáticamente: el cliente no respondió a los avisos');
 }
 
+const CANCELLED_BY_CUSTOMER = 'El cliente canceló el pedido: no lo despaches y, si ya tiene guía, anúlala';
+
 export async function cancel(o: Order, reason: string, actor = 'Cliente'): Promise<void> {
   if (FINAL_STATUSES.includes(o.status)) return;
   await patch(o, { status: 'cancelado', awaiting: null, attention: false, attention_reason: '', cancelled_at: new Date().toISOString(), cancel_reason: reason });
   await logEvent(o, 'cancelado', reason, actor);
   await send(o, MESSAGES.cancelado(o));
+  // Si lo canceló el cliente, el equipo tiene que enterarse: puede que la guía ya esté generada en el operador.
+  if (actor === 'Cliente') await setAttention(o, CANCELLED_BY_CUSTOMER);
 }
 
 /** Clave pública del pedido para su enlace al PDF de la guía. Se crea la primera vez y no cambia. */
@@ -681,7 +685,8 @@ export async function handleInbound(
   } else if (!FINAL_STATUSES.includes(o.status)) {
     await toHuman(o, 'El cliente escribió y espera respuesta');
   } else {
-    await setAttention(o, 'El cliente escribió sobre un pedido ya cerrado');
+    // Si el aviso de que canceló sigue sin atender, no se tapa con este.
+    if (!(o.attention && o.attention_reason === CANCELLED_BY_CUSTOMER)) await setAttention(o, 'El cliente escribió sobre un pedido ya cerrado');
   }
   return { orderId: o.id };
 }

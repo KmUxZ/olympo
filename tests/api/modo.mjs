@@ -31,6 +31,14 @@ check('un «listo» posterior no repite la confirmación', outs(d).filter((m) =>
 const b = await order('Beto Dos', '3006660002');
 await reply(b.id, { payload: 'CANCELAR' });
 check('puede cancelar aunque ya estuviera confirmado', (await get(b.id)).order.status === 'cancelado');
+d = await get(b.id);
+check('si cancela con el botón, el equipo recibe el aviso', d.order.attention === true && /canceló/.test(d.order.attentionReason), d.order);
+const b2 = await order('Beto Bis', '3006660012');
+await reply(b2.id, { text: 'No' });
+d = await get(b2.id);
+check('si cancela escribiendo «No», también llega el aviso al equipo', d.order.status === 'cancelado' && d.order.attention === true && /canceló/.test(d.order.attentionReason), d.order);
+await reply(b2.id, { text: 'Cancelado.' });
+check('otro mensaje después no tapa el aviso de cancelación', /canceló/.test((await get(b2.id)).order.attentionReason));
 const c = await order('Caro Tres', '3006660003');
 await reply(c.id, { payload: 'CORREGIR' });
 await reply(c.id, { text: 'Carrera 7 # 45-10 apto 301 barrio Chapinero' });
