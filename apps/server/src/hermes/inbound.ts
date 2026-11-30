@@ -39,7 +39,8 @@ export function ingestConversation(companyId: string, ch: pancake.Channel, phone
       if (!text) continue;
       if (m.sender === 'equipo') {
         // Solo se anota lo que escribió una persona desde Pancake; lo automático (incluidos los envíos de Hermes) se ignora.
-        if (m.staffName) await bot.recordStaffMessage(companyId, phone, text, m.staffName, m.id);
+        // «Public API» es como Pancake llama a lo que envió Hermes por la API: no es una persona.
+        if (m.staffName && !/^public api$/i.test(m.staffName.trim())) await bot.recordStaffMessage(companyId, phone, text, m.staffName, m.id);
         continue;
       }
       await bot.handleInbound(companyId, phone, { text, payload: bot.payloadOfLabel(text) }, { externalId: m.id });

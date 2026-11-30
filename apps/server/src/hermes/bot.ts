@@ -199,6 +199,16 @@ export const MESSAGES = {
     template: 'hermes_direccion_incompleta',
     body: `¡Gracias! Para que tu pedido llegue sin problema todavía me falta ${missing.join(' y ') || 'completar la dirección'}. Escríbemela completa así: Calle 10 # 5-20, barrio Centro, apto 201.`,
   }),
+  /** Respuesta a un saludo o a «¿cómo va mi pedido?»: dónde está el pedido ahora mismo. Solo se envía como respuesta, así que no necesita plantilla. */
+  estado: (o: Order, link = ''): Outgoing => {
+    const name = firstName(o.customer_name);
+    const guide = `🚚 Transportadora: ${o.carrier || 'la transportadora'}\n🔢 Guía: ${o.tracking_number}${link ? `\n📄 Ábrela aquí: ${link}` : ''}`;
+    const body =
+      o.status === 'en_reparto' ? `Hola ${name} 👋 Tu pedido ${o.code} ya salió a reparto.\n\n${guide}\n\n${o.payment === 'pagado' ? 'Ten a alguien pendiente para recibirlo.' : `Ten listos ${money(o.total)} para recibirlo.`}`
+      : o.status === 'despachado' ? `Hola ${name} 👋 Tu pedido ${o.code} ya va en camino.\n\n${guide}\n\nTe aviso apenas salga a reparto.`
+      : `Hola ${name} 👋 Tu pedido ${o.code} está en preparación. Te escribo por aquí con el número de guía apenas lo despachemos.`;
+    return { template: 'hermes_estado', body };
+  },
   confirmado: (o: Order): Outgoing => ({ template: 'hermes_confirmado', body: `¡Listo, ${firstName(o.customer_name)}! ✅ Tu pedido ${o.code} quedó confirmado. Te escribo por aquí apenas lo despachemos.`, params: { customer_name: v(firstName(o.customer_name), 60), order_code: o.code } }),
   cancelado: (o: Order): Outgoing => ({ template: 'hermes_cancelado', body: `Entendido, ${firstName(o.customer_name)}. Tu pedido ${o.code} quedó cancelado. Si fue un error, respóndeme por aquí y lo revisamos.`, params: { customer_name: v(firstName(o.customer_name), 60), order_code: o.code } }),
   /** `link`: enlace al PDF de la guía. `withLink`: usar la plantilla que lleva el enlace (si la empresa la tiene aprobada). */
@@ -560,11 +570,28 @@ const YES = new RegExp(`^(s[ií]|si confirmo|confirmo|confirmar|confirmado|ok|ok
 const NO = new RegExp(`^(no|cancelar|cancela|cancelo|ya no|no lo quiero)${END}`, 'i');
 
 // Mensajes de cortesía: no piden nada, así que no se contestan ni se pasan a una persona.
-const COURTESY = /\b(muchisimas gracias|muchas gracias|mil gracias|gracias|muy amable|okay|okey|oki|ok|vale|listo|perfecto|bueno|bien|dale|de una|entendido|super|genial|excelente|claro|si|senorita|senora|senor|dios (te|le|los|lo|la) (bendiga|pague)|bendiciones|amen|(quedo|quedamos|estare|estoy|estamos) (atento|atenta|atentos|pendiente|pendientes|pte|pdte|al pendiente|a la espera)|igualmente|a ti|a usted|feliz (dia|tarde|noche)|que (estes|este|esten) (muy )?bien)\b/g;
+const COURTESY = /\b(muchisimas gracias|muchas gracias|mil gracias|gracias|muy amable|o+k+(a+y+|e+y+|i+s?)?|vale|listo|perfecto|bueno|bien|dale|dele|hagale|de una|entendido|super|genial|excelente|claro|s+i+|porfa|porfis|por favor|esperare|espero|esperando|aqui espero|senorita|senora|senor|dios (te|le|los|lo|la) (bendiga|pague)|bendiciones|amen|(quedo|quedamos|estare|estoy|estamos) (atento|atenta|atentos|pendiente|pendientes|pte|pdte|al pendiente|a la espera)|igualmente|a ti|a usted|feliz (dia|tarde|noche)|que (estes|este|esten) (muy )?bien)\b/g;
 export function isCourtesy(typed: string): boolean {
   if (!typed || typed.startsWith('[')) return false;
   const plainText = typed.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9 ]+/g, ' ');
   return plainText.replace(COURTESY, ' ').trim() === '';
+}
+
+const plain = (typed: string) => typed.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9 ]+/g, ' ');
+const GREETING = /\b(hola+|holi+s?|ola|buen dia|buenos dias|buenas tardes|buenas noches|buenas|saludos|como (esta|estas|estan|vas|va todo)|que tal)\b/g;
+/** Solo un saludo («Hola», «Buenos días»), sin ninguna petición. */
+export function isGreeting(typed: string): boolean {
+  if (!typed || typed.startsWith('[')) return false;
+  const p = plain(typed);
+  if (!p.match(GREETING)) return false;
+  return p.replace(GREETING, ' ').replace(COURTESY, ' ').trim() === '';
+}
+const STATUS_QUESTION = /\b(guia|rastreo|rastrear|seguimiento|cuando (me |lo |la |les )?(llega|llegan|llegaria|llegara|estaria llegando|envian|despachan|sale|viene)|que dia (me )?(llega|llegaria)|donde (esta|va|viene)|ya (lo |la |me lo )?(enviaron|despacharon|mandaron|salio)|como va (mi|el) pedido|estado de(l| mi) pedido|cuanto (se )?(demora|tarda))\b/;
+/** Pregunta corta por la guía o por cómo va el pedido. Los mensajes largos traen algo más y los ve una persona. */
+export function asksStatus(typed: string): boolean {
+  if (!typed || typed.startsWith('[') || typed.length > 70) return false;
+  const p = plain(typed);
+  return STATUS_QUESTION.test(p) && !/\b(cancel|cambi|direccion|talla|color|devol|no ha llegado|no me ha llegado|no llego)/.test(p);
 }
 
 /**
@@ -617,7 +644,8 @@ export async function handleInbound(
     else if (intent === 'CORREGIR') {
       await patch(o, { awaiting: 'direccion' });
       await send(o, MESSAGES.pedir_direccion());
-    } else if (!isCourtesy(typed)) await toHuman(o, 'El cliente respondió algo que el bot no entiende');
+    } else if (!o.attention && (isGreeting(typed) || asksStatus(typed))) await send(o, MESSAGES.estado(o));
+    else if (!isCourtesy(typed)) await toHuman(o, 'El cliente respondió algo que el bot no entiende');
   } else if (o.awaiting === 'confirmacion' && o.status === 'por_confirmar') {
     if (intent === 'CONFIRMAR') await confirm(o);
     else if (intent === 'CANCELAR') await cancel(o, 'Cancelado por el cliente');
@@ -688,6 +716,11 @@ export async function handleInbound(
     await toHuman(o, intent === 'CANCELAR' ? 'El cliente pide cancelar un pedido ya confirmado: revisar si ya tiene guía antes de cancelarlo' : 'El cliente quiere corregir los datos de un pedido ya confirmado: revisar si ya tiene guía');
   } else if (isCourtesy(typed)) {
     // «Gracias», «ok», «listo» o solo emojis: no hay nada que resolver ni que contestar.
+  } else if (intent === 'CONFIRMAR' && !FINAL_STATUSES.includes(o.status)) {
+    // Pulsó «Confirmar pedido» cuando el pedido ya iba adelante: no cambia nada ni hace falta que lo vea nadie.
+  } else if (!o.attention && ['confirmado', 'despachado', 'en_reparto'].includes(o.status) && (isGreeting(typed) || asksStatus(typed))) {
+    // Un saludo o «¿cómo va mi pedido?»: el bot responde con el estado. Si después pide algo más, ya pasa a una persona.
+    await send(o, MESSAGES.estado(o, o.tracking_number ? await guideLink(o) : ''));
   } else if (!FINAL_STATUSES.includes(o.status)) {
     await toHuman(o, 'El cliente escribió y espera respuesta');
   } else {
