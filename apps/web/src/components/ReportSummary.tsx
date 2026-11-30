@@ -92,7 +92,7 @@ export function ReportSummary() {
               <tr>
                 <th>{tab === 'persona' ? 'Persona' : 'Día'}</th><th>Turnos</th><th>En turno</th>
                 <th title="Minutos en los que hubo al menos un toque de teclado o ratón">% con actividad</th>
-                <th title={INTENSITY_HELP}>Intensidad</th>
+                <th title={INTENSITY_HELP}>Tiempo activo</th>
                 <th title="Conectada, pero sin actividad observada">% sin actividad</th>
                 <th>% en pausa</th>
                 <th title="Sin señal de la extensión">% sin datos</th>

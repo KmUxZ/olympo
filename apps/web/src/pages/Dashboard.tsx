@@ -159,7 +159,7 @@ export function Dashboard() {
                           <>
                             {main !== null && (
                               <span title={detail}>
-                                <Badge tone={main >= 70 ? 'ok' : main >= 50 ? 'warn' : 'danger'}>{main}% de intensidad</Badge>
+                                <Badge tone={main >= 70 ? 'ok' : main >= 50 ? 'warn' : 'danger'}>{main}% de tiempo activo</Badge>
                               </span>
                             )}
                             <div style={{ marginTop: 6 }}><Composition parts={parts} height={8} /></div>

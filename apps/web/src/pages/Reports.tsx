@@ -50,11 +50,11 @@ export function Reports() {
     if (!data) return;
     if (tab === 'persona') {
       downloadCsv(`reporte-por-persona_${from}_${to}.csv`,
-        ['Persona', 'Equipo', 'Turnos', '% conectada', 'Horas en turno', 'Horas con actividad observada', '% intensidad', 'Horas sin actividad observada', 'Horas en pausa', 'Horas sin datos', 'Novedades'],
+        ['Persona', 'Equipo', 'Turnos', '% conectada', 'Horas en turno', 'Horas con actividad observada', '% tiempo activo', 'Horas sin actividad observada', 'Horas en pausa', 'Horas sin datos', 'Novedades'],
         data.byUser.map((r) => [r.userName, r.teamName, r.shifts, pctOf(r), hours(r.durationMinutes), hours(r.observedMinutes), intensityOf(r), hours(r.noActivityMinutes), hours(r.breakMinutes), hours(r.noDataMinutes), r.incidents]));
     } else {
       downloadCsv(`reporte-por-dia_${from}_${to}.csv`,
-        ['Día', 'Turnos', '% conectada', 'Horas en turno', 'Horas con actividad observada', '% intensidad', 'Horas sin actividad observada', 'Horas en pausa', 'Horas sin datos', 'Novedades'],
+        ['Día', 'Turnos', '% conectada', 'Horas en turno', 'Horas con actividad observada', '% tiempo activo', 'Horas sin actividad observada', 'Horas en pausa', 'Horas sin datos', 'Novedades'],
         data.byDay.map((r) => [r.day, r.shifts, pctOf(r), hours(r.durationMinutes), hours(r.observedMinutes), intensityOf(r), hours(r.noActivityMinutes), hours(r.breakMinutes), hours(r.noDataMinutes), r.incidents]));
     }
   }
@@ -116,7 +116,7 @@ export function Reports() {
             <table>
               <thead>
                 <tr>
-                  <th>{tab === 'persona' ? 'Persona' : 'Día'}</th><th>Turnos</th><th>En turno</th><th title="Parte del tiempo en turno con señal de la extensión">Conectada</th><th>Reparto del tiempo</th><th>Con actividad observada</th><th title={INTENSITY_HELP}>Intensidad</th><th>Sin actividad observada</th><th>En pausa</th><th>Sin datos</th><th>Novedades</th>
+                  <th>{tab === 'persona' ? 'Persona' : 'Día'}</th><th>Turnos</th><th>En turno</th><th title="Parte del tiempo en turno con señal de la extensión">Conectada</th><th>Reparto del tiempo</th><th>Con actividad observada</th><th title={INTENSITY_HELP}>Tiempo activo</th><th>Sin actividad observada</th><th>En pausa</th><th>Sin datos</th><th>Novedades</th>
                 </tr>
               </thead>
               <tbody>
