@@ -235,7 +235,7 @@ function parseHeaderDay(raw: string, weekDays: string[]): string | null {
   return null;
 }
 
-/** Una celda: "8-17", "08:00 - 17:00", "8am a 5pm", "Descanso", "Fijo" o vacía (no cambia nada). */
+/** Una celda: "8-17", "08:00 - 17:00", "8am a 5pm", "8 a 5pm", "Descanso", "Fijo" o vacía (no cambia nada). */
 function parseCell(raw: string): { startTime: string | null; endTime: string | null; remove?: boolean } | 'vacia' | 'error' {
   const t = plain(raw).replace(/\./g, '').replace(/\s+/g, '');
   if (!t || t === '-') return 'vacia';
@@ -250,8 +250,14 @@ function parseCell(raw: string): { startTime: string | null; endTime: string | n
     const minute = Number(min ?? 0);
     return hour > 23 || minute > 59 ? null : `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
   };
-  const startTime = time(m[1], m[2], m[3]);
   const endTime = time(m[4], m[5], m[6]);
+  let startTime = time(m[1], m[2], m[3]);
+  // «6 a 2pm», «2 a 10pm»: si solo la hora de fin dice am o pm, la de inicio toma la misma mitad del día
+  // cuando así queda antes del fin; si no, la otra (6 a 2pm es de 6 de la mañana a 2 de la tarde).
+  if (!m[3] && m[6] && endTime) {
+    const same = time(m[1], m[2], m[6]);
+    startTime = same && same < endTime ? same : time(m[1], m[2], m[6] === 'pm' ? 'am' : 'pm');
+  }
   return !startTime || !endTime || startTime === endTime ? 'error' : { startTime, endTime };
 }
 
