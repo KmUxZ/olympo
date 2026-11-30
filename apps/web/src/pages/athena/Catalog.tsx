@@ -156,7 +156,7 @@ function ProductPhotos({ product, onChanged }: { product: Product; onChanged: ()
   const [ids, setIds] = useState(product.images);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const MAX = 10;
+  const MAX = 20;
 
   async function add(files: FileList | null) {
     if (!files?.length) return;
