@@ -390,6 +390,12 @@ export async function deliverQueued(): Promise<void> {
 }
 
 async function deliverOne(m: { id: string; company_id: string; order_id: string | null; phone: string; body: string; delivery: { mode: string; templateId?: string; params?: Record<string, string> } | null; attempts: number }): Promise<void> {
+  // Se aparta el mensaje antes de enviarlo: si hay dos servidores a la vez (pasa unos minutos en cada despliegue), solo uno lo envía.
+  const claim = await db.query(
+    `UPDATE hermes_messages SET next_attempt_at = now() + interval '3 minutes' WHERE id = $1 AND status = 'en_cola' AND (next_attempt_at IS NULL OR next_attempt_at <= now()) RETURNING id`,
+    [m.id],
+  );
+  if (!claim.rows.length) return;
   const ch = await channelOf(m.company_id);
   let res: pancake.SendResult;
   if (ch.driver !== 'pancake' || !ch.channel) res = { ok: false, error: 'El canal de WhatsApp se desactivó antes de enviar este mensaje' };
@@ -554,7 +560,7 @@ const YES = new RegExp(`^(s[ií]|si confirmo|confirmo|confirmar|confirmado|ok|ok
 const NO = new RegExp(`^(no|cancelar|cancela|cancelo|ya no|no lo quiero)${END}`, 'i');
 
 // Mensajes de cortesía: no piden nada, así que no se contestan ni se pasan a una persona.
-const COURTESY = /\b(muchisimas gracias|muchas gracias|mil gracias|gracias|muy amable|okay|okey|oki|ok|vale|listo|perfecto|bueno|bien|dale|de una|entendido|super|genial|excelente|claro|si|senorita|senora|senor|dios (te|le|los|lo|la) (bendiga|pague)|bendiciones|amen|quedo (atento|atenta|pendiente)|estare (atento|atenta|pendiente)|igualmente|a ti|a usted|feliz (dia|tarde|noche)|que (estes|este|esten) (muy )?bien)\b/g;
+const COURTESY = /\b(muchisimas gracias|muchas gracias|mil gracias|gracias|muy amable|okay|okey|oki|ok|vale|listo|perfecto|bueno|bien|dale|de una|entendido|super|genial|excelente|claro|si|senorita|senora|senor|dios (te|le|los|lo|la) (bendiga|pague)|bendiciones|amen|(quedo|quedamos|estare|estoy|estamos) (atento|atenta|atentos|pendiente|pendientes|pte|pdte|al pendiente|a la espera)|igualmente|a ti|a usted|feliz (dia|tarde|noche)|que (estes|este|esten) (muy )?bien)\b/g;
 export function isCourtesy(typed: string): boolean {
   if (!typed || typed.startsWith('[')) return false;
   const plainText = typed.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9 ]+/g, ' ');
