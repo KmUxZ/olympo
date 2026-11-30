@@ -152,22 +152,22 @@ export function Dashboard() {
                         const minutes = (key: string) => parts.find((p) => p.key === key)?.value ?? 0;
                         const worked = total - minutes('pausa');
                         const activity = worked > 0 ? Math.max(0, Math.min(100, Math.round((minutes('observada') / worked) * 100))) : null;
+                        // Un solo indicador: la intensidad (qué tanto se usaron teclado y ratón). Los otros dos van en la explicación al pasar el cursor.
+                        const main = typeof s.intensity === 'number' ? s.intensity : activity;
+                        const detail = `${INTENSITY_HELP}\n\nOtros datos del turno: ${activity ?? '—'}% de los minutos tuvieron algún toque de teclado o ratón · ${pct}% del turno con la extensión conectada.`;
                         return (
                           <>
-                            {activity !== null && (
-                              <span title="Parte del turno, sin contar pausas, con teclado o ratón en las herramientas. Leer un chat o atender una llamada no cuenta como actividad.">
-                                <Badge tone={activity >= 90 ? 'ok' : activity >= 80 ? 'warn' : 'danger'}>{activity}% con actividad</Badge>
-                              </span>
-                            )}
-                            {typeof s.intensity === 'number' && (
-                              <span title={INTENSITY_HELP} style={{ display: 'block', marginTop: 6 }}>
-                                <Badge tone="plain">{s.intensity}% de intensidad</Badge>
+                            {main !== null && (
+                              <span title={detail}>
+                                <Badge tone={main >= 70 ? 'ok' : main >= 50 ? 'warn' : 'danger'}>{main}% de intensidad</Badge>
                               </span>
                             )}
                             <div style={{ marginTop: 6 }}><Composition parts={parts} height={8} /></div>
-                            <span title="Parte del turno en que la extensión envió señal. No mide tecleo." style={{ display: 'block', marginTop: 6 }}>
-                              <Badge tone={pctTone(pct)}>{pct}% conectada</Badge>
-                            </span>
+                            {pct < 90 && (
+                              <span title="Parte del turno en que la extensión envió señal. Si baja, revisa su internet o que la extensión siga abierta." style={{ display: 'block', marginTop: 6 }}>
+                                <Badge tone={pctTone(pct)}>Sin señal {100 - pct}% del turno</Badge>
+                              </span>
+                            )}
                           </>
                         );
                       })()}
