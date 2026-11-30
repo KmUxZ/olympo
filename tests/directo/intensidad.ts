@@ -29,11 +29,14 @@ const pct = (s: { activeSeconds?: number; observedMinutes: number; noActivityMin
 // Mueve el ratón unos segundos en cada minuto.
 const light = await shift(users[0], 20, () => [6]);
 check('quien toca el equipo 6 s por minuto sigue con todos los minutos «con actividad»', light.observedMinutes === 20 && light.noActivityMinutes === 0, light);
-check('…pero su intensidad es 10 %', light.activeSeconds === 120 && pct(light) === 10, [light.activeSeconds, pct(light)]);
+check('…pero su tiempo activo es 20 %: cada minuto cuenta en proporción a medio minuto de uso', light.activeSeconds === 240 && pct(light) === 20 && light.activeRule === 30, [light.activeSeconds, pct(light)]);
 
 // Trabaja de corrido.
 const heavy = await shift(users[1], 20, () => [54]);
-check('quien trabaja de corrido tiene la misma «actividad» y 90 % de intensidad', heavy.observedMinutes === 20 && heavy.activeSeconds === 1080 && pct(heavy) === 90, [heavy.activeSeconds, pct(heavy)]);
+check('quien trabaja de corrido tiene la misma «actividad» y 100 % de tiempo activo', heavy.observedMinutes === 20 && heavy.activeSeconds === 1200 && pct(heavy) === 100, [heavy.activeSeconds, pct(heavy)]);
+// Ritmo normal de chat: escribe unos 35 s de cada minuto y el resto lee.
+const normal = await shift(users[3] ?? users[1], 20, (i) => [i % 4 === 3 ? 15 : 35]);
+check('un ritmo normal de chat (35 s de uso por minuto, con algún minuto flojo) queda cerca de 90 %', pct(normal) === 88, [normal.activeSeconds, pct(normal)]);
 
 // Dos herramientas a la vez no pueden sumar más de 60 s en un minuto; la pausa no cuenta ni arriba ni abajo.
 const mixed = await shift(users[2], 20, (i) => (i < 10 ? [50, 40] : i < 15 ? [30] : [0]), [10, 15]);
@@ -54,6 +57,12 @@ const { fileURLToPath } = await import('node:url');
 await db.query(readFileSync(fileURLToPath(new URL('../../apps/server/src/db/migrations/031_argos_intensidad.sql', import.meta.url)), 'utf8'));
 const filled = (await db.query(`SELECT summary FROM argos_shifts WHERE id = $1`, [old.id])).rows[0].summary;
 check('los turnos ya cerrados reciben su intensidad desde la actividad guardada', filled.activeSeconds === 75 && filled.observedMinutes === 2, filled);
+
+// Los turnos cerrados con la regla anterior se recalculan una vez con la nueva.
+const { refreshOldSummaries } = await import('../../apps/server/src/argos/jobs.ts');
+await refreshOldSummaries();
+const redone = (await db.query(`SELECT summary FROM argos_shifts WHERE id = $1`, [old.id])).rows[0].summary;
+check('un turno cerrado con la regla anterior se recalcula con la nueva', redone.activeSeconds === 120 && redone.activeRule === 30, redone);
 
 console.log(f ? `\n${f} FALLARON` : '\nTODO OK');
 await db.close();

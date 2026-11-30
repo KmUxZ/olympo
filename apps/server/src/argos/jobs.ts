@@ -1,12 +1,30 @@
 import { resolveSettings } from '../config.ts';
 import { db } from '../db/db.ts';
 import { audit } from '../core/http.ts';
-import { closeShift } from './summary.ts';
+import { ACTIVE_FULL_SECONDS, closeShift, computeSummary } from './summary.ts';
 import { evaluateAlarms } from './alarms.ts';
 import { deliverQueued, runReminders } from '../hermes/bot.ts';
 import { dispatchLinkedGuides } from '../hermes/hoko.ts';
 import { pollShadow } from '../athena/shadow.ts';
 import { pollInbound } from '../hermes/inbound.ts';
+
+/**
+ * Turnos ya cerrados cuyo resumen se calculó con una regla anterior del «tiempo activo»: se recalculan una vez,
+ * mientras aún existe su actividad minuto a minuto, para que los reportes no mezclen dos formas de medir.
+ */
+export async function refreshOldSummaries(): Promise<void> {
+  const { rows } = await db.query(
+    `SELECT s.* FROM argos_shifts s
+      WHERE s.status = 'ended' AND s.summary ? 'activeSeconds' AND coalesce((s.summary->>'activeRule')::int, 60) <> $1
+        AND EXISTS (SELECT 1 FROM argos_activity_minutes a WHERE a.shift_id = s.id)
+      ORDER BY s.started_at DESC LIMIT 500`,
+    [ACTIVE_FULL_SECONDS],
+  );
+  for (const shift of rows) {
+    const summary = await computeSummary(db, shift);
+    await db.query(`UPDATE argos_shifts SET summary = $2::jsonb WHERE id = $1`, [shift.id, JSON.stringify(summary)]);
+  }
+}
 
 /** Cierra turnos que quedaron abiertos sin señal (p. ej. se apagó el equipo sin finalizar el turno). */
 export async function autoCloseStaleShifts(): Promise<number> {
@@ -65,5 +83,6 @@ export function startJobs(log: { error: (o: unknown, msg?: string) => void }): (
   ];
   setTimeout(safe('cierre automático', autoCloseStaleShifts), 5_000);
   setTimeout(safe('depuración', purgeOldActivity), 15_000);
+  setTimeout(safe('resúmenes de turnos', refreshOldSummaries), 20_000);
   return () => timers.forEach(clearInterval);
 }

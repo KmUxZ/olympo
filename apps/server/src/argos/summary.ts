@@ -23,10 +23,13 @@ export interface ShiftSummary {
   noActivityMinutes: number;
   breakMinutes: number;
   /**
-   * Segundos con teclado o ratón en las herramientas, fuera de las pausas (máximo 60 por minuto).
-   * Es la base de la intensidad. Falta en turnos cerrados antes de que existiera esta medida.
+   * Segundos activos del turno, fuera de las pausas (máximo 60 por minuto). Es la base del «tiempo activo».
+   * Un minuto cuenta completo desde ACTIVE_FULL_SECONDS segundos de teclado o ratón; por debajo, en proporción.
+   * Falta en turnos cerrados antes de que existiera esta medida.
    */
   activeSeconds?: number;
+  /** Con cuántos segundos de uso se contó un minuto como completo al calcular `activeSeconds`. Sin este dato, se usó la regla antigua (60). */
+  activeRule?: number;
   /** Minutos sin ningún dato: navegador cerrado, equipo suspendido o datos aún no sincronizados. */
   noDataMinutes: number;
   /** Minutos que llegaron con más de 5 minutos de retraso (hubo falta de conexión y se recuperaron). */
@@ -43,6 +46,13 @@ export interface ShiftSummary {
 }
 
 const MIN = 60_000;
+/**
+ * Segundos de teclado o ratón con los que un minuto ya cuenta como plenamente activo.
+ * Nadie teclea 60 segundos de cada minuto: entre un mensaje y otro se lee y se piensa. Con medio minuto de uso, el minuto fue de trabajo.
+ */
+export const ACTIVE_FULL_SECONDS = 30;
+/** Segundos activos que aporta un minuto según cuántos segundos tuvo de teclado o ratón. */
+export const activeCredit = (seconds: number): number => Math.min(60, Math.round((seconds * 60) / ACTIVE_FULL_SECONDS));
 export const floorMinute = (d: Date | number): number => Math.floor(new Date(d).getTime() / MIN) * MIN;
 
 /** Los minutos más recientes de un turno abierto aún no han podido sincronizarse: no se clasifican. */
@@ -106,7 +116,7 @@ export async function computeSummary(q: Queryable, shift: ShiftRow, now = new Da
     if (p?.late) lateSyncMinutes++;
     if (p?.state === 'locked' && state !== 'pausa') lockedMinutes++;
     counts[state]++;
-    if (state !== 'pausa') activeSeconds += Math.min(60, activeByMinute.get(m) ?? 0);
+    if (state !== 'pausa') activeSeconds += activeCredit(activeByMinute.get(m) ?? 0);
     const last = timeline[timeline.length - 1];
     const endIso = new Date(Math.min(m + MIN, Math.max(end, m + 1))).toISOString();
     if (last && last.state === state) last.end = endIso;
@@ -121,6 +131,7 @@ export async function computeSummary(q: Queryable, shift: ShiftRow, now = new Da
     noActivityMinutes: counts.sin_actividad,
     breakMinutes: counts.pausa,
     activeSeconds,
+    activeRule: ACTIVE_FULL_SECONDS,
     noDataMinutes: counts.sin_datos,
     lateSyncMinutes,
     lockedMinutes,

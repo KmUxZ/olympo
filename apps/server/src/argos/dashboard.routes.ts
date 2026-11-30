@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { db, inIds } from '../db/db.ts';
 import { guard, visibleUserIds } from '../core/http.ts';
 import { startOfLocalDay } from '../core/time.ts';
-import { computeSummary } from './summary.ts';
+import { ACTIVE_FULL_SECONDS, computeSummary } from './summary.ts';
 import { effectiveSchedule, rosterToday } from './roster.ts';
 
 /**
@@ -88,7 +88,7 @@ export function dashboardRoutes(app: FastifyInstance): void {
         [shiftIds],
       ),
       db.query(
-        `SELECT shift_id, count(*)::int AS observed, sum(LEAST(60, per_minute))::int AS active_seconds
+        `SELECT shift_id, count(*)::int AS observed, sum(LEAST(60, round(per_minute * 60.0 / ${ACTIVE_FULL_SECONDS})))::int AS active_seconds
            FROM (SELECT shift_id, minute_start, sum(active_seconds) AS per_minute FROM argos_activity_minutes
                   WHERE active_seconds > 0 AND shift_id ${inIds(1)} GROUP BY shift_id, minute_start) m
           GROUP BY shift_id`,
@@ -176,7 +176,7 @@ export function dashboardRoutes(app: FastifyInstance): void {
         lastDataAt,
         observedMinutes: totals.rows.find((t) => t.shift_id === shift.id)?.observed ?? 0,
         breakMinutes: Math.round(breakMs / 60_000),
-        // Intensidad: de cada 100 segundos trabajados (sin pausas), en cuántos hubo teclado o ratón.
+        // Tiempo activo: parte del turno (sin pausas) con uso del equipo; un minuto cuenta completo desde medio minuto de teclado o ratón.
         intensity: intensityOf(totals.rows.find((t) => t.shift_id === shift.id)?.active_seconds ?? 0, now.getTime() - shift.started_at.getTime() - breakMs),
       };
     });
