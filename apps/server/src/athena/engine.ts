@@ -23,6 +23,8 @@ export interface Conversation {
   draft: Draft;
   order_id: string | null;
   order_code: string;
+  /** Enlace del anuncio desde el que escribió el cliente («fb.me/abc»), si llegó por uno. */
+  ad_link: string;
 }
 interface Draft { nombre?: string; direccion?: string; barrio?: string; ciudad?: string; departamento?: string; productos?: string; total?: number; indicaciones?: string; entrega?: 'domicilio' | 'oficina'; oficina?: string; categoria?: string; celular2?: string }
 
@@ -79,6 +81,18 @@ async function knowledgeOf(companyId: string): Promise<{ k: Knowledge; model: st
       orderMode: s.orderDestination, categories, officePickup: Boolean(form?.officeId), shippingCost: s.shippingCost,
     },
   };
+}
+
+/** El producto activo que tiene asignado ese enlace de anuncio, o vacío. */
+export async function adProductOf(companyId: string, adLink: string): Promise<string> {
+  if (!adLink) return '';
+  const { rows } = await db.query<{ name: string }>(`SELECT name FROM athena_products WHERE company_id = $1 AND active AND ad_links ? $2 ORDER BY created_at LIMIT 1`, [companyId, adLink]);
+  return rows[0]?.name ?? '';
+}
+/** Línea del estado que le dice al cerebro por qué producto llegó el cliente. */
+async function adState(c: Conversation): Promise<string> {
+  const product = await adProductOf(c.company_id, c.ad_link);
+  return product ? `\nProducto del anuncio por el que llegó el cliente: ${product}` : '';
 }
 
 export async function addMessage(c: { id: string; company_id: string }, role: 'cliente' | 'athena' | 'persona' | 'sistema', body: string, sender = '', meta: Record<string, unknown> = {}): Promise<void> {
@@ -276,7 +290,7 @@ export function handleInbound(companyId: string, conversationId: string, text: s
       let out;
       if (aiReady()) {
         const history = (await db.query(`SELECT role, body FROM athena_messages WHERE conversation_id = $1 AND role <> 'sistema' ORDER BY created_at, id`, [c.id])).rows as Turn[];
-        const state = `Teléfono del cliente: ${c.phone}\nDatos guardados: ${JSON.stringify(c.draft)}\n${c.order_code ? `Pedido ya creado: ${c.order_code}` : 'Aún no hay pedido creado.'}`;
+        const state = `Teléfono del cliente: ${c.phone}\nDatos guardados: ${JSON.stringify(c.draft)}\n${c.order_code ? `Pedido ya creado: ${c.order_code}` : 'Aún no hay pedido creado.'}${await adState(c)}`;
         out = await replyWithAI(k, model, history, state, tools);
       } else {
         out = await replyWithScript(k, text, first, tools);
@@ -307,7 +321,7 @@ export function shadowReply(companyId: string, conversationId: string, at: Date)
     const tools = toolsFor(c, hermes, k.canCreateOrders, priceFloor(k.products), form, k.categories, k.shippingCost, k.assistantName);
     // Las sugerencias anteriores de Athena no cuentan como historia: nunca se le enviaron al cliente.
     const history = (await db.query(`SELECT role, body FROM athena_messages WHERE conversation_id = $1 AND role IN ('cliente', 'persona') AND created_at <= $2 ORDER BY created_at, id`, [c.id, at])).rows as Turn[];
-    const state = `Teléfono del cliente: ${c.phone || 'no disponible'}\nDatos guardados: ${JSON.stringify(c.draft)}\n${c.order_code ? `Pedido ya registrado: ${c.order_code}` : 'Aún no hay pedido creado.'}`;
+    const state = `Teléfono del cliente: ${c.phone || 'no disponible'}\nDatos guardados: ${JSON.stringify(c.draft)}\n${c.order_code ? `Pedido ya registrado: ${c.order_code}` : 'Aún no hay pedido creado.'}${await adState(c)}`;
     try {
       const out = await replyWithAI(k, model, history, state, tools);
       if (!out.reply) return false;

@@ -75,7 +75,30 @@ export async function checkConnection(ch: Channel): Promise<{ ok: boolean; error
   }
 }
 
-export interface RemoteMessage { id: string; text: string; at: Date | null; sender: 'cliente' | 'equipo'; staffName?: string; hasAttachment: boolean }
+export interface RemoteMessage { id: string; text: string; at: Date | null; sender: 'cliente' | 'equipo'; staffName?: string; hasAttachment: boolean; /** Enlace del anuncio desde el que escribió el cliente («fb.me/abc»), si el mensaje llegó por un anuncio. */ adLink?: string }
+
+/** Deja un enlace de anuncio en su forma corta y comparable: «https://fb.me/abc?x=1» → «fb.me/abc». Vacío si no es un enlace. */
+export function adLinkOf(raw: unknown): string {
+  const m = /(?:https?:\/\/)?(?:www\.)?([a-z0-9-]+(?:\.[a-z0-9-]+)+)(\/[^\s?#"'<>]*)?/i.exec(String(raw ?? '').trim());
+  if (!m) return '';
+  return `${m[1].toLowerCase()}${(m[2] ?? '').replace(/\/+$/, '')}`.slice(0, 200);
+}
+/** El enlace del anuncio entre los adjuntos de un mensaje: el adjunto de tipo anuncio o, si no dice el tipo, un enlace corto de Meta. */
+function adLinkIn(attachments: unknown): string {
+  if (!Array.isArray(attachments)) return '';
+  for (const a of attachments) {
+    if (!a || typeof a !== 'object') continue;
+    const text = JSON.stringify(a);
+    const isAd = /ad_click|referral/i.test(String((a as { type?: unknown }).type ?? ''));
+    const short = /https?:\\?\/\\?\/fb\.me\\?\/[\w-]+/i.exec(text)?.[0].replace(/\\/g, '');
+    if (short) return adLinkOf(short);
+    if (isAd) {
+      const url = (a as { url?: unknown; source_url?: unknown }).url ?? (a as { source_url?: unknown }).source_url;
+      if (typeof url === 'string' && adLinkOf(url)) return adLinkOf(url);
+    }
+  }
+  return '';
+}
 
 /** Últimos mensajes de una conversación (hasta 30), del más antiguo al más reciente. `null` si no se pudo consultar. */
 export async function listMessages(ch: Channel, conversation: string): Promise<RemoteMessage[] | null> {
@@ -96,6 +119,7 @@ export async function listMessages(ch: Channel, conversation: string): Promise<R
         sender: staff ? 'equipo' : 'cliente',
         staffName: from.admin_name ? String(from.admin_name).slice(0, 80) : undefined,
         hasAttachment: Array.isArray(m.attachments) && m.attachments.length > 0,
+        ...(staff ? {} : { adLink: adLinkIn(m.attachments) || undefined }),
       });
     }
     return out.sort((a, b) => (a.at?.getTime() ?? 0) - (b.at?.getTime() ?? 0));

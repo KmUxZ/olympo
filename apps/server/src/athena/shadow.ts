@@ -84,6 +84,22 @@ async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string): Pr
     )).rows[0];
   }
 
+  // El anuncio desde el que escribió: con él Athena sabe por qué producto pregunta aunque solo diga «hola».
+  const adLink = dated.find((m) => m.sender === 'cliente' && m.adLink)?.adLink;
+  if (adLink && !conv.ad_link) {
+    const set = await db.query(`UPDATE athena_conversations SET ad_link = $2 WHERE id = $1 AND ad_link = '' RETURNING id`, [conv.id, adLink]);
+    conv.ad_link = adLink;
+    if (set.rows.length) {
+      const product = await engine.adProductOf(s.company_id, adLink);
+      const first = dated.find((m) => m.adLink)?.at ?? new Date();
+      await db.query(`INSERT INTO athena_messages (company_id, conversation_id, role, body, sender, meta, created_at) VALUES ($1, $2, 'sistema', $3, '', $4::jsonb, $5)`, [
+        s.company_id, conv.id,
+        product ? `Llegó desde el anuncio ${adLink}, que es de «${product}».` : `Llegó desde el anuncio ${adLink}, que no está asignado a ningún producto. Para que Athena sepa cuál es, pega ese enlace en el producto, en Catálogo y respuestas.`,
+        JSON.stringify({ adLink }), new Date(first.getTime() - 1),
+      ]);
+    }
+  }
+
   // Lo nuevo se guarda con su hora real, para que la conversación se lea en el orden en que pasó.
   const turns: Date[] = [];
   let lastWasCustomer = false;

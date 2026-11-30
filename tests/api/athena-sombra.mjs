@@ -140,6 +140,24 @@ write(`${PAGE}_573001115555`, 'hola', null);
 await poll();
 check('respeta el tope de conversaciones nuevas por día', (await shadowList()).conversations.length === 2 && (await call('GET', '/api/athena/shadow', sup)).json.today === 2, (await shadowList()).conversations.length);
 
+// ── De qué anuncio llegó ──
+await call('PUT', '/api/athena/shadow', adm, { pageId: PAGE, enabled: true, dailyLimit: 10 });
+const prod = (await call('GET', '/api/athena/products', sup)).json.products[0];
+r = await call('PUT', `/api/athena/products/${prod.id}`, sup, { name: prod.name, price: prod.price, offers: prod.offers, category: prod.category, adLinks: ['https://fb.me/AbC123?x=1', 'fb.me/AbC123/', ' '] });
+check('el producto guarda sus enlaces de anuncio en forma corta y sin repetir', r.status === 200 && JSON.stringify((await call('GET', '/api/athena/products', sup)).json.products[0].adLinks) === '["fb.me/AbC123"]', (await call('GET', '/api/athena/products', sup)).json.products[0]);
+const estado = () => seen.at(-1).messages.find((m) => typeof m.content === 'string' && m.content.startsWith('<estado>')).content;
+write(`${PAGE}_573001116666`, 'Hola. ¿Puedo obtener más información sobre esto?', null, new Date(), [{ type: 'ad_click', url: 'https://fb.me/AbC123' }]);
+await poll();
+d = await conv((await shadowList()).conversations.find((c) => c.phone.endsWith('3001116666')).id);
+check('un chat que llega por un anuncio conocido le dice a Athena de qué producto es', estado().includes('Producto del anuncio por el que llegó el cliente: Camisetas Básicas') && d.messages[0].role === 'sistema' && d.messages[0].body.includes('fb.me/AbC123') && d.messages[0].body.includes('«Camisetas Básicas»') && d.messages[1].role === 'cliente', [estado(), d.messages]);
+write(`${PAGE}_573001117777`, 'Hola', null, new Date(), [{ type: 'ad_click', url: 'https://fb.me/OtroAnuncio9' }]);
+await poll();
+d = await conv((await shadowList()).conversations.find((c) => c.phone.endsWith('3001117777')).id);
+check('si el anuncio no está asignado, Athena no supone el producto y el chat muestra el enlace para asignarlo', !estado().includes('Producto del anuncio') && d.messages[0].role === 'sistema' && d.messages[0].body.includes('fb.me/OtroAnuncio9') && d.messages[0].body.includes('no está asignado'), [estado(), d.messages]);
+check('la regla de preguntar primero por el producto va en las instrucciones', JSON.stringify(seen.at(-1).system).includes('preguntarle qué producto le interesa'));
+await poll();
+check('el aviso del anuncio no se repite', (await conv(d.conversation.id)).messages.filter((m) => m.role === 'sistema').length === 1);
+
 // ── Apagar ──
 r = await call('PUT', '/api/athena/shadow', adm, { pageId: PAGE, enabled: false });
 check('se apaga conservando la página y el token', r.json.enabled === false && r.json.hasToken === true);
