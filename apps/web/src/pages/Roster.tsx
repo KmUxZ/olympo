@@ -237,7 +237,8 @@ function parseHeaderDay(raw: string, weekDays: string[]): string | null {
 
 /** Una celda: "8-17", "08:00 - 17:00", "8am a 5pm", "8 a 5pm", "Descanso", "Fijo" o vacía (no cambia nada). */
 function parseCell(raw: string): { startTime: string | null; endTime: string | null; remove?: boolean } | 'vacia' | 'error' {
-  const t = plain(raw).replace(/\./g, '').replace(/\s+/g, '');
+  // «6:00 1:30 AM»: dos horas separadas solo por un espacio también son un turno.
+  const t = plain(raw).replace(/\./g, '').replace(/(\d)\s+(\d)/g, '$1-$2').replace(/\s+/g, '');
   if (!t || t === '-') return 'vacia';
   if (/^(descanso|descansa|libre|d|off|x|no)$/.test(t)) return { startTime: null, endTime: null };
   if (t === 'fijo') return { startTime: null, endTime: null, remove: true };
@@ -250,13 +251,17 @@ function parseCell(raw: string): { startTime: string | null; endTime: string | n
     const minute = Number(min ?? 0);
     return hour > 23 || minute > 59 ? null : `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
   };
-  const endTime = time(m[4], m[5], m[6]);
   let startTime = time(m[1], m[2], m[3]);
-  // «6 a 2pm», «2 a 10pm»: si solo la hora de fin dice am o pm, la de inicio toma la misma mitad del día
-  // cuando así queda antes del fin; si no, la otra (6 a 2pm es de 6 de la mañana a 2 de la tarde).
-  if (!m[3] && m[6] && endTime) {
+  // Un solo «am» o «pm» al final («2:00 - 9:30 PM», «6:00 1:30 AM», «6 a 2pm»): vale para las dos horas si así el turno
+  // empieza antes de terminar (2 a 9:30 pm); si no, el turno va de la mañana a la tarde (6:00 a. m. a 1:30 p. m.).
+  let endTime = time(m[4], m[5], m[6]);
+  if (!m[3] && m[6]) {
     const same = time(m[1], m[2], m[6]);
-    startTime = same && same < endTime ? same : time(m[1], m[2], m[6] === 'pm' ? 'am' : 'pm');
+    if (same && endTime && same < endTime) startTime = same;
+    else {
+      startTime = time(m[1], m[2], 'am');
+      endTime = time(m[4], m[5], 'pm');
+    }
   }
   return !startTime || !endTime || startTime === endTime ? 'error' : { startTime, endTime };
 }
