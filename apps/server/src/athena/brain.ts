@@ -26,7 +26,9 @@ export interface Knowledge {
   shippingCost: number;
   faqs: { question: string; answer: string }[];
 }
-export interface Turn { role: 'cliente' | 'athena' | 'persona'; body: string; /** Enlaces de las fotos que el cliente mandó en ese mensaje. */ photos?: string[] | null }
+export interface Turn { role: 'cliente' | 'athena' | 'persona'; body: string; /** Enlaces de las fotos que el cliente mandó en ese mensaje. */ photos?: Photo[] | null }
+/** Una foto del cliente: el enlace que entrega el canal, o la imagen misma (las de las conversaciones de prueba). */
+export type Photo = string | { mime: string; data: string };
 /** Cuántas fotos del cliente ve la IA en cada respuesta: las más recientes. Cada foto cuesta y demora más que un texto. */
 export const MAX_SEEN_PHOTOS = 3;
 /** Lo que el cerebro puede pedirle al motor. Cada herramienta devuelve un texto con el resultado. */
@@ -189,13 +191,13 @@ export async function replyWithAI(k: Knowledge, model: string, history: Turn[], 
   const seen = new Set<string>();
   for (let i = shown.length - 1; i >= 0; i--) {
     if (shown[i].role !== 'cliente') continue;
-    for (const url of [...(shown[i].photos ?? [])].reverse()) if (seen.size < MAX_SEEN_PHOTOS) seen.add(`${i}|${url}`);
+    for (let j = (shown[i].photos ?? []).length - 1; j >= 0; j--) if (seen.size < MAX_SEEN_PHOTOS) seen.add(`${i}|${j}`);
   }
   const build = (withPhotos: boolean): Anthropic.Beta.BetaMessageParam[] => {
     const out: Anthropic.Beta.BetaMessageParam[] = shown.map((t, i) => {
-      const photos = withPhotos && t.role === 'cliente' ? (t.photos ?? []).filter((url) => seen.has(`${i}|${url}`)) : [];
+      const photos = withPhotos && t.role === 'cliente' ? (t.photos ?? []).filter((_, j) => seen.has(`${i}|${j}`)) : [];
       if (!photos.length) return { role: t.role === 'cliente' ? 'user' : 'assistant', content: !withPhotos && t.role === 'cliente' && t.photos?.length ? `${t.body} (el cliente mandó una foto que no se pudo abrir)` : t.body };
-      return { role: 'user', content: [...photos.map((url) => ({ type: 'image' as const, source: { type: 'url' as const, url } })), { type: 'text' as const, text: t.body }] };
+      return { role: 'user', content: [...photos.map((p) => ({ type: 'image' as const, source: typeof p === 'string' ? { type: 'url' as const, url: p } : { type: 'base64' as const, media_type: p.mime as 'image/jpeg' | 'image/png' | 'image/webp', data: p.data } })), { type: 'text' as const, text: t.body }] };
     });
     out.push({ role: 'user', content: `<estado>\n${state}\n</estado>` });
     return out;

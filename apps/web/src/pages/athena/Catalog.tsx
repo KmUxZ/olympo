@@ -140,7 +140,7 @@ function FaqModal({ faq, onClose, onSaved }: { faq: Faq | null; onClose: () => v
 }
 
 /** Reduce la foto en el navegador antes de subirla: lado mayor de 1280 px, JPEG. Así pesa poco y carga rápido en el chat. */
-async function shrink(file: File): Promise<{ mime: string; data: string }> {
+export async function shrink(file: File): Promise<{ mime: string; data: string }> {
   const bitmap = await createImageBitmap(file);
   const scale = Math.min(1, 1280 / Math.max(bitmap.width, bitmap.height));
   const canvas = document.createElement('canvas');

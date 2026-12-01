@@ -96,6 +96,18 @@ if (!AI) {
   check('quitar del catálogo', (await call('DELETE', `/api/athena/products/${pid}`, sup)).status === 200 && (await call('GET', '/api/athena/products', sup)).json.products.length === 1);
 } else {
   // ── Modo IA contra la API imitada: herramientas, pedido en Hermes y fallos ──
+  // Foto adjunta en una conversación de prueba: la IA la recibe como imagen.
+  const PIXEL = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg' + 'A'.repeat(40) + '==';
+  let ph = await call('POST', '/api/athena/simulate', sup, { text: 'esta la tienen?', photo: { mime: 'image/png', data: PIXEL } });
+  let pd = await conv(ph.json.conversationId);
+  const img = seen.at(-1).body.messages[0].content;
+  check('una foto adjunta en la prueba le llega a la IA como imagen, con el texto', ph.status === 200 && Array.isArray(img) && img[0].type === 'image' && img[0].source.type === 'base64' && img[0].source.media_type === 'image/png' && img[0].source.data === PIXEL && img[1].text === 'esta la tienen?', img);
+  const photoId = pd.messages[0].meta.photoIds?.[0];
+  const got = await fetch(`${BASE}/api/athena/chat-images/${photoId}`, { headers: { cookie: sup } });
+  check('la foto queda en el mensaje del cliente y el equipo la puede ver', pd.messages[0].role === 'cliente' && Boolean(photoId) && got.status === 200 && got.headers.get('content-type') === 'image/png' && (await fetch(`${BASE}/api/athena/chat-images/${photoId}`, { headers: { cookie: v1 } })).status === 403, pd.messages[0]);
+  ph = await call('POST', '/api/athena/simulate', sup, { conversationId: ph.json.conversationId, photo: { mime: 'image/png', data: PIXEL } });
+  pd = await conv(ph.json.conversationId);
+  check('una foto sin texto queda como «[Foto]», y un envío vacío se rechaza', pd.messages.filter((m) => m.role === 'cliente').at(-1).body === '[Foto]' && (await call('POST', '/api/athena/simulate', sup, { conversationId: ph.json.conversationId, text: ' ' })).json.error?.code === 'mensaje_vacio', pd.messages);
   let s = await call('POST', '/api/athena/inbound', adm, { phone: '3005551234', name: '', text: 'Hola' });
   const id = s.json.conversationId;
   check('responde con IA', s.json.mode === 'ia' && lastBot(await conv(id)).meta.mode === 'ia' && lastBot(await conv(id)).meta.usage.cached === 50, s.json);

@@ -1,4 +1,5 @@
 // Athena · conversaciones: qué atiende Athena sola, cuáles esperan a una persona y un probador para hacer de cliente.
+import { shrink } from './Catalog';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Link } from 'react-router-dom';
@@ -10,7 +11,7 @@ import { Icon } from '../../components/Icon';
 
 interface Row { id: string; phone: string; customerName: string; isTest: boolean; isShadow: boolean; status: 'bot' | 'humano' | 'cerrada'; attention: boolean; handoffReason: string; takenBy: string; orderCode: string; lastMessageAt: string; lastBody: string | null; lastRole: string | null }
 interface Counts { shadow: number; persona: number; attention: number; bot: number; orders: number; total: number; tests: number }
-interface Msg { id: string; role: 'cliente' | 'athena' | 'persona' | 'sistema'; body: string; sender: string; meta: { mode?: 'ia' | 'guion'; images?: string[] }; createdAt: string }
+interface Msg { id: string; role: 'cliente' | 'athena' | 'persona' | 'sistema'; body: string; sender: string; meta: { mode?: 'ia' | 'guion'; images?: string[]; photoIds?: string[] }; createdAt: string }
 interface Detail {
   conversation: { id: string; phone: string; customerName: string; isTest: boolean; isShadow: boolean; status: 'bot' | 'humano' | 'cerrada'; attention: boolean; handoffReason: string; takenBy: string; orderCode: string; draft: Record<string, string | number> };
   messages: Msg[];
@@ -188,6 +189,11 @@ function Thread({ id, agent, onChanged }: { id: string; agent: string; onChanged
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(96px, 1fr))', gap: 6, marginTop: 4 }}>
                   {m.meta.images.map((id) => <img key={id} src={`/api/athena/images/${id}`} alt="Foto del producto" loading="lazy" style={{ width: '100%', aspectRatio: '1', objectFit: 'cover', borderRadius: 8 }} />)}
                 </div>
+              ) : m.meta.photoIds?.length ? (
+                <>
+                  {m.meta.photoIds.map((pid) => <img key={pid} src={`/api/athena/chat-images/${pid}`} alt="Foto enviada como cliente" loading="lazy" style={{ maxWidth: 220, width: '100%', borderRadius: 8, display: 'block', marginTop: 4 }} />)}
+                  {m.body !== '[Foto]' && <div style={{ whiteSpace: 'pre-wrap', marginTop: 4 }}>{m.body}</div>}
+                </>
               ) : <div style={{ whiteSpace: 'pre-wrap' }}>{m.body}</div>}
             </div>
           ))}
@@ -202,6 +208,18 @@ function Thread({ id, agent, onChanged }: { id: string; agent: string; onChanged
             <strong className="xs">Prueba · escribe lo que diría el cliente</strong>
             <form className="chat-form" onSubmit={(e: FormEvent) => { e.preventDefault(); const t = simText.trim(); if (t) { setSimText(''); void run(() => api('POST', '/api/athena/simulate', { conversationId: id, text: t })); } }}>
               <input aria-label="Texto que escribiría el cliente" value={simText} onChange={(e) => setSimText(e.target.value)} placeholder="Ej.: ¿cuánto vale y cuánto demora el envío?" maxLength={1000} />
+              <label className={`btn sm ghost${busy ? ' disabled' : ''}`} title="Adjuntar una foto como si la mandara el cliente. Si escribiste un texto, se envía junto con la foto." style={{ cursor: busy ? 'default' : 'pointer' }}>
+                Foto
+                <input type="file" accept="image/*" hidden disabled={busy} onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (!file) return;
+                  const t = simText.trim();
+                  setSimText('');
+                  void run(async () => api('POST', '/api/athena/simulate', { conversationId: id, text: t, photo: await shrink(file) }));
+                }} />
+              </label>
+              <button type="button" className="btn sm ghost" disabled={busy} title="Simula que el cliente manda una nota de voz." onClick={() => void run(() => api('POST', '/api/athena/simulate', { conversationId: id, text: '[Audio]' }))}>Audio</button>
               <button className="btn sm" disabled={busy || !simText.trim()}>{busy ? 'Athena responde…' : 'Enviar como cliente'}</button>
             </form>
           </div>

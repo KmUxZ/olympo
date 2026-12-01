@@ -5,6 +5,7 @@ import { normalizePhone } from '../hermes/bot.ts';
 import { checkAddress, composeAddress } from '../hermes/address.ts';
 import { createOrder, inspectOrder, parseOrder } from '../hermes/routes.ts';
 import { aiReady, replyWithAI, replyWithScript } from './brain.ts';
+import { MAX_SEEN_PHOTOS } from './brain.ts';
 import type { Knowledge, Tools, Turn } from './brain.ts';
 import { categoriesOf, missingForForm, sendSale } from './form-orders.ts';
 import type { FormConfig } from './form-orders.ts';
@@ -272,12 +273,12 @@ function inOrder<T>(key: string, fn: () => Promise<T>): Promise<T> {
 }
 
 /** Llega un mensaje del cliente. Devuelve cómo quedó atendido. */
-export function handleInbound(companyId: string, conversationId: string, text: string): Promise<{ answered: boolean; mode: string }> {
+export function handleInbound(companyId: string, conversationId: string, text: string, photoIds: string[] = []): Promise<{ answered: boolean; mode: string }> {
   return inOrder(conversationId, async () => {
     const c = await getConversation(companyId, conversationId);
     if (!c) throw new Error('Conversación no encontrada.');
     const first = (await db.query(`SELECT count(*)::int AS n FROM athena_messages WHERE conversation_id = $1 AND role = 'cliente'`, [c.id])).rows[0].n === 0;
-    await addMessage(c, 'cliente', text);
+    await addMessage(c, 'cliente', text, '', photoIds.length ? { photoIds } : {});
     if (c.status !== 'bot') {
       // La lleva una persona (o está cerrada): Athena no responde, solo avisa que hay algo nuevo.
       if (c.status === 'cerrada') await db.query(`UPDATE athena_conversations SET status = 'humano' WHERE id = $1`, [c.id]);
@@ -289,7 +290,13 @@ export function handleInbound(companyId: string, conversationId: string, text: s
     try {
       let out;
       if (aiReady()) {
-        const history = (await db.query(`SELECT role, body, meta->'photos' AS photos FROM athena_messages WHERE conversation_id = $1 AND role <> 'sistema' ORDER BY created_at, id`, [c.id])).rows as Turn[];
+        const history = (await db.query(`SELECT role, body, meta->'photos' AS photos, meta->'photoIds' AS "photoIds" FROM athena_messages WHERE conversation_id = $1 AND role <> 'sistema' ORDER BY created_at, id`, [c.id])).rows as (Turn & { photoIds?: string[] | null })[];
+        // Fotos adjuntadas en la prueba: se cargan solo las más recientes, que son las que la IA alcanza a ver.
+        const recent = history.filter((t) => t.role === 'cliente').flatMap((t) => t.photoIds ?? []).slice(-MAX_SEEN_PHOTOS);
+        if (recent.length) {
+          const stored = await db.query<{ id: string; mime: string; data: string }>(`SELECT id, mime, data FROM athena_chat_images WHERE company_id = $1 AND id = ANY($2::uuid[])`, [companyId, recent]);
+          for (const t of history) if (t.photoIds?.length) t.photos = t.photoIds.flatMap((id) => stored.rows.filter((r) => r.id === id).map((r) => ({ mime: r.mime, data: r.data })));
+        }
         const state = `Teléfono del cliente: ${c.phone}\nDatos guardados: ${JSON.stringify(c.draft)}\n${c.order_code ? `Pedido ya creado: ${c.order_code}` : 'Aún no hay pedido creado.'}${await adState(c)}`;
         out = await replyWithAI(k, model, history, state, tools);
       } else {

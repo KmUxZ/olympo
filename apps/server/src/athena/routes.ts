@@ -331,7 +331,13 @@ export function athenaRoutes(app: FastifyInstance): void {
    * no crean pedidos reales en Hermes y no le escriben a nadie.
    */
   app.post('/api/athena/simulate', guard('admin', 'supervisor'), async (req) => {
-    const b = parse(z.object({ conversationId: z.uuid().optional(), text: z.string().trim().min(1).max(1000) }), req.body);
+    const b = parse(z.object({
+      conversationId: z.uuid().optional(),
+      text: z.string().trim().max(1000).default(''),
+      /** Foto que «manda el cliente», ya reducida en el navegador. */
+      photo: z.object({ mime: z.enum(['image/jpeg', 'image/png', 'image/webp']), data: z.string().min(100).max(950_000).regex(/^[A-Za-z0-9+/]+=*$/, 'la imagen no es válida') }).optional(),
+    }), req.body);
+    if (!b.text && !b.photo) throw badRequest('Escribe un mensaje o adjunta una foto.', 'mensaje_vacio');
     let c: engine.Conversation | null;
     if (b.conversationId) {
       c = await engine.getConversation(req.ctx.companyId, b.conversationId);
@@ -342,7 +348,19 @@ export function athenaRoutes(app: FastifyInstance): void {
       const n = (await db.query(`SELECT count(*)::int AS n FROM athena_conversations WHERE company_id = $1 AND is_test`, [req.ctx.companyId])).rows[0].n;
       c = await engine.openConversation(req.ctx.companyId, `57300000${String(1000 + n).slice(-4)}`, `Cliente de prueba ${n + 1}`, true);
     }
-    const result = await engine.handleInbound(req.ctx.companyId, c.id, b.text);
+    const photoIds: string[] = [];
+    if (b.photo) {
+      const n = (await db.query(`SELECT count(*)::int AS n FROM athena_chat_images WHERE conversation_id = $1`, [c.id])).rows[0].n;
+      if (n >= 20) throw badRequest('Esta prueba ya tiene 20 fotos. Empieza una prueba nueva para seguir.', 'demasiadas_fotos');
+      photoIds.push((await db.query(`INSERT INTO athena_chat_images (company_id, conversation_id, mime, data) VALUES ($1, $2, $3, $4) RETURNING id`, [req.ctx.companyId, c.id, b.photo.mime, b.photo.data])).rows[0].id);
+    }
+    const result = await engine.handleInbound(req.ctx.companyId, c.id, b.text || '[Foto]', photoIds);
     return { conversationId: c.id, ...result };
+  });
+  app.get('/api/athena/chat-images/:id', guard('admin', 'supervisor'), async (req, reply) => {
+    const { id } = parse(idParam, req.params);
+    const { rows } = await db.query<{ mime: string; data: string }>(`SELECT mime, data FROM athena_chat_images WHERE id = $1 AND company_id = $2`, [id, req.ctx.companyId]);
+    if (!rows[0]) throw notFound('Imagen no encontrada.');
+    return reply.header('content-type', rows[0].mime).header('cache-control', 'private, max-age=86400').send(Buffer.from(rows[0].data, 'base64'));
   });
 }
