@@ -166,6 +166,40 @@ export function athenaRoutes(app: FastifyInstance): void {
     return { ok: true };
   });
 
+  // ───────── Anuncios ─────────
+  // Los anuncios desde los que han llegado clientes, para decirle a Athena de qué producto es cada uno.
+  app.get('/api/athena/ads', guard('admin', 'supervisor'), async (req) => {
+    const [seen, products] = await Promise.all([
+      db.query<{ link: string; chats: number; sales: number; lastAt: Date; lineName: string | null }>(
+        `SELECT c.ad_link AS link, count(*)::int AS chats, (count(*) FILTER (WHERE c.order_code <> '' AND NOT c.is_shadow))::int AS sales, max(c.created_at) AS "lastAt", max(l.name) AS "lineName"
+           FROM athena_conversations c LEFT JOIN athena_lines l ON l.id = c.line_id
+          WHERE c.company_id = $1 AND c.ad_link <> '' AND NOT c.is_test GROUP BY c.ad_link ORDER BY max(c.created_at) DESC LIMIT 300`,
+        [req.ctx.companyId],
+      ),
+      db.query<{ id: string; name: string; ad_links: string[] }>(`SELECT id, name, ad_links FROM athena_products WHERE company_id = $1 ORDER BY created_at`, [req.ctx.companyId]),
+    ]);
+    const owner = new Map<string, { id: string; name: string }>();
+    for (const p of products.rows) for (const link of p.ad_links ?? []) if (!owner.has(link)) owner.set(link, { id: p.id, name: p.name });
+    return { ads: seen.rows.map((a) => ({ ...a, productId: owner.get(a.link)?.id ?? null, productName: owner.get(a.link)?.name ?? null })) };
+  });
+  /** Asigna un anuncio a un producto (o lo deja sin asignar). Un anuncio es de un solo producto. */
+  app.put('/api/athena/ads', guard('admin', 'supervisor'), async (req) => {
+    const b = parse(z.object({ link: z.string().trim().min(4).max(300), productId: z.uuid().nullable() }), req.body);
+    const link = pancake.adLinkOf(b.link);
+    if (!link) throw badRequest('Ese enlace de anuncio no es válido.', 'enlace_no_valido');
+    const { rows } = await db.query<{ id: string; name: string; ad_links: string[] }>(`SELECT id, name, ad_links FROM athena_products WHERE company_id = $1`, [req.ctx.companyId]);
+    const target = b.productId ? rows.find((p) => p.id === b.productId) : null;
+    if (b.productId && !target) throw notFound('Producto no encontrado.');
+    for (const p of rows) {
+      const has = (p.ad_links ?? []).includes(link);
+      const should = p.id === b.productId;
+      if (has === should) continue;
+      const next = should ? [...(p.ad_links ?? []), link] : p.ad_links.filter((x) => x !== link);
+      await db.query(`UPDATE athena_products SET ad_links = $2::jsonb WHERE id = $1`, [p.id, JSON.stringify(next)]);
+    }
+    return { ok: true, link, productId: target?.id ?? null, productName: target?.name ?? null };
+  });
+
   // ───────── Preguntas frecuentes ─────────
   app.get('/api/athena/knowledge', guard('admin', 'supervisor'), async (req) => {
     const { rows } = await db.query(`SELECT id, question, answer, active FROM athena_knowledge WHERE company_id = $1 ORDER BY active DESC, created_at`, [req.ctx.companyId]);

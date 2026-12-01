@@ -5,12 +5,14 @@ import { Badge, Empty, ErrorNote, Field, FormModal, Loading, PageHero } from '..
 
 interface Product { id: string; name: string; description: string; price: number; offers: string; category: string; active: boolean; images: string[]; adLinks: string[]; lineIds: string[] }
 interface LineOption { id: string; name: string; pageId: string }
+interface Ad { link: string; chats: number; sales: number; lastAt: string; lineName: string | null; productId: string | null; productName: string | null }
 interface Faq { id: string; question: string; answer: string; active: boolean }
 const money = (n: number) => `$${n.toLocaleString('es-CO')}`;
 
 export function AthenaCatalog() {
   const products = useApi<{ products: Product[] }>('/api/athena/products');
   const faqs = useApi<{ items: Faq[] }>('/api/athena/knowledge');
+  const ads = useApi<{ ads: Ad[] }>('/api/athena/ads');
   const lines = useApi<{ lines: LineOption[] }>('/api/athena/lines').data?.lines ?? [];
   const lineName = (id: string) => { const l = lines.find((x) => x.id === id); return l ? (l.name || l.pageId) : ''; };
   const [product, setProduct] = useState<Product | 'new' | null>(null);
@@ -30,6 +32,17 @@ export function AthenaCatalog() {
       setError((err as Error).message);
     } finally {
       setToggling(null);
+    }
+  }
+
+  /** Decirle a Athena de qué producto es un anuncio. */
+  async function assignAd(link: string, productId: string) {
+    setError(null);
+    try {
+      await api('PUT', '/api/athena/ads', { link, productId: productId || null });
+      await Promise.all([ads.reload(), products.reload()]);
+    } catch (err) {
+      setError((err as Error).message);
     }
   }
 
@@ -80,6 +93,38 @@ export function AthenaCatalog() {
             </table>
           </div>
         ) : <Empty>Sin productos. Athena no puede ofrecer ni dar precios hasta que cargues al menos uno.</Empty>}
+      </div>
+
+      <div className="card">
+        <div className="card-head"><h3>Anuncios</h3><span className="small muted">{ads.data ? `${ads.data.ads.filter((a) => !a.productId).length} sin asignar` : ''}</span></div>
+        <p className="small muted" style={{ margin: '0 16px 12px' }}>
+          Cuando un cliente escribe desde un anuncio de Meta, Athena guarda de cuál vino. Dile aquí de qué producto es cada anuncio y, desde el siguiente chat, arranca con ese producto aunque el cliente solo diga «hola».
+          Abre el enlace para ver cuál anuncio es.
+        </p>
+        {!ads.data ? <Loading /> : ads.data.ads.length ? (
+          <div className="table-wrap">
+            <table>
+              <thead><tr><th>Anuncio</th><th>Línea</th><th>Chats</th><th>Ventas</th><th>Último chat</th><th>Producto</th></tr></thead>
+              <tbody>
+                {ads.data.ads.map((a) => (
+                  <tr key={a.link}>
+                    <td><a href={`https://${a.link}`} target="_blank" rel="noreferrer noopener">{a.link}</a></td>
+                    <td>{a.lineName || <span className="muted">—</span>}</td>
+                    <td>{a.chats}</td>
+                    <td>{a.sales || <span className="muted">—</span>}</td>
+                    <td className="nowrap">{new Date(a.lastAt).toLocaleString('es-CO', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}</td>
+                    <td>
+                      <select aria-label={`Producto del anuncio ${a.link}`} value={a.productId ?? ''} onChange={(e) => void assignAd(a.link, e.target.value)} style={a.productId ? undefined : { borderColor: 'var(--color-danger)' }}>
+                        <option value="">Sin asignar</option>
+                        {list.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                      </select>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : <Empty>Aún no ha llegado ningún cliente desde un anuncio en las líneas que lee Athena. Aparecerán aquí solos.</Empty>}
       </div>
 
       <div className="card">

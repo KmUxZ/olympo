@@ -219,6 +219,26 @@ async function isTeamPhone(companyId: string, externalId: string): Promise<boole
   return known.phones.has(pancake.phoneOf(externalId));
 }
 
+/**
+ * El anuncio desde el que escribió el cliente: con él Athena sabe por qué producto pregunta aunque solo diga «hola».
+ * Vale el más reciente: si vuelve a entrar por otro anuncio, se pasa a ese.
+ */
+async function noteAd(s: ShadowRow, conv: engine.Conversation, dated: pancake.RemoteMessage[]): Promise<void> {
+  const from = [...dated].reverse().find((m) => m.sender === 'cliente' && m.adLink);
+  const adLink = from?.adLink;
+  if (!adLink || adLink === conv.ad_link) return;
+  const again = Boolean(conv.ad_link);
+  const set = await db.query(`UPDATE athena_conversations SET ad_link = $2 WHERE id = $1 AND ad_link IS DISTINCT FROM $2 RETURNING id`, [conv.id, adLink]);
+  conv.ad_link = adLink;
+  if (!set.rows.length) return;
+  const product = await engine.adProductOf(s.company_id, adLink);
+  await db.query(`INSERT INTO athena_messages (company_id, conversation_id, role, body, sender, meta, created_at) VALUES ($1, $2, 'sistema', $3, '', $4::jsonb, $5)`, [
+    s.company_id, conv.id,
+    `${again ? 'Volvió a escribir desde otro anuncio' : 'Llegó desde el anuncio'} ${adLink}, ${product ? `que es de «${product}».` : 'que no está asignado a ningún producto. Para que Athena sepa cuál es, asígnalo en Catálogo y respuestas → Anuncios.'}`,
+    JSON.stringify({ adLink }), new Date((from!.at ?? new Date()).getTime() - 1),
+  ]);
+}
+
 /** Trae los mensajes nuevos de una conversación y prepara las respuestas. `null` = la conversación no entra en la sombra. */
 async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string, adopting = false): Promise<number | null> {
   if (!adopting && (await isTeamPhone(s.company_id, externalId))) return null;
@@ -257,6 +277,7 @@ async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string, ado
   const waiting = Boolean(lastMessage) && lastMessage!.sender === 'cliente' && Date.now() - lastMessage!.at!.getTime() <= LIVE_BACKLOG_MS + 30 * 60_000;
   if (!adopting && !ofHermes && s.live_enabled && s.live_over_staff && waiting && (!conv || conv.is_shadow) && inLiveWindow(s.live_from, s.live_to, s.timezone, lastMessage!.at!)) {
     conv = await makeLive(s.company_id, externalId, conv, s.id);
+    await noteAd(s, conv, dated);
     await engine.addMessage(conv, 'sistema', 'El cliente estaba esperando respuesta: Athena toma este chat (está encendido que atienda todos los chats de la línea).');
     skipped.delete(`${s.company_id}|${externalId}`);
     const from = new Date(conv.live_from!).getTime();
@@ -286,21 +307,7 @@ async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string, ado
     )).rows[0];
   }
 
-  // El anuncio desde el que escribió: con él Athena sabe por qué producto pregunta aunque solo diga «hola».
-  const adLink = dated.find((m) => m.sender === 'cliente' && m.adLink)?.adLink;
-  if (adLink && !conv.ad_link) {
-    const set = await db.query(`UPDATE athena_conversations SET ad_link = $2 WHERE id = $1 AND ad_link = '' RETURNING id`, [conv.id, adLink]);
-    conv.ad_link = adLink;
-    if (set.rows.length) {
-      const product = await engine.adProductOf(s.company_id, adLink);
-      const first = dated.find((m) => m.adLink)?.at ?? new Date();
-      await db.query(`INSERT INTO athena_messages (company_id, conversation_id, role, body, sender, meta, created_at) VALUES ($1, $2, 'sistema', $3, '', $4::jsonb, $5)`, [
-        s.company_id, conv.id,
-        product ? `Llegó desde el anuncio ${adLink}, que es de «${product}».` : `Llegó desde el anuncio ${adLink}, que no está asignado a ningún producto. Para que Athena sepa cuál es, pega ese enlace en el producto, en Catálogo y respuestas.`,
-        JSON.stringify({ adLink }), new Date(first.getTime() - 1),
-      ]);
-    }
-  }
+  await noteAd(s, conv, dated);
 
   if (conv.is_live) {
     // Un cliente que Athena ya había atendido vuelve después de más de un día: se le atiende como conversación nueva,
