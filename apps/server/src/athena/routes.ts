@@ -183,7 +183,7 @@ export function athenaRoutes(app: FastifyInstance): void {
 
   // ───────── Conversaciones ─────────
   app.get('/api/athena/conversations', guard('admin', 'supervisor'), async (req) => {
-    const q = parse(z.object({ view: z.enum(['persona', 'bot', 'cerrada', 'prueba', 'sombra']).optional(), q: z.string().trim().max(80).optional() }), req.query);
+    const q = parse(z.object({ view: z.enum(['persona', 'bot', 'venta', 'cerrada', 'prueba', 'sombra']).optional(), q: z.string().trim().max(80).optional() }), req.query);
     const params: unknown[] = [req.ctx.companyId];
     let where = '';
     if (q.view === 'prueba') where += ' AND c.is_test';
@@ -194,6 +194,8 @@ export function athenaRoutes(app: FastifyInstance): void {
       if (q.view === 'persona') where += ` AND c.status = 'humano'`;
       if (q.view === 'bot') where += ` AND c.status = 'bot'`;
       if (q.view === 'cerrada') where += ` AND c.status = 'cerrada'`;
+      // Ventas: las conversaciones reales en las que Athena dejó un pedido registrado.
+      if (q.view === 'venta') where += ` AND c.order_code <> ''`;
     }
     if (q.q) {
       params.push(`%${q.q.toLowerCase()}%`);
@@ -202,12 +204,13 @@ export function athenaRoutes(app: FastifyInstance): void {
     const [list, counts] = await Promise.all([
       db.query(
         `SELECT c.id, c.phone, c.customer_name AS "customerName", c.is_test AS "isTest", c.is_shadow AS "isShadow", c.is_live AS "isLive", c.status, c.attention, c.handoff_reason AS "handoffReason", c.taken_by AS "takenBy",
-                c.order_code AS "orderCode", c.last_message_at AS "lastMessageAt",
+                c.order_code AS "orderCode", c.last_message_at AS "lastMessageAt", c.draft->>'productos' AS "saleProducts", (c.draft->>'total')::numeric AS "saleTotal", c.draft->>'ciudad' AS "saleCity",
+                (SELECT max(x.created_at) FROM athena_messages x WHERE x.conversation_id = c.id AND x.role = 'sistema' AND (x.body LIKE 'Athena registró la venta%' OR x.body LIKE 'Athena creó el pedido%')) AS "soldAt",
                 m.body AS "lastBody", m.role AS "lastRole"
            FROM athena_conversations c
            LEFT JOIN LATERAL (SELECT body, role FROM athena_messages x WHERE x.conversation_id = c.id AND x.role <> 'sistema' ORDER BY x.created_at DESC, x.id DESC LIMIT 1) m ON true
           WHERE c.company_id = $1 ${where}
-          ORDER BY c.attention DESC, c.last_message_at DESC LIMIT 200`,
+          ORDER BY ${q.view === 'venta' ? '"soldAt" DESC NULLS LAST,' : 'c.attention DESC,'} c.last_message_at DESC LIMIT ${q.view === 'venta' ? 500 : 200}`,
         params,
       ),
       db.query(

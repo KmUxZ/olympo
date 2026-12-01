@@ -5,11 +5,11 @@ import type { FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../../auth';
 import { api, useApi } from '../../lib/api';
-import { fmtTime } from '../../lib/format';
+import { fmtDateTime, fmtTime } from '../../lib/format';
 import { Badge, Empty, ErrorNote, Freshness, Loading } from '../../components/ui';
 import { Icon } from '../../components/Icon';
 
-interface Row { id: string; phone: string; customerName: string; isTest: boolean; isShadow: boolean; status: 'bot' | 'humano' | 'cerrada'; attention: boolean; handoffReason: string; takenBy: string; orderCode: string; lastMessageAt: string; lastBody: string | null; lastRole: string | null }
+interface Row { id: string; phone: string; customerName: string; isTest: boolean; isShadow: boolean; status: 'bot' | 'humano' | 'cerrada'; attention: boolean; handoffReason: string; takenBy: string; orderCode: string; lastMessageAt: string; lastBody: string | null; lastRole: string | null; saleProducts: string | null; saleTotal: number | null; saleCity: string | null; soldAt: string | null }
 interface Counts { shadow: number; persona: number; attention: number; bot: number; orders: number; total: number; tests: number }
 interface Msg { id: string; role: 'cliente' | 'athena' | 'persona' | 'sistema'; body: string; sender: string; meta: { mode?: 'ia' | 'guion'; images?: string[]; photoIds?: string[]; sent?: boolean; sendError?: string }; createdAt: string }
 interface Detail {
@@ -17,7 +17,7 @@ interface Detail {
   messages: Msg[];
 }
 
-const TABS: [string, string][] = [['', 'Todas'], ['persona', 'Con una persona'], ['bot', 'Con Athena'], ['cerrada', 'Cerradas'], ['prueba', 'Pruebas'], ['sombra', 'Sombra']];
+const TABS: [string, string][] = [['', 'Todas'], ['persona', 'Con una persona'], ['bot', 'Con Athena'], ['venta', 'Ventas'], ['cerrada', 'Cerradas'], ['prueba', 'Pruebas'], ['sombra', 'Sombra']];
 const STATUS: Record<string, { label: string; tone: string }> = { bot: { label: 'La lleva Athena', tone: 'ok' }, humano: { label: 'La lleva una persona', tone: 'warn' }, cerrada: { label: 'Cerrada', tone: '' } };
 const DRAFT_LABEL: [string, string][] = [['nombre', 'Nombre'], ['productos', 'Productos'], ['total', 'Valor'], ['direccion', 'Dirección'], ['barrio', 'Barrio'], ['ciudad', 'Ciudad'], ['indicaciones', 'Indicaciones']];
 const initials = (name: string) => name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]?.toUpperCase()).join('') || '?';
@@ -88,7 +88,7 @@ export function AthenaChats() {
         <div className="inbox-counts">
           <div className={`inbox-count ${counts?.attention ? 'alert' : ''}`}><b>{counts?.attention ?? 0}</b><span>Te esperan</span></div>
           <div className="inbox-count"><b>{counts?.bot ?? 0}</b><span>Con Athena</span></div>
-          <div className="inbox-count"><b>{counts?.orders ?? 0}</b><span>Con pedido creado</span></div>
+          <button type="button" className="inbox-count" aria-pressed={view === 'venta'} title="Ver los chats en los que Athena cerró una venta" onClick={() => setView(view === 'venta' ? '' : 'venta')}><b>{counts?.orders ?? 0}</b><span>Ventas cerradas</span></button>
           <button className="btn primary" disabled={busy} onClick={() => void newTest()}>{busy ? 'Abriendo…' : 'Probar Athena'}</button>
           <button className="btn" disabled={busy} title="Pásale a Athena un chat de Pancake con el celular del cliente: lo toma aunque lo llevara una vendedora y, si el cliente está esperando, le responde." onClick={() => void adoptChat()}>Pasarle un chat a Athena</button>
           <Freshness updatedAt={list.updatedAt} error={list.error} staleAfterMs={30_000} />
@@ -108,7 +108,7 @@ export function AthenaChats() {
             <div className="chips" role="tablist">
               {TABS.map(([v, label]) => (
                 <button key={v} role="tab" aria-selected={view === v} onClick={() => setView(v)}>
-                  {label}{v === 'persona' && counts?.persona ? <em> {counts.persona}</em> : v === 'prueba' && counts?.tests ? <em> {counts.tests}</em> : v === 'sombra' && counts?.shadow ? <em> {counts.shadow}</em> : null}
+                  {label}{v === 'persona' && counts?.persona ? <em> {counts.persona}</em> : v === 'venta' && counts?.orders ? <em> {counts.orders}</em> : v === 'prueba' && counts?.tests ? <em> {counts.tests}</em> : v === 'sombra' && counts?.shadow ? <em> {counts.shadow}</em> : null}
                 </button>
               ))}
             </div>
@@ -124,7 +124,8 @@ export function AthenaChats() {
                     {c.isShadow
                       ? <span className="badge info">La atiende el equipo</span>
                       : <span className={`badge ${c.attention ? 'danger' : STATUS[c.status].tone}`}>{c.attention ? 'Te espera' : STATUS[c.status].label}</span>}
-                    {c.orderCode && !c.isShadow && <span className="xs muted">Pedido {c.orderCode}</span>}
+                    {c.orderCode && !c.isShadow && <span className="badge ok">Venta{c.saleTotal ? ` · $${Number(c.saleTotal).toLocaleString('es-CO')}` : ''}</span>}
+                    {view === 'venta' && <span className="xs muted">{[c.saleProducts, c.saleCity, c.soldAt ? fmtDateTime(c.soldAt) : ''].filter(Boolean).join(' · ')}</span>}
                     {c.isTest && <span className="xs muted">· prueba</span>}
                     {c.isShadow && <span className="xs muted">· sombra</span>}
                   </span>

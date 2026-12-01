@@ -160,6 +160,9 @@ await poll();
 d = await conv(c1.id);
 check('en vivo la venta sí se registra en el formulario', posts.length === 1 && d.conversation.orderCode === 'FORMULARIO' && d.messages.some((m) => m.role === 'sistema' && m.body.startsWith('Athena registró la venta')), [posts, d.conversation.orderCode]);
 
+const ventas = await inbox('venta');
+check('la venta queda en la bandeja de Ventas, con producto, valor y fecha', ventas.length === 1 && ventas[0].id === c1.id && ventas[0].saleProducts === '5 camisetas' && Number(ventas[0].saleTotal) === 99900 && Boolean(ventas[0].soldAt) && !ventas.some((v) => v.isShadow || v.isTest), ventas);
+
 // ── Entra una persona ──
 const before = sentTo(C1).length;
 write(C1, 'Hola, soy Carolina, yo te sigo atendiendo', 'Carolina');
