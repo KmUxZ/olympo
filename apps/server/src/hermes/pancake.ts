@@ -75,13 +75,24 @@ export async function checkConnection(ch: Channel): Promise<{ ok: boolean; error
   }
 }
 
-export interface RemoteMessage { id: string; text: string; at: Date | null; sender: 'cliente' | 'equipo'; staffName?: string; hasAttachment: boolean; /** Enlace del anuncio desde el que escribió el cliente («fb.me/abc»), si el mensaje llegó por un anuncio. */ adLink?: string }
+export interface RemoteMessage { id: string; text: string; at: Date | null; sender: 'cliente' | 'equipo'; staffName?: string; hasAttachment: boolean; /** Enlaces de las fotos que mandó el cliente en este mensaje. */ photos?: string[]; /** Enlace del anuncio desde el que escribió el cliente («fb.me/abc»), si el mensaje llegó por un anuncio. */ adLink?: string }
 
 /** Deja un enlace de anuncio en su forma corta y comparable: «https://fb.me/abc?x=1» → «fb.me/abc». Vacío si no es un enlace. */
 export function adLinkOf(raw: unknown): string {
   const m = /(?:https?:\/\/)?(?:www\.)?([a-z0-9-]+(?:\.[a-z0-9-]+)+)(\/[^\s?#"'<>]*)?/i.exec(String(raw ?? '').trim());
   if (!m) return '';
   return `${m[1].toLowerCase()}${(m[2] ?? '').replace(/\/+$/, '')}`.slice(0, 200);
+}
+/** Enlaces de las fotos adjuntas a un mensaje (hasta 4). Solo enlaces https: son los que la IA puede abrir. */
+function photosIn(attachments: unknown): string[] {
+  if (!Array.isArray(attachments)) return [];
+  const out: string[] = [];
+  for (const a of attachments as Record<string, any>[]) {
+    if (!a || typeof a !== 'object' || !/photo|image/i.test(String(a.type ?? a.mime_type ?? ''))) continue;
+    const url = [a.url, a.image_data?.url, a.preview_url].find((u) => typeof u === 'string' && /^https:\/\/[^\s"'<>]+$/.test(u));
+    if (url && out.length < 4) out.push(String(url).slice(0, 600));
+  }
+  return out;
 }
 /** El enlace del anuncio entre los adjuntos de un mensaje: el adjunto de tipo anuncio o, si no dice el tipo, un enlace corto de Meta. */
 function adLinkIn(attachments: unknown): string {
@@ -119,7 +130,7 @@ export async function listMessages(ch: Channel, conversation: string): Promise<R
         sender: staff ? 'equipo' : 'cliente',
         staffName: from.admin_name ? String(from.admin_name).slice(0, 80) : undefined,
         hasAttachment: Array.isArray(m.attachments) && m.attachments.length > 0,
-        ...(staff ? {} : { adLink: adLinkIn(m.attachments) || undefined }),
+        ...(staff ? {} : { adLink: adLinkIn(m.attachments) || undefined, photos: photosIn(m.attachments) }),
       });
     }
     return out.sort((a, b) => (a.at?.getTime() ?? 0) - (b.at?.getTime() ?? 0));

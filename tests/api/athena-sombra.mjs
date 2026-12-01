@@ -60,6 +60,8 @@ createServer((req, res) => {
     const tool = (name, input) => msg([{ type: 'tool_use', id: `toolu_${seen.length}`, name, input }], 'tool_use');
     const last = b.messages.at(-1);
     res.setHeader('content-type', 'application/json');
+    // Una foto que la IA no puede abrir: la API real responde 400.
+    if (JSON.stringify(b.messages).includes('foto-rota')) { res.statusCode = 400; return res.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'Unable to download the file.' } })); }
     if (Array.isArray(last.content) && last.content[0]?.type === 'tool_result') return res.end(JSON.stringify(msg([{ type: 'text', text: `RESULTADO: ${last.content[0].content}` }], 'end_turn')));
     const said = b.messages.filter((x) => x.role === 'user' && typeof x.content === 'string' && !x.content.startsWith('<estado>')).at(-1)?.content ?? '';
     const out = /^s[ií]$/i.test(said.trim()) ? tool('crear_pedido', {})
@@ -157,6 +159,29 @@ check('si el anuncio no está asignado, Athena no supone el producto y el chat m
 check('la regla de preguntar primero por el producto va en las instrucciones', JSON.stringify(seen.at(-1).system).includes('preguntarle qué producto le interesa'));
 await poll();
 check('el aviso del anuncio no se repite', (await conv(d.conversation.id)).messages.filter((m) => m.role === 'sistema').length === 1);
+
+// ── Fotos del cliente ──
+const CF = `${PAGE}_573001118888`;
+const foto = (n) => ({ type: 'photo', url: `https://content.pancake.test/${n}` });
+write(CF, 'quiero esta', null, new Date(), [foto('f1')]);
+await poll();
+let imgs = seen.at(-1).messages.flatMap((m) => (Array.isArray(m.content) ? m.content : [])).filter((x) => x.type === 'image');
+d = await conv((await shadowList()).conversations.find((c) => c.phone.endsWith('3001118888')).id);
+check('Athena ve la foto que manda el cliente', imgs.length === 1 && imgs[0].source.type === 'url' && imgs[0].source.url === 'https://content.pancake.test/f1' && d.messages.at(-1).role === 'athena' && seen.at(-1).messages.some((m) => Array.isArray(m.content) && m.content.some((x) => x.type === 'text' && x.text === 'quiero esta')), [imgs, d.messages]);
+await wait(1100);
+write(CF, null, null, new Date(), [foto('f2'), foto('f3')]);
+await wait(1100);
+write(CF, 'y esta otra', null, new Date(), [foto('f4')]);
+await poll();
+imgs = seen.at(-1).messages.flatMap((m) => (Array.isArray(m.content) ? m.content : [])).filter((x) => x.type === 'image').map((x) => x.source.url.split('/').pop());
+d = await conv(d.conversation.id);
+check('solo ve las tres fotos más recientes, y un mensaje que es solo foto queda como «[Foto]»', imgs.join() === 'f2,f3,f4' && d.messages.some((m) => m.role === 'cliente' && m.body === '[Foto]'), [imgs, d.messages.map((m) => m.body)]);
+check('las fotos del equipo no se le pasan como imagen', !JSON.stringify(seen.slice(0, -2)).includes('"type":"image"'));
+const CR = `${PAGE}_573001119999`;
+write(CR, 'mira', null, new Date(), [foto('foto-rota')]);
+r = await poll();
+d = await conv((await shadowList()).conversations.find((c) => c.phone.endsWith('3001119999')).id);
+check('si la IA no puede abrir la foto, responde sin ella en vez de fallar', r.suggestions === 1 && d.messages.at(-1).role === 'athena' && !JSON.stringify(seen.at(-1).messages).includes('foto-rota') && JSON.stringify(seen.at(-1).messages).includes('no se pudo abrir'), [r, d.messages]);
 
 // ── Apagar ──
 r = await call('PUT', '/api/athena/shadow', adm, { pageId: PAGE, enabled: false });

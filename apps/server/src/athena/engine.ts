@@ -289,7 +289,7 @@ export function handleInbound(companyId: string, conversationId: string, text: s
     try {
       let out;
       if (aiReady()) {
-        const history = (await db.query(`SELECT role, body FROM athena_messages WHERE conversation_id = $1 AND role <> 'sistema' ORDER BY created_at, id`, [c.id])).rows as Turn[];
+        const history = (await db.query(`SELECT role, body, meta->'photos' AS photos FROM athena_messages WHERE conversation_id = $1 AND role <> 'sistema' ORDER BY created_at, id`, [c.id])).rows as Turn[];
         const state = `Teléfono del cliente: ${c.phone}\nDatos guardados: ${JSON.stringify(c.draft)}\n${c.order_code ? `Pedido ya creado: ${c.order_code}` : 'Aún no hay pedido creado.'}${await adState(c)}`;
         out = await replyWithAI(k, model, history, state, tools);
       } else {
@@ -320,7 +320,7 @@ export function shadowReply(companyId: string, conversationId: string, at: Date)
     const { k, model, hermes, form } = await knowledgeOf(companyId);
     const tools = toolsFor(c, hermes, k.canCreateOrders, priceFloor(k.products), form, k.categories, k.shippingCost, k.assistantName);
     // Las sugerencias anteriores de Athena no cuentan como historia: nunca se le enviaron al cliente.
-    const history = (await db.query(`SELECT role, body FROM athena_messages WHERE conversation_id = $1 AND role IN ('cliente', 'persona') AND created_at <= $2 ORDER BY created_at, id`, [c.id, at])).rows as Turn[];
+    const history = (await db.query(`SELECT role, body, meta->'photos' AS photos FROM athena_messages WHERE conversation_id = $1 AND role IN ('cliente', 'persona') AND created_at <= $2 ORDER BY created_at, id`, [c.id, at])).rows as Turn[];
     const state = `Teléfono del cliente: ${c.phone || 'no disponible'}\nDatos guardados: ${JSON.stringify(c.draft)}\n${c.order_code ? `Pedido ya registrado: ${c.order_code}` : 'Aún no hay pedido creado.'}${await adState(c)}`;
     try {
       const out = await replyWithAI(k, model, history, state, tools);

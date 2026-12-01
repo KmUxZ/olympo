@@ -109,13 +109,13 @@ async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string): Pr
     // Hora siempre creciente dentro de la conversación: dos mensajes no pueden quedar empatados.
     const at = new Date(Math.max(m.at!.getTime(), clock + 2));
     clock = at.getTime();
-    const body = m.text || (m.hasAttachment ? '[Foto o archivo]' : '');
+    const body = m.text || (m.sender === 'cliente' && m.photos?.length ? '[Foto]' : m.hasAttachment ? '[Foto o archivo]' : '');
     if (!body) continue;
     const role = m.sender === 'cliente' ? 'cliente' : 'persona';
     const fresh = await db.query(
-      `INSERT INTO athena_messages (company_id, conversation_id, role, body, sender, meta, external_id, created_at) VALUES ($1, $2, $3, $4, $5, '{}'::jsonb, $6, $7)
+      `INSERT INTO athena_messages (company_id, conversation_id, role, body, sender, meta, external_id, created_at) VALUES ($1, $2, $3, $4, $5, $8::jsonb, $6, $7)
        ON CONFLICT (company_id, external_id) WHERE external_id IS NOT NULL DO NOTHING RETURNING id`,
-      [s.company_id, conv.id, role, body.slice(0, 4000), role === 'persona' ? (m.staffName ?? 'Equipo') : '', m.id, at],
+      [s.company_id, conv.id, role, body.slice(0, 4000), role === 'persona' ? (m.staffName ?? 'Equipo') : '', m.id, at, JSON.stringify(role === 'cliente' && m.photos?.length ? { photos: m.photos } : {})],
     );
     // Un turno del cliente termina en su último mensaje seguido: ahí es donde Athena respondería.
     if (role === 'cliente' && fresh.rows.length) {
