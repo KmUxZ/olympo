@@ -13,6 +13,7 @@ import { categoriesOf, missingForForm, sendSale } from './form-orders.ts';
 import type { FormConfig } from './form-orders.ts';
 import { FormError } from './gforms.ts';
 import { spendOf, usageMeta } from './health.ts';
+import { notify } from './alerts.ts';
 
 export interface Conversation {
   id: string;
@@ -279,6 +280,8 @@ function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: n
         } catch (err) {
           const why = err instanceof FormError ? err.message : 'no se pudo enviar al formulario';
           await handoff(c, `La venta está lista pero no se pudo registrar en el formulario: ${why}`);
+          // Una venta cerrada que no entró a la hoja es plata: se avisa de inmediato a los números de aviso, si los hay.
+          if (!c.is_test && !c.is_shadow) void notify(c.company_id, `Una venta de ${d.nombre || 'un cliente'} (${c.phone || 'sin número'}) no se pudo registrar en el formulario: ${why} El chat quedó en «Te esperan» con todos los datos.`).catch(() => undefined);
           return 'El pedido no se pudo registrar automáticamente. La conversación ya se le pasó a una persona con todos los datos: dile al cliente que en un momento le confirman.';
         }
       }

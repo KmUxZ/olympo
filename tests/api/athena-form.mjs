@@ -13,14 +13,20 @@ const fixture = (name) => readFileSync(fileURLToPath(new URL(`../fixtures/${name
 
 // ── Google imitado ──
 const HOME = 'FORMULARIO-PAIS-DE-PRUEBA-0001', OFFICE = 'FORMULARIO-OFICINA-DE-PRUEBA-01';
-const posts = []; let reject = false;
+const posts = []; let reject = false; let flaky = 0; let fakeOk = false;
 createServer((req, res) => {
   let body = '';
   req.on('data', (d) => (body += d));
   req.on('end', () => {
     const m = /^\/forms\/d\/e\/([^/]+)\/(viewform|formResponse)/.exec(req.url ?? '');
     if (m && req.method === 'GET' && m[2] === 'viewform' && (m[1] === HOME || m[1] === OFFICE)) { res.writeHead(200, { 'content-type': 'text/html' }); return res.end(fixture(m[1] === HOME ? 'form-pais.html' : 'form-oficina.html')); }
-    if (m && req.method === 'POST' && m[2] === 'formResponse') { posts.push({ id: m[1], a: Object.fromEntries(new URLSearchParams(body)) }); res.writeHead(reject ? 400 : 200); return res.end('ok'); }
+    if (m && req.method === 'POST' && m[2] === 'formResponse') {
+      // Google falla un momento: no guarda nada y responde con error del servidor.
+      if (flaky > 0) { flaky--; res.writeHead(503); return res.end('error'); }
+      // Responde 200 pero devuelve el formulario con errores: tampoco guardó.
+      if (fakeOk) { res.writeHead(200, { 'content-type': 'text/html' }); return res.end('<html><div>Esta pregunta es obligatoria</div></html>'); }
+      posts.push({ id: m[1], a: Object.fromEntries(new URLSearchParams(body)) }); res.writeHead(reject ? 400 : 200); return res.end('ok');
+    }
     res.writeHead(404); res.end();
   });
 }).listen(4192, '127.0.0.1');
@@ -149,6 +155,24 @@ await say('3007770008', 'sí');
 d = await conv(s.conversationId);
 check('si Google rechaza la respuesta, pasa a una persona con el motivo y no dice que quedó', d.conversation.status === 'humano' && /no se pudo registrar/.test(d.conversation.handoffReason) && !d.conversation.orderCode && /no se pudo registrar/.test(lastBot(d)), d.conversation);
 reject = false;
+fakeOk = true;
+s = await say('3007770918', 'quiero dos buzos para cartagena');
+await say('3007770918', 'sí');
+d = await conv(s.conversationId);
+check('si Google responde bien pero devuelve el formulario con errores, no se da por registrada', d.conversation.status === 'humano' && /no se pudo registrar/.test(d.conversation.handoffReason) && !d.conversation.orderCode, d.conversation);
+fakeOk = false;
+const beforeRetry = posts.length;
+flaky = 2;
+s = await say('3007770919', 'quiero dos buzos para cartagena');
+await say('3007770919', 'sí');
+d = await conv(s.conversationId);
+check('si Google falla un momento, se reintenta y la venta queda registrada una sola vez', flaky === 0 && posts.length === beforeRetry + 1 && d.conversation.orderCode === 'FORMULARIO' && d.conversation.status === 'bot', [flaky, posts.length - beforeRetry, d.conversation]);
+flaky = 5;
+s = await say('3007770920', 'quiero dos buzos para cartagena');
+await say('3007770920', 'sí');
+d = await conv(s.conversationId);
+check('si Google sigue fallando, se deja de insistir y pasa a una persona, sin duplicar', posts.length === beforeRetry + 1 && d.conversation.status === 'humano' && !d.conversation.orderCode, [posts.length - beforeRetry, d.conversation]);
+flaky = 0;
 
 // ── Conversación de prueba ──
 const n = posts.length;

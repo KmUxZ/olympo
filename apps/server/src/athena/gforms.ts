@@ -172,17 +172,38 @@ export function buildAnswers(form: FormInfo, values: Partial<Record<Role, string
   return answers;
 }
 
-/** Envía la respuesta. Google contesta 200 con la página de confirmación; cualquier otra cosa es un rechazo. */
+/** Señales de que Google volvió a mostrar el formulario con errores en vez de guardar la respuesta. */
+const NOT_SAVED = /Esta pregunta es obligatoria|This is a required question|Debes responder esta pregunta|Selecciona una opci[oó]n v[aá]lida/i;
+/** Espera entre reintentos cuando Google falla por un momento. */
+const retryWaitMs = () => Math.max(0, Number(process.env.ATHENA_FORM_RETRY_MS ?? 1500) || 0);
+
+/**
+ * Envía la respuesta y comprueba que Google la guardó. Google contesta 200 con la página de confirmación cuando la guarda,
+ * y 400 cuando la rechaza (comprobado contra un formulario real). Si falla por un momento (error del servidor o demasiadas
+ * peticiones) se reintenta: en esos casos Google no alcanzó a guardar nada, así que no hay riesgo de duplicar la venta.
+ * Si la conexión se corta a mitad de camino NO se reintenta, porque la respuesta pudo haber quedado guardada.
+ */
 export async function submitForm(id: string, answers: Record<string, string>): Promise<void> {
-  let res: Response;
-  try {
-    res = await fetch(`${docsBase()}/forms/d/e/${id}/formResponse`, {
-      method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(TIMEOUT),
-      headers: { 'content-type': 'application/x-www-form-urlencoded', 'user-agent': 'Mozilla/5.0' },
-      body: new URLSearchParams(answers).toString(),
-    });
-  } catch {
-    throw new FormError('sin_conexion', 'No se pudo enviar la respuesta al formulario de Google.');
+  for (let attempt = 0; ; attempt++) {
+    let res: Response;
+    try {
+      res = await fetch(`${docsBase()}/forms/d/e/${id}/formResponse`, {
+        method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(TIMEOUT),
+        headers: { 'content-type': 'application/x-www-form-urlencoded', 'user-agent': 'Mozilla/5.0' },
+        body: new URLSearchParams(answers).toString(),
+      });
+    } catch {
+      throw new FormError('sin_conexion', 'Se cortó la conexión con Google al enviar la venta: no se sabe si quedó guardada. Revisa la hoja antes de registrarla de nuevo.');
+    }
+    if ((res.status === 429 || res.status >= 500) && attempt < 2) {
+      await new Promise((r) => setTimeout(r, retryWaitMs() * (attempt + 1)));
+      continue;
+    }
+    if (res.status >= 300 && res.status < 400) throw new FormError('pide_sesion', 'El formulario pide iniciar sesión en Google: debe aceptar respuestas de cualquiera con el enlace.');
+    if (res.status !== 200) throw new FormError('rechazado', `Google no aceptó la respuesta (respondió ${res.status}). Revisa que el formulario siga abierto y con las mismas preguntas.`);
+    // Segunda comprobación: un 200 que trae de vuelta el formulario con errores no es una venta guardada.
+    const page = await res.text().catch(() => '');
+    if (NOT_SAVED.test(page)) throw new FormError('rechazado', 'Google devolvió el formulario con errores en vez de guardar la respuesta. Revisa que el formulario no haya cambiado.');
+    return;
   }
-  if (res.status !== 200) throw new FormError('rechazado', `Google no aceptó la respuesta (respondió ${res.status}). Revisa que el formulario siga abierto y con las mismas preguntas.`);
 }
