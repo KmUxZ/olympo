@@ -183,7 +183,7 @@ export function athenaRoutes(app: FastifyInstance): void {
 
   // ───────── Conversaciones ─────────
   app.get('/api/athena/conversations', guard('admin', 'supervisor'), async (req) => {
-    const q = parse(z.object({ view: z.enum(['persona', 'bot', 'venta', 'cerrada', 'prueba', 'sombra']).optional(), q: z.string().trim().max(80).optional() }), req.query);
+    const q = parse(z.object({ view: z.enum(['espera', 'persona', 'bot', 'venta', 'cerrada', 'prueba', 'sombra']).optional(), q: z.string().trim().max(80).optional() }), req.query);
     const params: unknown[] = [req.ctx.companyId];
     let where = '';
     if (q.view === 'prueba') where += ' AND c.is_test';
@@ -191,6 +191,7 @@ export function athenaRoutes(app: FastifyInstance): void {
     else {
       // Las conversaciones en sombra las lleva el equipo en Pancake: no entran en las bandejas de Athena.
       where += ' AND NOT c.is_test AND NOT c.is_shadow';
+      if (q.view === 'espera') where += ` AND c.attention`;
       if (q.view === 'persona') where += ` AND c.status = 'humano'`;
       if (q.view === 'bot') where += ` AND c.status = 'bot'`;
       if (q.view === 'cerrada') where += ` AND c.status = 'cerrada'`;
@@ -217,6 +218,7 @@ export function athenaRoutes(app: FastifyInstance): void {
         `SELECT (count(*) FILTER (WHERE NOT is_test AND NOT is_shadow AND status = 'humano'))::int AS persona,
                 (count(*) FILTER (WHERE NOT is_test AND NOT is_shadow AND attention))::int AS attention,
                 (count(*) FILTER (WHERE NOT is_test AND NOT is_shadow AND status = 'bot'))::int AS bot,
+                (count(*) FILTER (WHERE NOT is_test AND NOT is_shadow AND status = 'cerrada'))::int AS closed,
                 (count(*) FILTER (WHERE NOT is_test AND NOT is_shadow AND order_code <> ''))::int AS orders,
                 (count(*) FILTER (WHERE NOT is_test AND NOT is_shadow))::int AS total,
                 (count(*) FILTER (WHERE is_shadow))::int AS shadow,

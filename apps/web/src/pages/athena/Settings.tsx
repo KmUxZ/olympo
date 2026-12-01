@@ -18,6 +18,8 @@ export function AthenaSettings() {
   const canEdit = me!.user.role === 'admin';
   const data = useApi<{ settings: S; aiReady: boolean; hermesActive: boolean; models: string[] }>('/api/athena/settings');
   const forms = useApi<FormsCheck>('/api/athena/forms');
+  const line = useApi<Shadow>('/api/athena/shadow', 60_000);
+  const [tab, setTab] = useState<'operacion' | 'voz' | 'ventas'>('operacion');
   const [f, setF] = useState<S | null>(null);
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -46,6 +48,13 @@ export function AthenaSettings() {
   return (
     <>
       <PageHero tone="athena" title="Ajustes de Athena" subtitle="Cómo se presenta, qué sabe de tu operación y hasta dónde puede llegar sola." />
+      <div className="chips settings-tabs" role="tablist" aria-label="Secciones de los ajustes">
+        {([['operacion', 'En vivo y conexión'], ['voz', 'Qué dice Athena'], ['ventas', 'Ventas y pedidos']] as const).map(([v, label]) => (
+          <button key={v} type="button" role="tab" aria-selected={tab === v} onClick={() => setTab(v)}>{label}</button>
+        ))}
+      </div>
+
+      <div hidden={tab !== 'operacion'} className="stack">
       <div className="grid cols-2">
         <div className="card card-pad stack">
           <div className="row"><h3 className="grow">Inteligencia artificial</h3>{data.data.aiReady ? <Badge tone="ok">Conectada</Badge> : <Badge tone="warn">Sin conectar</Badge>}</div>
@@ -56,17 +65,26 @@ export function AthenaSettings() {
           </p>
         </div>
         <div className="card card-pad stack">
-          <div className="row"><h3 className="grow">Canal de WhatsApp</h3><Badge tone="warn">Simulado</Badge></div>
-          <p className="small muted">Aún no hay un número conectado: Athena solo conversa en las pruebas de la plataforma y no le escribe a ningún cliente. El número se conecta al final, junto con los demás accesos.</p>
+          <div className="row"><h3 className="grow">Línea de WhatsApp</h3>{line.data?.liveEnabled ? <Badge tone="ok">En vivo</Badge> : line.data?.enabled ? <Badge tone="info">Solo lectura</Badge> : <Badge tone="warn">Sin conectar</Badge>}</div>
+          <p className="small muted">
+            {line.data?.liveEnabled
+              ? `Athena les responde a los clientes en la página ${line.data.pageId} de Pancake.`
+              : line.data?.enabled
+                ? `Athena lee la página ${line.data.pageId} de Pancake pero no le escribe a nadie (modo sombra). Para que responda, enciende «Athena en vivo» aquí abajo.`
+                : 'Aún no hay una página de Pancake conectada: Athena solo conversa en las pruebas. Conéctala aquí abajo, en «Modo sombra».'}
+          </p>
         </div>
       </div>
 
       <ShadowCard canEdit={canEdit} />
+      </div>
 
-      <form className="card card-pad stack" onSubmit={save}>
+      <form className="card card-pad stack" onSubmit={save} noValidate hidden={tab === 'operacion'}>
         <ErrorNote error={error} />
         {!canEdit && <div className="alert info" role="status">Solo el administrador puede cambiar estos ajustes.</div>}
         <fieldset disabled={!canEdit || busy} className="stack" style={{ border: 0, padding: 0, margin: 0 }}>
+          <div hidden={tab !== 'voz'} className="stack">
+          <h3 style={{ margin: 0 }}>Cómo se presenta</h3>
           <div className="row">
             <div className="grow"><Field label="Nombre con el que se presenta"><input required minLength={2} maxLength={40} value={f.assistantName} onChange={(e) => set('assistantName', e.target.value)} /></Field></div>
             <div className="grow" style={{ flex: 2 }}><Field label="Tono" hint="Ej.: cercano, de tú, sin emojis en exceso."><input maxLength={300} value={f.tone} onChange={(e) => set('tone', e.target.value)} /></Field></div>
@@ -74,6 +92,7 @@ export function AthenaSettings() {
           <Field label="Sobre el negocio" hint="Qué vendes, a quién y qué te diferencia. Athena lo usa para presentarse y orientar al cliente.">
             <textarea rows={3} maxLength={2000} value={f.businessAbout} onChange={(e) => set('businessAbout', e.target.value)} />
           </Field>
+          <h3 style={{ margin: 0 }}>Lo que sabe de tu operación</h3>
           <div className="row">
             <div className="grow"><Field label="Envíos" hint="Cobertura, tiempos, costo y transportadora."><textarea rows={4} maxLength={2000} value={f.shippingPolicy} onChange={(e) => set('shippingPolicy', e.target.value)} /></Field></div>
             <div className="grow"><Field label="Pagos" hint="Contraentrega, otros medios, si se puede abrir el paquete."><textarea rows={4} maxLength={1500} value={f.paymentPolicy} onChange={(e) => set('paymentPolicy', e.target.value)} /></Field></div>
@@ -81,15 +100,23 @@ export function AthenaSettings() {
           <Field label="Reglas" hint="Lo que no debe prometer, cuándo pasar a una persona, cambios y garantías.">
             <textarea rows={4} maxLength={3000} value={f.extraRules} onChange={(e) => set('extraRules', e.target.value)} placeholder="Ej.: No prometas resultados médicos. Si preguntan por ventas al por mayor, pasa a una persona." />
           </Field>
+          </div>
+          <div hidden={tab !== 'ventas'} className="stack">
+          <h3 style={{ margin: 0 }}>Valor del envío</h3>
           <Field label="Costo de envío que paga el cliente" hint="Se suma al valor de los productos: es el total que Athena le dice al cliente y el que registra. Pon 0 si el envío va incluido en el precio.">
             <input type="number" min={0} max={500000} step={100} style={{ maxWidth: 200 }} value={f.shippingCost} onChange={(e) => set('shippingCost', Math.max(0, Math.round(Number(e.target.value) || 0)))} />
           </Field>
+          </div>
+          <div hidden={tab !== 'voz'} className="stack">
+          <h3 style={{ margin: 0 }}>Mensajes fijos</h3>
           <Field label="Mensaje de bienvenida" hint="Si lo escribes, es lo primero que Athena le manda a cada cliente, tal cual está aquí (con emojis y saltos de línea), junto con las fotos del producto. Si lo dejas vacío, saluda a su manera.">
             <textarea rows={7} maxLength={1500} value={f.welcomeMessage ?? ''} onChange={(e) => set('welcomeMessage', e.target.value)} placeholder={'Hola, bienvenido 😊\nTenemos disponible una excelente promoción:\n…\n¿En qué ciudad te ubicas?'} />
           </Field>
           <Field label="Mensaje para pedir los datos" hint="Lo envía de una sola vez cuando el cliente decide comprar. Si lo dejas vacío usa uno por defecto: nombre, ciudad y departamento, dirección, barrio y, si aplica, domicilio u oficina.">
             <textarea rows={6} maxLength={1000} value={f.dataRequest} onChange={(e) => set('dataRequest', e.target.value)} placeholder={'Para dejar tu pedido listo, regálame estos datos:\n\n• Nombre completo\n• Ciudad y departamento\n• Dirección (calle o carrera y número)\n• Barrio y un punto de referencia'} />
           </Field>
+          </div>
+          <div hidden={tab !== 'ventas'} className="stack">
           <div className="card card-pad stack">
             <h3>A dónde van los pedidos</h3>
             <Field label="Cuando Athena cierra una venta" hint={f.orderDestination === 'formulario' ? 'Llena el formulario de ventas del equipo, igual que una vendedora. El pedido sigue el camino de siempre desde la hoja.' : 'Crea el pedido directamente en Hermes.'}>
@@ -136,10 +163,8 @@ export function AthenaSettings() {
                 <input type="checkbox" checked={f.createOrders} disabled={!data.data.hermesActive && f.orderDestination !== 'formulario'} onChange={(e) => set('createOrders', e.target.checked)} /> {f.orderDestination === 'formulario' ? 'Athena registra la venta en el formulario cuando el cliente confirma' : 'Athena crea el pedido en Hermes cuando el cliente confirma'}
               </label>
               <span className="xs muted">{data.data.hermesActive ? 'Si lo desmarcas, reúne los datos y le pasa la conversación a una persona para que lo registre.' : 'Tu empresa no tiene Hermes activo: Athena reúne los datos y una persona registra el pedido.'}</span>
-              <label className="check">
-                <input type="checkbox" checked={f.enabled} onChange={(e) => set('enabled', e.target.checked)} /> Responder a clientes reales cuando el número esté conectado
-              </label>
             </div>
+          </div>
           </div>
         </fieldset>
         {canEdit && <div className="actions"><button className="btn primary" disabled={busy}>{busy ? 'Guardando…' : 'Guardar ajustes'}</button>{saved && <span className="small" style={{ color: 'var(--color-ok)' }}>Guardado.</span>}</div>}

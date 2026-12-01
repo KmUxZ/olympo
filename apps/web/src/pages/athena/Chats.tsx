@@ -10,14 +10,28 @@ import { Badge, Empty, ErrorNote, Freshness, Loading } from '../../components/ui
 import { Icon } from '../../components/Icon';
 
 interface Row { id: string; phone: string; customerName: string; isTest: boolean; isShadow: boolean; status: 'bot' | 'humano' | 'cerrada'; attention: boolean; handoffReason: string; takenBy: string; orderCode: string; lastMessageAt: string; lastBody: string | null; lastRole: string | null; saleProducts: string | null; saleTotal: number | null; saleCity: string | null; soldAt: string | null }
-interface Counts { shadow: number; persona: number; attention: number; bot: number; orders: number; total: number; tests: number }
+interface Counts { shadow: number; persona: number; attention: number; bot: number; closed: number; orders: number; total: number; tests: number }
 interface Msg { id: string; role: 'cliente' | 'athena' | 'persona' | 'sistema'; body: string; sender: string; meta: { mode?: 'ia' | 'guion'; images?: string[]; photoIds?: string[]; sent?: boolean; sendError?: string }; createdAt: string }
 interface Detail {
   conversation: { id: string; phone: string; customerName: string; isTest: boolean; isShadow: boolean; status: 'bot' | 'humano' | 'cerrada'; attention: boolean; handoffReason: string; takenBy: string; orderCode: string; draft: Record<string, string | number> };
   messages: Msg[];
 }
 
-const TABS: [string, string][] = [['', 'Todas'], ['persona', 'Con una persona'], ['bot', 'Con Athena'], ['venta', 'Ventas'], ['cerrada', 'Cerradas'], ['prueba', 'Pruebas'], ['sombra', 'Sombra']];
+/** Los cuadros de arriba, en grupos: [vista, etiqueta, contador, ayuda]. Tocar el que ya está elegido vuelve a «Todas». */
+const GROUPS: [string, [string, string, keyof Counts, string][]][] = [
+  ['Bandejas', [
+    ['espera', 'Te esperan', 'attention', 'Athena las pasó a una persona o el cliente volvió a escribir: necesitan a alguien del equipo.'],
+    ['bot', 'Con Athena', 'bot', 'Las está atendiendo Athena.'],
+    ['persona', 'Con una persona', 'persona', 'Las lleva alguien del equipo: Athena no responde ahí.'],
+    ['cerrada', 'Cerradas', 'closed', 'Conversaciones que el equipo dio por terminadas.'],
+    ['', 'Todas', 'total', 'Todas las conversaciones con clientes.'],
+  ]],
+  ['Ventas', [['venta', 'Ventas cerradas', 'orders', 'Chats en los que Athena dejó un pedido registrado.']]],
+  ['Práctica y revisión', [
+    ['prueba', 'Pruebas', 'tests', 'Conversaciones de prueba: tú haces de cliente. No le escriben a nadie.'],
+    ['sombra', 'Sombra', 'shadow', 'Chats reales que atiende el equipo: Athena solo prepara lo que respondería, sin enviarlo.'],
+  ]],
+];
 const STATUS: Record<string, { label: string; tone: string }> = { bot: { label: 'La lleva Athena', tone: 'ok' }, humano: { label: 'La lleva una persona', tone: 'warn' }, cerrada: { label: 'Cerrada', tone: '' } };
 const DRAFT_LABEL: [string, string][] = [['nombre', 'Nombre'], ['productos', 'Productos'], ['total', 'Valor'], ['direccion', 'Dirección'], ['barrio', 'Barrio'], ['ciudad', 'Ciudad'], ['indicaciones', 'Indicaciones']];
 const initials = (name: string) => name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]?.toUpperCase()).join('') || '?';
@@ -85,13 +99,27 @@ export function AthenaChats() {
           <h1>Conversaciones</h1>
           <p className="muted small">Athena atiende a los clientes y te pasa las que necesitan a una persona. Esas van primero.</p>
         </div>
-        <div className="inbox-counts">
-          <div className={`inbox-count ${counts?.attention ? 'alert' : ''}`}><b>{counts?.attention ?? 0}</b><span>Te esperan</span></div>
-          <div className="inbox-count"><b>{counts?.bot ?? 0}</b><span>Con Athena</span></div>
-          <button type="button" className="inbox-count" aria-pressed={view === 'venta'} title="Ver los chats en los que Athena cerró una venta" onClick={() => setView(view === 'venta' ? '' : 'venta')}><b>{counts?.orders ?? 0}</b><span>Ventas cerradas</span></button>
-          <button className="btn primary" disabled={busy} onClick={() => void newTest()}>{busy ? 'Abriendo…' : 'Probar Athena'}</button>
-          <button className="btn" disabled={busy} title="Pásale a Athena un chat de Pancake con el celular del cliente: lo toma aunque lo llevara una vendedora y, si el cliente está esperando, le responde." onClick={() => void adoptChat()}>Pasarle un chat a Athena</button>
+        <div className="actions" style={{ alignItems: 'center' }}>
           <Freshness updatedAt={list.updatedAt} error={list.error} staleAfterMs={30_000} />
+          <button className="btn" disabled={busy} title="Pásale a Athena un chat de Pancake con el celular del cliente: lo toma aunque lo llevara una vendedora y, si el cliente está esperando, le responde." onClick={() => void adoptChat()}>Pasarle un chat a Athena</button>
+          <button className="btn primary" disabled={busy} onClick={() => void newTest()}>{busy ? 'Abriendo…' : 'Probar Athena'}</button>
+        </div>
+      </div>
+
+      <div className="inbox-board card" role="group" aria-label="Filtrar conversaciones">
+        <div className="inbox-groups">
+          {GROUPS.map(([title, tiles]) => (
+            <div className="inbox-group" key={title}>
+              <span className="inbox-group-title">{title}</span>
+              <div className="inbox-counts">
+                {tiles.map(([v, label, key, hint]) => (
+                  <button key={v || 'todas'} type="button" className={`inbox-count ${v === 'espera' && counts?.attention ? 'alert' : ''}`} aria-pressed={view === v} title={hint} onClick={() => { setView(view === v ? '' : v); setSelected(null); }}>
+                    <b>{counts?.[key] ?? 0}</b><span>{label}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ))}
         </div>
       </div>
       {list.data && !list.data.aiReady && (
@@ -105,13 +133,6 @@ export function AthenaChats() {
         <aside className="inbox-list" aria-label="Conversaciones">
           <div className="inbox-filters">
             <input aria-label="Buscar conversación" placeholder="Buscar cliente o teléfono" value={search} onChange={(e) => setSearch(e.target.value)} />
-            <div className="chips" role="tablist">
-              {TABS.map(([v, label]) => (
-                <button key={v} role="tab" aria-selected={view === v} onClick={() => setView(v)}>
-                  {label}{v === 'persona' && counts?.persona ? <em> {counts.persona}</em> : v === 'venta' && counts?.orders ? <em> {counts.orders}</em> : v === 'prueba' && counts?.tests ? <em> {counts.tests}</em> : v === 'sombra' && counts?.shadow ? <em> {counts.shadow}</em> : null}
-                </button>
-              ))}
-            </div>
           </div>
           <div className="inbox-items">
             {!list.data ? <Loading /> : rows.length ? rows.map((c) => (
@@ -133,7 +154,7 @@ export function AthenaChats() {
               </button>
             )) : (
               <Empty>
-                {view === 'sombra' ? 'Aún no hay conversaciones en sombra. Se enciende en Ajustes de Athena → Modo sombra; después aparecen aquí las conversaciones nuevas de esa página.' : view === 'prueba' ? 'Aún no hay pruebas. Pulsa «Probar Athena» y escribe como si fueras un cliente.' : search ? 'Ninguna conversación coincide.' : 'Aún no hay conversaciones con clientes. Llegarán aquí cuando se conecte el número de WhatsApp; mientras tanto puedes probar Athena.'}
+                {view === 'sombra' ? 'Aún no hay conversaciones en sombra. Se enciende en Ajustes de Athena → Modo sombra; después aparecen aquí las conversaciones nuevas de esa página.' : view === 'prueba' ? 'Aún no hay pruebas. Pulsa «Probar Athena» y escribe como si fueras un cliente.' : view === 'espera' ? 'Nada pendiente: ninguna conversación te espera.' : view === 'venta' ? 'Aún no hay ventas cerradas por Athena.' : search ? 'Ninguna conversación coincide.' : 'Aún no hay conversaciones con clientes. Llegarán aquí cuando se conecte el número de WhatsApp; mientras tanto puedes probar Athena.'}
               </Empty>
             )}
           </div>
