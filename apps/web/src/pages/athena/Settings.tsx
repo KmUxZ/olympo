@@ -293,7 +293,7 @@ function LineCard({ line, problem, canEdit, pages, open, onChanged, onCancel }: 
             <Field label="Hasta" hint="Vacío = todo el día."><input type="time" value={f.to} onChange={(e) => set('to', e.target.value)} /></Field>
             <Field label="Chats nuevos por día" hint="Tope para controlar el gasto."><input type="number" min={1} max={500} style={{ width: 120 }} value={f.dailyLimit} onChange={(e) => set('dailyLimit', Math.max(1, Math.min(500, Math.round(Number(e.target.value) || 1))))} /></Field>
             <div className="grow">
-              <Field label="Página en el formulario de ventas" hint="La opción de «Página» con la que esta línea registra sus ventas. Vacío = la general.">
+              <Field label="Página por defecto de la línea" hint="Con cuál «Página» registra sus ventas. Si un producto tiene su propia página en el catálogo, se usa la del producto. Vacío = la general.">
                 {pages.length ? (
                   <select value={f.formPage} onChange={(e) => set('formPage', e.target.value)}>
                     <option value="">La general de los ajustes</option>

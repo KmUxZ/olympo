@@ -39,7 +39,7 @@ export interface Conversation {
   /** En vivo: desde cuándo cuenta la conversación. Lo anterior es de otra ocasión y Athena no lo toma como contexto. */
   live_from: Date | null;
 }
-interface Draft { nombre?: string; direccion?: string; barrio?: string; ciudad?: string; departamento?: string; productos?: string; total?: number; indicaciones?: string; entrega?: 'domicilio' | 'oficina'; oficina?: string; categoria?: string; celular?: string; celular2?: string }
+interface Draft { nombre?: string; direccion?: string; barrio?: string; ciudad?: string; departamento?: string; productos?: string; total?: number; indicaciones?: string; entrega?: 'domicilio' | 'oficina'; oficina?: string; categoria?: string; celular?: string; celular2?: string; /** Producto del catálogo que compra, por su nombre. */ producto_catalogo?: string }
 
 export async function settingsOf(companyId: string) {
   const { rows } = await db.query(`SELECT * FROM athena_settings WHERE company_id = $1`, [companyId]);
@@ -222,6 +222,27 @@ function priceFloor(products: { price: number; offers?: string }[]): number {
   return values.length ? Math.min(...values) : 0;
 }
 
+/**
+ * La «Página» del formulario que corresponde a lo que se vendió: la del producto del catálogo que compró el cliente
+ * (por su nombre, por su categoría o por el anuncio del que llegó). Vacío si ningún producto tiene página propia.
+ */
+async function salePage(c: Conversation, d: Draft): Promise<string> {
+  const { rows } = await db.query<{ name: string; category: string; form_page: string; ad_links: string[] }>(
+    `SELECT p.name, p.category, p.form_page, p.ad_links FROM athena_products p WHERE p.company_id = $1 AND p.active AND ${IN_LINE} ORDER BY p.created_at`,
+    [c.company_id, c.line_id],
+  );
+  if (!rows.some((p) => p.form_page)) return '';
+  // Primero se identifica cuál producto se vendió; después se mira si ese tiene página propia.
+  const wanted = plainName(d.producto_catalogo ?? '');
+  const category = plainName(d.categoria ?? '');
+  const sameCategory = category ? rows.filter((p) => plainName(p.category) === category) : [];
+  const sold = (wanted && (rows.find((p) => plainName(p.name) === wanted) ?? rows.find((p) => plainName(p.name).includes(wanted) || wanted.includes(plainName(p.name)))))
+    // La categoría solo sirve si es de un único producto: con dos de la misma categoría no se sabe cuál fue.
+    || (sameCategory.length === 1 ? sameCategory[0] : undefined)
+    || (c.ad_link ? rows.find((p) => (p.ad_links ?? []).includes(c.ad_link)) : undefined);
+  return sold?.form_page ?? '';
+}
+
 /** El celular de contacto: el que dio el cliente si es un número válido; si no, el del chat. */
 function contactPhone(c: Conversation, d: Draft): string {
   const given = (d.celular ?? '').replace(/\D/g, '');
@@ -242,7 +263,7 @@ function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: n
   return {
     async guardar_datos(input) {
       const d: Draft = { ...c.draft };
-      for (const key of ['nombre', 'direccion', 'barrio', 'ciudad', 'departamento', 'productos', 'indicaciones', 'oficina', 'categoria', 'celular', 'celular2'] as const) {
+      for (const key of ['nombre', 'direccion', 'barrio', 'ciudad', 'departamento', 'productos', 'indicaciones', 'oficina', 'categoria', 'celular', 'celular2', 'producto_catalogo'] as const) {
         if (typeof input[key] === 'string') d[key] = (input[key] as string).trim().slice(0, 300);
       }
       if (input.total !== undefined) d.total = Math.max(0, Math.round(Number(input.total) || 0));
@@ -270,7 +291,9 @@ function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: n
           // Las conversaciones de prueba no escriben en el formulario real: se comprueba todo y se muestra qué se enviaría.
           // Ni las pruebas ni la sombra escriben en el formulario real.
           const dry = c.is_test || c.is_shadow;
-          const sale = await sendSale(form, contactPhone(c, d), d, dry, shipping);
+          // La «Página» sale del producto que se vendió; si ese no tiene, vale la de la línea o la general.
+          const page = await salePage(c, d);
+          const sale = await sendSale(page ? { ...form, page } : form, contactPhone(c, d), d, dry, shipping);
           c.order_code = c.is_shadow ? 'SOMBRA' : c.is_test ? 'PRUEBA' : 'FORMULARIO';
           await db.query(`UPDATE athena_conversations SET order_code = $2 WHERE id = $1`, [c.id, c.order_code]);
           await addMessage(c, 'sistema', dry

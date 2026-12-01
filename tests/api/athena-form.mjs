@@ -43,6 +43,7 @@ const SCRIPT = [
   [/buenavista/i, { ...base, entrega: 'domicilio', ciudad: 'Buenavista', direccion: 'Calle 1 # 2-3', barrio: 'Centro' }],
   [/magdalena/i, { departamento: 'Magdalena' }],
   [/sin datos/i, { nombre: 'Pepe Ruiz', ciudad: 'Cali' }],
+  [/gorra/i, { nombre: 'Ana Ruiz', productos: '2 gorras', total: 60000, categoria: 'promo buzos', producto_catalogo: 'Gorra Trucker', entrega: 'domicilio', ciudad: 'Cartagena', direccion: 'carrera 15 # 20-19', barrio: 'Remanso' }],
   [/esquina/i, { ...base, entrega: 'domicilio', ciudad: 'Cali', direccion: 'por la esquina de la iglesia', barrio: 'Centro' }],
 ];
 const seen = [];
@@ -147,6 +148,19 @@ check('una dirección sin nomenclatura no pasa', /nomenclatura/.test(lastBot(awa
 const before = posts.length;
 await say('3007770007', 'sí');
 check('y sin los datos completos no se envía nada', posts.length === before && !(await conv(s.conversationId)).conversation.orderCode);
+
+// ── La «Página» sale del producto que se vendió ──
+const pagesNow = (await call('GET', '/api/athena/forms', adm)).json.pages;
+const otherPage = pagesNow.find((x) => x.toLowerCase() !== 'tienda 35');
+r = await call('POST', '/api/athena/products', sup, { name: 'Gorra Trucker', price: 30000, category: 'Promo buzos', formPage: otherPage });
+check('un producto guarda su propia página del formulario', r.status === 200 && (await call('GET', '/api/athena/products', sup)).json.products.find((x) => x.name === 'Gorra Trucker').formPage === otherPage, r.json);
+s = await say('3007770301', 'me llevo la gorra');
+await say('3007770301', 'sí');
+check('la venta de ese producto se registra con su página, no con la general', Object.values(posts.at(-1).a).includes(otherPage) && !Object.values(posts.at(-1).a).some((v) => String(v).toLowerCase() === 'tienda 35'), posts.at(-1).a);
+s = await say('3007770302', 'quiero dos buzos para cartagena');
+await say('3007770302', 'sí');
+check('y la de un producto sin página propia sigue usando la general', Object.values(posts.at(-1).a).some((v) => String(v).toLowerCase() === 'tienda 35'), posts.at(-1).a);
+await call('DELETE', `/api/athena/products/${r.json.id}`, sup);
 
 // ── Google rechaza ──
 reject = true;

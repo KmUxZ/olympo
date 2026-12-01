@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { api, useApi } from '../../lib/api';
 import { Badge, Empty, ErrorNote, Field, FormModal, Loading, PageHero } from '../../components/ui';
 
-interface Product { id: string; name: string; description: string; price: number; offers: string; category: string; active: boolean; images: string[]; adLinks: string[]; lineIds: string[] }
+interface Product { id: string; name: string; description: string; price: number; offers: string; category: string; active: boolean; images: string[]; adLinks: string[]; lineIds: string[]; formPage: string }
 interface LineOption { id: string; name: string; pageId: string }
 interface Ad { link: string; chats: number; sales: number; lastAt: string; lineName: string | null; productId: string | null; productName: string | null }
 interface Faq { id: string; question: string; answer: string; active: boolean }
@@ -76,7 +76,7 @@ export function AthenaCatalog() {
               <tbody>
                 {list.map((p) => (
                   <tr key={p.id}>
-                    <td style={{ maxWidth: 380 }}><strong>{p.name}</strong><span className="sub">{p.description || 'Sin descripción'}</span><span className="sub">{p.images.length ? `${p.images.length} foto${p.images.length === 1 ? '' : 's'}` : 'Sin fotos'}{p.adLinks?.length ? ` · ${p.adLinks.length} anuncio${p.adLinks.length === 1 ? '' : 's'}` : ''}</span>{lines.length > 1 && <span className="sub">{p.lineIds?.length ? `Líneas: ${p.lineIds.map(lineName).filter(Boolean).join(', ')}` : 'Todas las líneas'}</span>}</td>
+                    <td style={{ maxWidth: 380 }}><strong>{p.name}</strong><span className="sub">{p.description || 'Sin descripción'}</span><span className="sub">{p.images.length ? `${p.images.length} foto${p.images.length === 1 ? '' : 's'}` : 'Sin fotos'}{p.adLinks?.length ? ` · ${p.adLinks.length} anuncio${p.adLinks.length === 1 ? '' : 's'}` : ''}</span>{p.formPage && <span className="sub">Página: {p.formPage}</span>}{lines.length > 1 && <span className="sub">{p.lineIds?.length ? `Líneas: ${p.lineIds.map(lineName).filter(Boolean).join(', ')}` : 'Todas las líneas'}</span>}</td>
                     <td className="nowrap">{money(p.price)}</td>
                     <td style={{ maxWidth: 260 }}>{p.offers || <span className="muted">—</span>}</td>
                     <td>
@@ -155,9 +155,11 @@ export function AthenaCatalog() {
 }
 
 function ProductModal({ product, lines, onClose, onSaved, onChanged }: { lines: LineOption[]; product: Product | null; onClose: () => void; onSaved: () => Promise<void>; onChanged: () => Promise<void> }) {
-  const [f, setF] = useState({ name: product?.name ?? '', description: product?.description ?? '', price: product ? String(product.price) : '', offers: product?.offers ?? '', category: product?.category ?? '', active: product?.active ?? true, adLinks: (product?.adLinks ?? []).join('\n'), lineIds: product?.lineIds ?? [] as string[] });
+  const [f, setF] = useState({ name: product?.name ?? '', description: product?.description ?? '', price: product ? String(product.price) : '', offers: product?.offers ?? '', category: product?.category ?? '', active: product?.active ?? true, adLinks: (product?.adLinks ?? []).join('\n'), lineIds: product?.lineIds ?? [] as string[], formPage: product?.formPage ?? '' });
   // Las categorías salen del formulario de ventas configurado en los ajustes; sin formulario, el campo es libre.
-  const categories = useApi<{ categories: string[] }>('/api/athena/forms').data?.categories ?? [];
+  const formInfo = useApi<{ categories: string[]; pages: string[] }>('/api/athena/forms').data;
+  const categories = formInfo?.categories ?? [];
+  const pages = formInfo?.pages ?? [];
   async function save() {
     const body = { ...f, price: Math.max(0, Math.round(Number(f.price) || 0)), adLinks: f.adLinks.split(/[\s,]+/).filter(Boolean) };
     await (product ? api('PUT', `/api/athena/products/${product.id}`, body) : api('POST', '/api/athena/products', body));
@@ -182,6 +184,14 @@ function ProductModal({ product, lines, onClose, onSaved, onChanged }: { lines: 
             {[...new Set([f.category, ...categories].filter(Boolean))].map((c) => <option key={c} value={c}>{c}</option>)}
           </select>
         ) : <input maxLength={80} value={f.category} onChange={(e) => setF({ ...f, category: e.target.value })} placeholder="Ej.: Camisetas Basicas" />}
+      </Field>
+      <Field label="Página en el formulario de ventas (opcional)" hint="La opción de «Página» con la que se registran las ventas de este producto. Úsalo cuando en una misma línea se venden productos de páginas distintas. Vacío = la página de la línea.">
+        {pages.length ? (
+          <select value={f.formPage} onChange={(e) => setF({ ...f, formPage: e.target.value })}>
+            <option value="">La de la línea</option>
+            {[...new Set([f.formPage, ...pages].filter(Boolean))].map((p) => <option key={p} value={p}>{p}</option>)}
+          </select>
+        ) : <input maxLength={80} value={f.formPage} onChange={(e) => setF({ ...f, formPage: e.target.value })} placeholder="Ej.: Tienda 35" />}
       </Field>
       {lines.length > 0 && (
         <div className="field" role="group" aria-label="Líneas en las que se ofrece">
