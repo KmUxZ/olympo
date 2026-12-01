@@ -141,6 +141,17 @@ await poll(); await poll();
 check('Athena no le responde al cliente que Hermes está atendiendo, aunque atienda todos los chats de la línea', athenaTo(CH).length === 0 && !(await inbox(`?line=${LA}`)).some((c) => c.phone.endsWith('3004445566')), [athenaTo(CH), sent.filter((s) => s.conv === CH)]);
 check('pero sí a un cliente nuevo de esa misma línea', athenaTo(CN).length === 1, athenaTo(CN));
 
+// La otra línea no es la de Hermes: ahí la protección se activa marcándola como línea de despachos.
+r = await call('PUT', `/api/athena/lines/${LB}`, adm, { skipHermes: true });
+const HB = `${B}_573004445566`;
+write(HB, 'hola, y mi pedido?');
+await poll();
+check('en una línea marcada como de despachos tampoco atiende al cliente con pedido en curso', r.json.skipHermes === true && athenaTo(HB).length === 0, athenaTo(HB));
+await call('PUT', `/api/athena/lines/${LB}`, adm, { skipHermes: false });
+write(HB, 'hola?');
+await poll();
+check('sin esa marca, en una línea de ventas sí lo atiende', athenaTo(HB).length === 1, athenaTo(HB));
+
 // ── Límite de gasto de la IA ──
 const SETTINGS = { enabled: false, assistantName: 'Camila', businessAbout: 'Tienda.', tone: '', shippingPolicy: 'Todo el país.', paymentPolicy: 'Contraentrega.', extraRules: '', model: 'claude-haiku-5-5', createOrders: true };
 const health = async () => (await call('GET', '/api/athena/health', sup)).json;

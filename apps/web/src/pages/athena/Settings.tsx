@@ -184,7 +184,7 @@ export function AthenaSettings() {
 }
 
 interface Health { spendTodayUsd: number; budgetUsd: number; overBudget: boolean; lines: { id: string; name: string; problem: string }[]; warnings: string[] }
-interface Line { id: string; name: string; pageId: string; hasToken: boolean; enabled: boolean; since: string | null; checkedAt: string | null; status: string; dailyLimit: number; today: number; total: number; liveEnabled: boolean; liveOverStaff: boolean; liveSince: string | null; liveFrom: string; liveTo: string; liveToday: number; liveTotal: number; welcomeMessage: string; formPage: string }
+interface Line { id: string; name: string; pageId: string; hasToken: boolean; enabled: boolean; since: string | null; checkedAt: string | null; status: string; dailyLimit: number; today: number; total: number; liveEnabled: boolean; liveOverStaff: boolean; liveSince: string | null; liveFrom: string; liveTo: string; liveToday: number; liveTotal: number; welcomeMessage: string; formPage: string; skipHermes: boolean }
 
 /** Las líneas de WhatsApp que atiende Athena: cada una con su conexión, su modo y su mensaje de bienvenida. */
 function LinesSection({ canEdit, pages }: { canEdit: boolean; pages: string[] }) {
@@ -215,7 +215,7 @@ function LinesSection({ canEdit, pages }: { canEdit: boolean; pages: string[] })
 function LineCard({ line, problem, canEdit, pages, open, onChanged, onCancel }: { problem?: string; line: Line | null; canEdit: boolean; pages: string[]; open: boolean; onChanged: () => Promise<void>; onCancel?: () => void }) {
   const [f, setF] = useState({
     name: line?.name ?? '', pageId: line?.pageId ?? '', token: '', dailyLimit: line?.dailyLimit ?? 50, enabled: line?.enabled ?? true, liveEnabled: line?.liveEnabled ?? false,
-    from: line?.liveFrom ?? '', to: line?.liveTo ?? '', overStaff: line?.liveOverStaff ?? false, welcomeMessage: line?.welcomeMessage ?? '', formPage: line?.formPage ?? '',
+    from: line?.liveFrom ?? '', to: line?.liveTo ?? '', overStaff: line?.liveOverStaff ?? false, welcomeMessage: line?.welcomeMessage ?? '', formPage: line?.formPage ?? '', skipHermes: line?.skipHermes ?? false,
   });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -239,7 +239,7 @@ function LineCard({ line, problem, canEdit, pages, open, onChanged, onCancel }: 
   }
   function save() {
     if (f.liveEnabled && !line?.liveEnabled && !window.confirm(`Athena va a responderles de verdad a los clientes de «${f.name || f.pageId}» por WhatsApp y a registrar las ventas. Toma los chats nuevos desde ahora y los de las últimas 2 horas que nadie ha respondido. ¿La enciendes?`)) return;
-    const body = { name: f.name.trim(), pageId: f.pageId.trim(), ...(f.token.trim() ? { token: f.token.trim() } : {}), dailyLimit: f.dailyLimit, enabled: f.enabled || f.liveEnabled, liveEnabled: f.liveEnabled, from: f.from, to: f.to, overStaff: f.overStaff, welcomeMessage: f.welcomeMessage, formPage: f.formPage };
+    const body = { name: f.name.trim(), pageId: f.pageId.trim(), ...(f.token.trim() ? { token: f.token.trim() } : {}), dailyLimit: f.dailyLimit, enabled: f.enabled || f.liveEnabled, liveEnabled: f.liveEnabled, from: f.from, to: f.to, overStaff: f.overStaff, welcomeMessage: f.welcomeMessage, formPage: f.formPage, skipHermes: f.skipHermes };
     void run(() => (line ? api('PUT', `/api/athena/lines/${line.id}`, body) : api('POST', '/api/athena/lines', body)), line ? 'Cambios guardados.' : 'Línea conectada.');
   }
   function remove() {
@@ -278,6 +278,10 @@ function LineCard({ line, problem, canEdit, pages, open, onChanged, onCancel }: 
             <label className="switch" title="Toma cualquier chat donde el cliente esté esperando, aunque haya empezado antes o lo llevara una vendedora, y sigue respondiendo aunque una vendedora escriba.">
               <input type="checkbox" role="switch" checked={f.overStaff} onChange={(e) => set('overStaff', e.target.checked)} />
               <span className="switch-track" aria-hidden="true" /><span className="small"><strong>Atender todos los chats</strong> de la línea</span>
+            </label>
+            <label className="switch" title="En esta línea Athena no atiende a quien tiene un pedido en curso en Hermes o recibió un mensaje de Hermes en los últimos 7 días: esos chats son de despachos, no de ventas. En la página por la que escribe Hermes esto aplica siempre.">
+              <input type="checkbox" role="switch" checked={f.skipHermes} onChange={(e) => set('skipHermes', e.target.checked)} />
+              <span className="switch-track" aria-hidden="true" /><span className="small"><strong>Línea de despachos</strong>: no tocar clientes con pedido en curso</span>
             </label>
           </div>
           <div className="row" style={{ flexWrap: 'wrap', alignItems: 'flex-start' }}>

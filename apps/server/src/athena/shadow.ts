@@ -17,7 +17,7 @@ export const NEW_SESSION_MS = 24 * 60 * 60_000;
 /** En una sola pasada se preparan como mucho estas respuestas por conversación (la primera lectura puede traer varios turnos). */
 const MAX_TURNS_PER_RUN = 3;
 
-interface ShadowRow { /** Identificador de la línea. */ id: string; name: string; company_id: string; pancake_page_id: string; pancake_token: string; shadow_since: Date; shadow_cursor: Date | null; shadow_daily_limit: number; live_enabled: boolean; live_since: Date | null; live_from: string; live_to: string; timezone: string; /** Atiende también los chats que ya respondió alguien del equipo desde Pancake. */ live_over_staff: boolean }
+interface ShadowRow { /** Identificador de la línea. */ id: string; name: string; company_id: string; pancake_page_id: string; pancake_token: string; shadow_since: Date; shadow_cursor: Date | null; shadow_daily_limit: number; live_enabled: boolean; live_since: Date | null; live_from: string; live_to: string; timezone: string; /** Atiende también los chats que ya respondió alguien del equipo desde Pancake. */ live_over_staff: boolean; /** Línea de despachos: no se atiende a quien tiene un pedido en curso en Hermes. */ skip_hermes: boolean }
 
 /** ¿Está la hora local dentro del horario en que Athena toma conversaciones nuevas? Vacío = todo el día; «22:00 a 06:00» cruza la medianoche. */
 export function inLiveWindow(from: string, to: string, timezone: string, at = new Date()): boolean {
@@ -29,7 +29,7 @@ export function inLiveWindow(from: string, to: string, timezone: string, at = ne
   return a < b ? now >= a && now < b : now >= a || now < b;
 }
 
-const LINE_SELECT = `SELECT l.id, l.name, l.company_id, l.pancake_page_id, l.pancake_token, l.shadow_since, l.shadow_cursor, l.shadow_daily_limit, l.live_enabled, l.live_since, l.live_from, l.live_to, l.live_over_staff, c.timezone
+const LINE_SELECT = `SELECT l.id, l.name, l.company_id, l.pancake_page_id, l.pancake_token, l.shadow_since, l.shadow_cursor, l.shadow_daily_limit, l.live_enabled, l.live_since, l.live_from, l.live_to, l.live_over_staff, l.skip_hermes, c.timezone
        FROM athena_lines l JOIN core_companies c ON c.id = l.company_id
       WHERE l.shadow_enabled AND l.shadow_since IS NOT NULL AND l.pancake_token IS NOT NULL AND l.pancake_page_id <> '' AND c.status = 'active' AND c.products ? 'athena'`;
 
@@ -43,20 +43,20 @@ async function lineFor(companyId: string, externalId: string): Promise<ShadowRow
 }
 
 /**
- * ¿Ese número es de un cliente que está atendiendo Hermes por esta misma línea? Pasa en las líneas de despachos:
- * quien responde a un mensaje de su guía no es un cliente nuevo de ventas, y Athena no debe saludarlo.
+ * ¿Ese número es de un cliente al que Hermes le está llevando un pedido? Aplica en las líneas de despachos: la página por la que
+ * escribe Hermes y las que se marquen así. Quien escribe por su guía no es un cliente nuevo de ventas, y Athena no debe saludarlo.
  */
 async function hermesOwns(s: ShadowRow, externalId: string): Promise<boolean> {
   const digits = pancake.phoneOf(externalId);
   if (!digits) return false;
   try {
     const { rows } = await db.query(
-      `SELECT 1 FROM hermes_settings hs
-        WHERE hs.company_id = $1 AND hs.pancake_page_id = $2
+      `SELECT 1 FROM (SELECT 1) one
+        WHERE ($4::boolean OR EXISTS (SELECT 1 FROM hermes_settings hs WHERE hs.company_id = $1 AND hs.pancake_page_id = $2))
           AND (EXISTS (SELECT 1 FROM hermes_messages m WHERE m.company_id = $1 AND regexp_replace(m.phone, '\\D', '', 'g') = $3 AND m.created_at > now() - interval '7 days')
             OR EXISTS (SELECT 1 FROM hermes_orders o WHERE o.company_id = $1 AND regexp_replace(o.phone, '\\D', '', 'g') = $3 AND o.status NOT IN ('entregado', 'devuelto', 'cancelado')))
         LIMIT 1`,
-      [s.company_id, s.pancake_page_id, digits],
+      [s.company_id, s.pancake_page_id, digits, s.skip_hermes],
     );
     return rows.length > 0;
   } catch {
