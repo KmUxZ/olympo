@@ -171,9 +171,10 @@ export function athenaRoutes(app: FastifyInstance): void {
   app.get('/api/athena/ads', guard('admin', 'supervisor'), async (req) => {
     const [seen, products] = await Promise.all([
       db.query<{ link: string; chats: number; sales: number; lastAt: Date; lineName: string | null }>(
-        `SELECT c.ad_link AS link, count(*)::int AS chats, (count(*) FILTER (WHERE c.order_code <> '' AND NOT c.is_shadow))::int AS sales, max(c.created_at) AS "lastAt", max(l.name) AS "lineName"
-           FROM athena_conversations c LEFT JOIN athena_lines l ON l.id = c.line_id
-          WHERE c.company_id = $1 AND c.ad_link <> '' AND NOT c.is_test GROUP BY c.ad_link ORDER BY max(c.created_at) DESC LIMIT 300`,
+        `SELECT a.link, count(DISTINCT a.chat_key)::int AS chats, max(a.seen_at) AS "lastAt", max(l.name) AS "lineName",
+                (SELECT count(*)::int FROM athena_conversations c WHERE c.company_id = $1 AND c.ad_link = a.link AND c.order_code <> '' AND NOT c.is_shadow AND NOT c.is_test) AS sales
+           FROM athena_ad_sightings a LEFT JOIN athena_lines l ON l.id = a.line_id
+          WHERE a.company_id = $1 GROUP BY a.link ORDER BY max(a.seen_at) DESC LIMIT 300`,
         [req.ctx.companyId],
       ),
       db.query<{ id: string; name: string; ad_links: string[] }>(`SELECT id, name, ad_links FROM athena_products WHERE company_id = $1 ORDER BY created_at`, [req.ctx.companyId]),
@@ -331,13 +332,13 @@ export function athenaRoutes(app: FastifyInstance): void {
   // Cada línea es una página de Pancake con su conexión, su modo (sombra o en vivo) y lo que vende.
   const LINE_STATE = `SELECT l.id, l.name, l.pancake_page_id AS "pageId", (l.pancake_token IS NOT NULL) AS "hasToken", l.shadow_enabled AS enabled, l.shadow_since AS since, l.shadow_checked_at AS "checkedAt",
               l.shadow_status AS status, l.shadow_daily_limit AS "dailyLimit", l.live_enabled AS "liveEnabled", l.live_over_staff AS "liveOverStaff", l.live_since AS "liveSince", l.live_from AS "liveFrom", l.live_to AS "liveTo",
-              l.welcome_message AS "welcomeMessage", l.form_page AS "formPage", l.skip_hermes AS "skipHermes", l.webhook_key AS "webhookKey", l.webhook_at AS "webhookAt",
+              l.welcome_message AS "welcomeMessage", l.form_page AS "formPage", l.skip_hermes AS "skipHermes", l.ads_only AS "adsOnly", (SELECT count(DISTINCT a.chat_key)::int FROM athena_ad_sightings a WHERE a.line_id = l.id) AS "adChats", l.webhook_key AS "webhookKey", l.webhook_at AS "webhookAt",
               (SELECT count(*)::int FROM athena_conversations c WHERE c.line_id = l.id AND c.is_live AND c.created_at >= date_trunc('day', now())) AS "liveToday",
               (SELECT count(*)::int FROM athena_conversations c WHERE c.line_id = l.id AND c.is_live) AS "liveTotal",
               (SELECT count(*)::int FROM athena_conversations c WHERE c.line_id = l.id AND c.is_shadow AND c.created_at >= date_trunc('day', now())) AS today,
               (SELECT count(*)::int FROM athena_conversations c WHERE c.line_id = l.id AND c.is_shadow) AS total
          FROM athena_lines l`;
-  const EMPTY_LINE = { id: null, name: '', pageId: '', hasToken: false, enabled: false, since: null, checkedAt: null, status: '', dailyLimit: 50, today: 0, total: 0, liveEnabled: false, liveOverStaff: false, liveSince: null, liveFrom: '', liveTo: '', liveToday: 0, liveTotal: 0, welcomeMessage: '', formPage: '', skipHermes: false };
+  const EMPTY_LINE = { id: null, name: '', pageId: '', hasToken: false, enabled: false, since: null, checkedAt: null, status: '', dailyLimit: 50, today: 0, total: 0, liveEnabled: false, liveOverStaff: false, liveSince: null, liveFrom: '', liveTo: '', liveToday: 0, liveTotal: 0, welcomeMessage: '', formPage: '', skipHermes: false, adsOnly: false, adChats: 0 };
   /** La clave no sale: se entrega la dirección completa de avisos, y solo al administrador. */
   const publish = (rows: Record<string, unknown>[], admin = false) => rows.map(({ webhookKey, ...l }) => ({ ...l, webhookUrl: admin && webhookKey ? `${publicUrl()}/api/athena/webhook/pancake/${webhookKey}` : null }));
   const lineStates = async (companyId: string, admin = false) => publish((await db.query(`${LINE_STATE} WHERE l.company_id = $1 ORDER BY l.created_at`, [companyId])).rows, admin);
@@ -363,8 +364,10 @@ export function athenaRoutes(app: FastifyInstance): void {
     formPage: z.string().trim().max(80).optional(),
     /** Línea de despachos: no atender a quien tiene un pedido en curso en Hermes. */
     skipHermes: z.boolean().optional(),
+    /** Solo leer anuncios: anota de qué anuncio llega cada cliente, sin IA y sin guardar conversaciones. */
+    adsOnly: z.boolean().optional(),
   });
-  interface LineRow { id: string; name: string; pancake_page_id: string; pancake_token: string | null; shadow_enabled: boolean; shadow_daily_limit: number; live_enabled: boolean; live_from: string; live_to: string; live_over_staff: boolean; welcome_message: string; form_page: string; skip_hermes: boolean }
+  interface LineRow { id: string; name: string; pancake_page_id: string; pancake_token: string | null; shadow_enabled: boolean; shadow_daily_limit: number; live_enabled: boolean; live_from: string; live_to: string; live_over_staff: boolean; welcome_message: string; form_page: string; skip_hermes: boolean; ads_only: boolean }
 
   /** Crea o cambia una línea. Lo que no venga se deja como estaba. El token se comprueba contra Pancake antes de guardarlo. */
   async function saveLine(ctx: Ctx, lineId: string | null, b: z.infer<typeof lineBody>): Promise<string> {
@@ -388,10 +391,12 @@ export function athenaRoutes(app: FastifyInstance): void {
     if ((enabled || live) && !aiReady()) throw badRequest(live ? 'La IA no está conectada: sin ella Athena no puede responder.' : 'La IA no está conectada: sin ella Athena no puede preparar respuestas.', 'sin_ia');
     if (live && !enabled) throw badRequest('Primero conecta la página de Pancake y enciende el modo sombra: de ahí lee Athena las conversaciones.', 'sin_pagina');
     if (live && Boolean(from) !== Boolean(to)) throw badRequest('Pon las dos horas del horario, o deja las dos vacías para todo el día.', 'horario_incompleto');
-    const turningOn = enabled && !(prev?.shadow_enabled && samePage);
+    const adsOnly = b.adsOnly ?? prev?.ads_only ?? false;
+    // La lectura arranca de cero al encender la sombra, o al empezar a leer anuncios una línea que no se estaba leyendo.
+    const turningOn = (enabled && !(prev?.shadow_enabled && samePage)) || (adsOnly && !enabled && !((prev?.shadow_enabled || prev?.ads_only) && samePage));
     const liveOn = live && !(prev?.live_enabled && samePage);
     const params = [ctx.companyId, b.name ?? prev?.name ?? '', pageId, b.token ? encryptSecret(b.token) : null, enabled, b.dailyLimit ?? prev?.shadow_daily_limit ?? 50, turningOn, live, from, to, overStaff,
-      b.welcomeMessage ?? prev?.welcome_message ?? '', b.formPage ?? prev?.form_page ?? '', liveOn, String(shadow.LIVE_BACKLOG_MS), Boolean(live && b.overStaff), b.skipHermes ?? prev?.skip_hermes ?? false];
+      b.welcomeMessage ?? prev?.welcome_message ?? '', b.formPage ?? prev?.form_page ?? '', liveOn, String(shadow.LIVE_BACKLOG_MS), Boolean(live && b.overStaff), b.skipHermes ?? prev?.skip_hermes ?? false, adsOnly];
     let id = lineId;
     if (prev) {
       await db.query(
@@ -400,15 +405,15 @@ export function athenaRoutes(app: FastifyInstance): void {
            shadow_since = CASE WHEN $7 THEN now() ELSE shadow_since END,
            shadow_cursor = CASE WHEN $14 OR $16 THEN LEAST(CASE WHEN $7 THEN now() ELSE shadow_cursor END, now() - ($15 || ' milliseconds')::interval) WHEN $7 THEN now() ELSE shadow_cursor END,
            shadow_status = CASE WHEN $7 THEN '' ELSE shadow_status END,
-           live_enabled = $8, live_from = $9, live_to = $10, live_over_staff = $11, welcome_message = $12, form_page = $13, skip_hermes = $17,
+           live_enabled = $8, live_from = $9, live_to = $10, live_over_staff = $11, welcome_message = $12, form_page = $13, skip_hermes = $17, ads_only = $18,
            live_since = CASE WHEN $14 THEN now() ELSE live_since END
-         WHERE id = $18 AND company_id = $1`,
+         WHERE id = $19 AND company_id = $1`,
         [...params, prev.id],
       );
     } else {
       id = (await db.query<{ id: string }>(
-        `INSERT INTO athena_lines (company_id, name, pancake_page_id, pancake_token, shadow_enabled, shadow_daily_limit, shadow_since, shadow_cursor, live_enabled, live_from, live_to, live_over_staff, welcome_message, form_page, live_since, skip_hermes, webhook_key)
-         VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $7 THEN now() END, CASE WHEN $14 OR $16 THEN now() - ($15 || ' milliseconds')::interval WHEN $7 THEN now() END, $8, $9, $10, $11, $12, $13, CASE WHEN $14 THEN now() END, $17, $18) RETURNING id`,
+        `INSERT INTO athena_lines (company_id, name, pancake_page_id, pancake_token, shadow_enabled, shadow_daily_limit, shadow_since, shadow_cursor, live_enabled, live_from, live_to, live_over_staff, welcome_message, form_page, live_since, skip_hermes, ads_only, webhook_key)
+         VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $7 THEN now() END, CASE WHEN $14 OR $16 THEN now() - ($15 || ' milliseconds')::interval WHEN $7 THEN now() END, $8, $9, $10, $11, $12, $13, CASE WHEN $14 THEN now() END, $17, $18, $19) RETURNING id`,
         [...params, newToken()],
       )).rows[0].id;
     }

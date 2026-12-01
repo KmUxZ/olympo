@@ -43,8 +43,8 @@ createServer((req, res) => {
     reply(200, { success: true, id });
   });
 }).listen(4199, '127.0.0.1');
-const write = (conv, message, at = new Date()) => {
-  (convs[conv] ??= []).unshift({ id: `m_${++seq}`, message, inserted_at: stamp(at), from: { id: 'cliente', name: 'Cliente' } });
+const write = (conv, message, at = new Date(), attachments = undefined) => {
+  (convs[conv] ??= []).unshift({ id: `m_${++seq}`, message, attachments, inserted_at: stamp(at), from: { id: 'cliente', name: 'Cliente' } });
   updated[conv] = new Date();
 };
 const athenaTo = (conv) => sent.filter((s) => s.conv === conv && typeof s.message === 'string' && s.message.startsWith('RESPUESTA'));
@@ -261,6 +261,24 @@ const CW4 = `${A}_573001110024`;
 write(CW4, 'hola por la dirección de Hermes');
 await call('POST', hermesHook, null, { page_id: A, event_type: 'messaging', data: { conversation: { id: CW4, type: 'INBOX' }, message: { id: 'y', conversation_id: CW4, page_id: A, type: 'INBOX', from: { id: 'cliente' } } } });
 check('si la página ya le avisa a Hermes, Athena se entera por ahí sin otra configuración', await until(() => athenaTo(CW4).length === 1), athenaTo(CW4));
+
+// ── Solo leer anuncios: recolecta sin gastar IA ──
+r = await call('PUT', `/api/athena/lines/${LB}`, adm, { enabled: false, liveEnabled: false, adsOnly: true });
+check('una línea se puede dejar solo leyendo anuncios, sin sombra ni en vivo', r.status === 200 && r.json.adsOnly === true && !r.json.enabled && !r.json.liveEnabled, r.json);
+await wait(1100);
+const adClick = (code) => [{ type: 'ad_click', url: `https://fb.me/${code}` }];
+const AD1 = `${B}_573002229001`, AD2 = `${B}_573002229002`, AD3 = `${B}_573002229003`;
+write(AD1, 'Hola, info', new Date(), adClick('GadgetUno'));
+write(AD2, 'Hola', new Date(), adClick('GadgetUno'));
+write(AD3, 'cuánto valían?', new Date(Date.now() - 20 * 86400_000));
+write(AD3, 'Hola, sigo interesado', new Date(), adClick('GadgetDos'));
+const aiBefore = seen.length, convsBefore = (await inbox()).length + (await inbox('?view=sombra')).length;
+await poll(); await poll();
+let adList = (await call('GET', '/api/athena/ads', sup)).json.ads;
+const g1 = adList.find((x) => x.link === 'fb.me/GadgetUno'), g2 = adList.find((x) => x.link === 'fb.me/GadgetDos');
+check('anota desde qué anuncio llegó cada cliente, contando cada chat una vez, también a los clientes antiguos', g1?.chats === 2 && g1.lineName === 'Gadgets' && g2?.chats === 1 && g1.productId === null, adList);
+check('sin pedirle nada a la IA y sin guardar las conversaciones', seen.length === aiBefore && (await inbox()).length + (await inbox('?view=sombra')).length === convsBefore && athenaTo(AD1).length === 0, [seen.length - aiBefore]);
+check('la línea dice cuántos chats ha recolectado', (await call('GET', '/api/athena/lines', sup)).json.lines.find((l) => l.id === LB).adChats === 3);
 
 // ── Quitar una línea ──
 r = await call('DELETE', `/api/athena/lines/${LB}`, adm);

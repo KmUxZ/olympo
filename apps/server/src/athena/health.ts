@@ -51,7 +51,7 @@ export async function healthOf(companyId: string): Promise<Health> {
     `SELECT l.id, l.name, l.pancake_page_id AS page, l.shadow_status AS status, l.live_enabled AS live,
             extract(epoch FROM now() - l.shadow_error_since)::float AS error_for,
             extract(epoch FROM now() - coalesce(l.shadow_checked_at, l.shadow_since))::float AS unread_for
-       FROM athena_lines l WHERE l.company_id = $1 AND l.shadow_enabled AND l.pancake_token IS NOT NULL ORDER BY l.created_at`,
+       FROM athena_lines l WHERE l.company_id = $1 AND (l.shadow_enabled OR l.ads_only) AND l.pancake_token IS NOT NULL ORDER BY l.created_at`,
     [companyId],
   );
   const limit = staleSeconds();

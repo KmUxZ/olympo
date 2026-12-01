@@ -1,6 +1,7 @@
 // Athena · modo sombra. Lee las conversaciones reales de una página de Pancake y, por cada mensaje del cliente,
 // prepara la respuesta que Athena habría dado. NO envía nada: ni al cliente, ni a Pancake, ni al formulario.
 // Sirve para comparar lo que diría Athena con lo que respondió la persona del equipo antes de soltarla.
+import { createHash } from 'node:crypto';
 import { db } from '../db/db.ts';
 import { decryptSecret } from '../core/secrets.ts';
 import * as pancake from '../hermes/pancake.ts';
@@ -17,7 +18,7 @@ export const NEW_SESSION_MS = 24 * 60 * 60_000;
 /** En una sola pasada se preparan como mucho estas respuestas por conversación (la primera lectura puede traer varios turnos). */
 const MAX_TURNS_PER_RUN = 3;
 
-interface ShadowRow { /** Identificador de la línea. */ id: string; name: string; company_id: string; pancake_page_id: string; pancake_token: string; shadow_since: Date; shadow_cursor: Date | null; shadow_daily_limit: number; live_enabled: boolean; live_since: Date | null; live_from: string; live_to: string; timezone: string; /** Atiende también los chats que ya respondió alguien del equipo desde Pancake. */ live_over_staff: boolean; /** Línea de despachos: no se atiende a quien tiene un pedido en curso en Hermes. */ skip_hermes: boolean; /** Cuándo llegó el último aviso de Pancake para esta línea. */ webhook_at: Date | null }
+interface ShadowRow { /** Identificador de la línea. */ id: string; name: string; company_id: string; pancake_page_id: string; pancake_token: string; shadow_since: Date; shadow_cursor: Date | null; shadow_daily_limit: number; live_enabled: boolean; live_since: Date | null; live_from: string; live_to: string; timezone: string; /** Atiende también los chats que ya respondió alguien del equipo desde Pancake. */ live_over_staff: boolean; /** Línea de despachos: no se atiende a quien tiene un pedido en curso en Hermes. */ skip_hermes: boolean; /** Cuándo llegó el último aviso de Pancake para esta línea. */ webhook_at: Date | null; /** La línea solo se lee para anotar anuncios: sin IA y sin guardar conversaciones. */ collect_only: boolean }
 
 /** ¿Está la hora local dentro del horario en que Athena toma conversaciones nuevas? Vacío = todo el día; «22:00 a 06:00» cruza la medianoche. */
 export function inLiveWindow(from: string, to: string, timezone: string, at = new Date()): boolean {
@@ -29,9 +30,9 @@ export function inLiveWindow(from: string, to: string, timezone: string, at = ne
   return a < b ? now >= a && now < b : now >= a || now < b;
 }
 
-const LINE_SELECT = `SELECT l.id, l.name, l.company_id, l.pancake_page_id, l.pancake_token, l.shadow_since, l.shadow_cursor, l.shadow_daily_limit, l.live_enabled, l.live_since, l.live_from, l.live_to, l.live_over_staff, l.skip_hermes, l.webhook_at, c.timezone
+const LINE_SELECT = `SELECT l.id, l.name, l.company_id, l.pancake_page_id, l.pancake_token, l.shadow_since, l.shadow_cursor, l.shadow_daily_limit, l.live_enabled, l.live_since, l.live_from, l.live_to, l.live_over_staff, l.skip_hermes, l.webhook_at, (l.ads_only AND NOT l.shadow_enabled) AS collect_only, c.timezone
        FROM athena_lines l JOIN core_companies c ON c.id = l.company_id
-      WHERE l.shadow_enabled AND l.shadow_since IS NOT NULL AND l.pancake_token IS NOT NULL AND l.pancake_page_id <> '' AND c.status = 'active' AND c.products ? 'athena'`;
+      WHERE (l.shadow_enabled OR l.ads_only) AND l.shadow_since IS NOT NULL AND l.pancake_token IS NOT NULL AND l.pancake_page_id <> '' AND c.status = 'active' AND c.products ? 'athena'`;
 
 /** Las líneas de una empresa que Athena está leyendo (conectadas y encendidas). */
 async function linesOf(companyId: string): Promise<ShadowRow[]> {
@@ -101,7 +102,7 @@ async function runPush(lineId: string, externalId: string, key: string): Promise
   state.busy = true;
   try {
     const s = (await db.query<ShadowRow>(`${LINE_SELECT} AND l.id = $1`, [lineId])).rows[0];
-    if (s && aiReady() && externalId.startsWith(`${s.pancake_page_id}_`) && !skipped.has(`${s.company_id}|${externalId}`)) {
+    if (s && (s.collect_only || aiReady()) && externalId.startsWith(`${s.pancake_page_id}_`) && !skipped.has(`${s.company_id}|${externalId}`)) {
       await ingest(s, { pageId: s.pancake_page_id, token: decryptSecret(s.pancake_token) }, externalId);
     }
   } catch {
@@ -114,7 +115,7 @@ async function runPush(lineId: string, externalId: string, key: string): Promise
 }
 /** El mismo aviso, cuando llega por la dirección de Hermes: si esa página también es una línea de Athena, se le pasa. */
 export async function onPushForPage(companyId: string, pageId: string, externalId: string): Promise<void> {
-  const line = (await db.query<{ id: string }>(`SELECT id FROM athena_lines WHERE company_id = $1 AND pancake_page_id = $2 AND shadow_enabled`, [companyId, pageId])).rows[0];
+  const line = (await db.query<{ id: string }>(`SELECT id FROM athena_lines WHERE company_id = $1 AND pancake_page_id = $2 AND (shadow_enabled OR ads_only)`, [companyId, pageId])).rows[0];
   if (line) await onPush(line.id, externalId);
 }
 
@@ -163,7 +164,7 @@ async function pollLine(s: ShadowRow): Promise<PollResult> {
 }
 
 async function pollOnce(s: ShadowRow): Promise<PollResult> {
-  if (!aiReady()) {
+  if (!s.collect_only && !aiReady()) {
     await setStatus(s.id, 'La IA no está conectada: sin ella no se pueden preparar respuestas.');
     return { conversations: 0, suggestions: 0, status: 'sin_ia' };
   }
@@ -219,6 +220,24 @@ async function isTeamPhone(companyId: string, externalId: string): Promise<boole
   return known.phones.has(pancake.phoneOf(externalId));
 }
 
+/** Huella de un chat: sirve para contar cada cliente una vez por anuncio sin guardar su número. */
+const chatKey = (externalId: string) => createHash('md5').update(externalId).digest('hex');
+const sawAd = (companyId: string, lineId: string | null, link: string, externalId: string, at: Date) =>
+  db.query(`INSERT INTO athena_ad_sightings (company_id, line_id, link, chat_key, seen_at) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (company_id, chat_key, link) DO NOTHING`, [companyId, lineId, link, chatKey(externalId), at]);
+
+/**
+ * Modo «solo leer anuncios»: del chat solo se anota desde qué anuncio llegó el cliente. No se guarda la conversación
+ * ni se le pide nada a la IA, así que no cuesta. Cuenta también a los clientes antiguos que vuelven por un anuncio.
+ */
+async function collectAds(s: ShadowRow, ch: pancake.Channel, externalId: string): Promise<null> {
+  const messages = await pancake.listMessages(ch, externalId);
+  for (const m of messages ?? []) {
+    if (m.sender !== 'cliente' || !m.adLink || !m.at || m.at.getTime() < s.shadow_since.getTime()) continue;
+    await sawAd(s.company_id, s.id, m.adLink, externalId, m.at);
+  }
+  return null;
+}
+
 /**
  * El anuncio desde el que escribió el cliente: con él Athena sabe por qué producto pregunta aunque solo diga «hola».
  * Vale el más reciente: si vuelve a entrar por otro anuncio, se pasa a ese.
@@ -226,6 +245,7 @@ async function isTeamPhone(companyId: string, externalId: string): Promise<boole
 async function noteAd(s: ShadowRow, conv: engine.Conversation, dated: pancake.RemoteMessage[]): Promise<void> {
   const from = [...dated].reverse().find((m) => m.sender === 'cliente' && m.adLink);
   const adLink = from?.adLink;
+  if (adLink && conv.external_id) await sawAd(s.company_id, s.id, adLink, conv.external_id, from!.at ?? new Date());
   if (!adLink || adLink === conv.ad_link) return;
   const again = Boolean(conv.ad_link);
   const set = await db.query(`UPDATE athena_conversations SET ad_link = $2 WHERE id = $1 AND ad_link IS DISTINCT FROM $2 RETURNING id`, [conv.id, adLink]);
@@ -241,6 +261,7 @@ async function noteAd(s: ShadowRow, conv: engine.Conversation, dated: pancake.Re
 
 /** Trae los mensajes nuevos de una conversación y prepara las respuestas. `null` = la conversación no entra en la sombra. */
 async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string, adopting = false): Promise<number | null> {
+  if (s.collect_only && !adopting) return collectAds(s, ch, externalId);
   if (!adopting && (await isTeamPhone(s.company_id, externalId))) return null;
   const messages = await pancake.listMessages(ch, externalId);
   if (!messages?.length) return null;
@@ -443,7 +464,7 @@ async function makeLive(companyId: string, externalId: string, conv: engine.Conv
 export async function adopt(companyId: string, chat: string, by: string, lineId?: string): Promise<{ ok: boolean; error?: string; conversationId?: string; replied?: boolean }> {
   const all = await linesOf(companyId);
   if (!all.length) return { ok: false, error: 'No hay ninguna línea de Pancake conectada.' };
-  const lines = all.filter((l) => l.live_enabled && (!lineId || l.id === lineId));
+  const lines = all.filter((l) => l.live_enabled && !l.collect_only && (!lineId || l.id === lineId));
   if (!lines.length) return { ok: false, error: 'Athena en vivo está apagada en esa línea. Enciéndela en Ajustes de Athena.' };
   if (!aiReady()) return { ok: false, error: 'La IA no está conectada.' };
   const raw = chat.trim();
@@ -476,6 +497,6 @@ export async function pollLive(): Promise<void> {
 
 /** Tarea periódica: una pasada por cada empresa con la sombra encendida. */
 export async function pollShadow(): Promise<void> {
-  const { rows } = await db.query<{ company_id: string }>(`SELECT DISTINCT company_id FROM athena_lines WHERE shadow_enabled AND pancake_token IS NOT NULL`);
+  const { rows } = await db.query<{ company_id: string }>(`SELECT DISTINCT company_id FROM athena_lines WHERE (shadow_enabled OR ads_only) AND pancake_token IS NOT NULL`);
   for (const r of rows) await pollCompany(r.company_id).catch(() => undefined);
 }
