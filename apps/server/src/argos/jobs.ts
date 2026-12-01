@@ -84,7 +84,7 @@ export function startJobs(log: { error: (o: unknown, msg?: string) => void }): (
   ];
   setTimeout(safe('cierre automático', autoCloseStaleShifts), 5_000);
   // Al arrancar, Athena en vivo vuelve a mirar las últimas horas: recoge a quien quedó esperando durante el reinicio.
-  setTimeout(safe('repaso de Athena en vivo', () => db.query(`UPDATE athena_settings SET shadow_cursor = LEAST(shadow_cursor, now() - ($1 || ' milliseconds')::interval) WHERE live_enabled AND shadow_enabled`, [String(LIVE_BACKLOG_MS)])), 8_000);
+  setTimeout(safe('repaso de Athena en vivo', () => db.query(`UPDATE athena_lines SET shadow_cursor = LEAST(shadow_cursor, now() - ($1 || ' milliseconds')::interval) WHERE live_enabled AND shadow_enabled`, [String(LIVE_BACKLOG_MS)])), 8_000);
   setTimeout(safe('depuración', purgeOldActivity), 15_000);
   setTimeout(safe('resúmenes de turnos', refreshOldSummaries), 20_000);
   return () => timers.forEach(clearInterval);

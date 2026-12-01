@@ -1,0 +1,146 @@
+// Athena con varias líneas de WhatsApp: cada una con su conexión, su modo, sus productos y su bienvenida,
+// y sin tocar a los clientes que Hermes atiende por la misma línea. Usa un Pancake imitado (4199) y una IA imitada (4200).
+// Uso: node athena-lineas.mjs <credenciales>
+import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+const BASE = 'http://127.0.0.1:4100';
+const pass = /cuentas\): (\S+)/.exec(readFileSync(process.argv[2], 'utf8'))[1];
+let f = 0; const check = (n, c, x = '') => { console.log(`${c ? 'OK  ' : 'FAIL'} ${n} ${c ? '' : JSON.stringify(x).slice(0, 900)}`); if (!c) f++; };
+const call = async (m, p, c, b) => { const r = await fetch(BASE + p, { method: m, headers: { ...(m !== 'GET' && m !== 'DELETE' ? { 'content-type': 'application/json' } : {}), ...(c ? { cookie: c } : {}) }, body: m !== 'GET' && m !== 'DELETE' ? JSON.stringify(b ?? {}) : undefined }); return { status: r.status, json: await r.json().catch(() => ({})), cookie: r.headers.get('set-cookie')?.split(';')[0] }; };
+const login = async (who) => (await call('POST', '/api/auth/login', null, { email: `${who}@demo.olympo.test`, password: pass })).cookie;
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ── Pancake imitado, con dos páginas y un token por página ──
+const A = 'waba_boxer', B = 'waba_gadgets';
+const TOKENS = { [A]: 'tok-linea-a-1234567890', [B]: 'tok-linea-b-1234567890' };
+const stamp = (d = new Date()) => d.toISOString().replace('Z', '000');
+const convs = {}; const updated = {}; const sent = []; let seq = 0;
+createServer((req, res) => {
+  const url = new URL(req.url, 'http://x');
+  const chunks = [];
+  req.on('data', (d) => chunks.push(d));
+  req.on('end', () => {
+    const reply = (status, json) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(json)); };
+    const m = /^\/(v1|v2)\/pages\/([^/]+)\/(users|upload_contents|conversations|conversations\/([^/]+)\/(messages|unread))$/.exec(url.pathname);
+    if (!m || !TOKENS[m[2]]) return reply(404, { success: false });
+    if (url.searchParams.get('page_access_token') !== TOKENS[m[2]]) return reply(401, { success: false });
+    if (m[3] === 'users') return reply(200, { success: true, users: [] });
+    if (m[3] === 'upload_contents') return reply(200, { success: true, id: 'content_1' });
+    if (m[3] === 'conversations') {
+      const since = Number(url.searchParams.get('since')) * 1000;
+      return reply(200, { success: true, conversations: Object.entries(updated).filter(([id, at]) => id.startsWith(`${m[2]}_`) && at.getTime() >= since).map(([id, at]) => ({ id, type: 'INBOX', updated_at: stamp(at) })) });
+    }
+    const conv = decodeURIComponent(m[4]);
+    if (m[5] === 'unread') return reply(200, { success: true });
+    if (req.method === 'GET') return reply(200, { success: true, messages: convs[conv] ?? [] });
+    const body = JSON.parse(Buffer.concat(chunks).toString() || '{}');
+    const id = `out_${++seq}`;
+    sent.push({ page: m[2], conv, id, ...body });
+    (convs[conv] ??= []).unshift({ id: `eco_${seq}`, message: body.message ?? '(plantilla)', inserted_at: stamp(), from: { id: m[2], admin_name: 'Public API' } });
+    updated[conv] = new Date();
+    reply(200, { success: true, id });
+  });
+}).listen(4199, '127.0.0.1');
+const write = (conv, message, at = new Date()) => {
+  (convs[conv] ??= []).unshift({ id: `m_${++seq}`, message, inserted_at: stamp(at), from: { id: 'cliente', name: 'Cliente' } });
+  updated[conv] = new Date();
+};
+const athenaTo = (conv) => sent.filter((s) => s.conv === conv && typeof s.message === 'string' && s.message.startsWith('RESPUESTA'));
+
+// ── IA imitada ──
+const seen = [];
+createServer((req, res) => {
+  let body = '';
+  req.on('data', (d) => (body += d));
+  req.on('end', () => {
+    const b = JSON.parse(body || '{}');
+    seen.push(b);
+    const said = b.messages.filter((x) => x.role === 'user' && typeof x.content === 'string' && !x.content.startsWith('<estado>')).at(-1)?.content ?? '';
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({ id: 'msg_test', type: 'message', role: 'assistant', model: 'claude-haiku-5-5', content: [{ type: 'text', text: `RESPUESTA a: ${said}` }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 100, output_tokens: 20 } }));
+  });
+}).listen(4200, '127.0.0.1');
+const promptFor = (text) => seen.filter((b) => b.messages.some((m) => m.content === text)).at(-1)?.system[0].text ?? '';
+
+const adm = await login('admin'), sup = await login('supervisora'), v1 = await login('vendedora1');
+// Si justo corre la lectura automática, la manual responde «ocupado»: se espera y se repite.
+const poll = async () => { for (;;) { const j = (await call('POST', '/api/athena/shadow/poll', sup, {})).json; if (j.status !== 'ocupado') return j; await wait(400); } };
+const inbox = async (qs = '') => (await call('GET', `/api/athena/conversations${qs}`, sup)).json.conversations;
+await call('PUT', '/api/athena/settings', adm, { enabled: false, assistantName: 'Camila', businessAbout: 'Tienda.', tone: '', shippingPolicy: 'Todo el país.', paymentPolicy: 'Contraentrega.', extraRules: '', model: 'claude-haiku-5-5', createOrders: true, welcomeMessage: 'BIENVENIDA GENERAL' });
+
+// ── Crear líneas ──
+let r = await call('GET', '/api/athena/lines', sup);
+check('al empezar no hay líneas, y la supervisora las puede ver', r.status === 200 && r.json.lines.length === 0, r.json);
+check('solo el administrador conecta líneas', (await call('POST', '/api/athena/lines', sup, { name: 'X', pageId: A, token: TOKENS[A] })).status === 403 && (await call('GET', '/api/athena/lines', v1)).status === 403);
+check('un token que Pancake rechaza no se guarda', (await call('POST', '/api/athena/lines', adm, { name: 'Bóxer', pageId: A, token: 'token-equivocado-123' })).json.error?.code === 'pancake_rechazo');
+r = await call('POST', '/api/athena/lines', adm, { name: 'Bóxer', pageId: A, token: TOKENS[A], enabled: true, liveEnabled: true, welcomeMessage: 'BIENVENIDA DE BÓXER' });
+const LA = r.json.id;
+check('conecta la primera línea, en vivo y con su bienvenida, sin devolver el token', r.status === 200 && r.json.name === 'Bóxer' && r.json.enabled && r.json.liveEnabled && r.json.welcomeMessage === 'BIENVENIDA DE BÓXER' && !JSON.stringify(r.json).includes(TOKENS[A]), r.json);
+check('la misma página no se conecta dos veces', (await call('POST', '/api/athena/lines', adm, { name: 'Otra', pageId: A, token: TOKENS[A] })).json.error?.code === 'pagina_repetida');
+r = await call('POST', '/api/athena/lines', adm, { name: 'Gadgets', pageId: B, token: TOKENS[B], enabled: true });
+const LB = r.json.id;
+check('la segunda línea queda solo en sombra', r.status === 200 && r.json.enabled && !r.json.liveEnabled && (await call('GET', '/api/athena/lines', sup)).json.lines.length === 2, r.json);
+
+// ── Productos por línea ──
+await call('POST', '/api/athena/products', sup, { name: 'Combo de bóxers', price: 99900, lineIds: [LA] });
+await call('POST', '/api/athena/products', sup, { name: 'Audífonos inalámbricos', price: 59900, lineIds: [LB] });
+await call('POST', '/api/athena/products', sup, { name: 'Bolsa de regalo', price: 5000 });
+r = await call('GET', '/api/athena/products', sup);
+check('cada producto guarda en qué líneas se ofrece', r.json.products.find((p) => p.name === 'Combo de bóxers').lineIds[0] === LA && r.json.products.find((p) => p.name === 'Bolsa de regalo').lineIds.length === 0, r.json.products.map((p) => [p.name, p.lineIds]));
+
+// ── Cada línea atiende lo suyo ──
+await wait(1100);
+const CA = `${A}_573001110001`, CB = `${B}_573002220002`;
+write(CA, 'hola desde bóxer');
+write(CB, 'hola desde gadgets');
+await poll();
+check('la línea en vivo le responde a su cliente por su propia página', athenaTo(CA).length === 1 && athenaTo(CA)[0].page === A, sent);
+check('la línea en sombra no le escribe a nadie', athenaTo(CB).length === 0 && !sent.some((s) => s.page === B), sent);
+let pa = promptFor('hola desde bóxer'), pb = promptFor('hola desde gadgets');
+check('cada línea ofrece solo sus productos y los que son de todas', pa.includes('Combo de bóxers') && pa.includes('Bolsa de regalo') && !pa.includes('Audífonos') && pb.includes('Audífonos inalámbricos') && pb.includes('Bolsa de regalo') && !pb.includes('Combo de bóxers'), [pa.slice(0, 300), pb.slice(0, 300)]);
+check('cada línea usa su bienvenida; la que no tiene, la general', pa.includes('BIENVENIDA DE BÓXER') && !pa.includes('BIENVENIDA GENERAL') && pb.includes('BIENVENIDA GENERAL'), [pa.includes('BIENVENIDA DE BÓXER'), pb.includes('BIENVENIDA GENERAL')]);
+const ofA = await inbox(`?line=${LA}`), ofB = await inbox(`?view=sombra&line=${LB}`);
+check('los chats se pueden filtrar por línea y dicen de cuál son', ofA.length === 1 && ofA[0].lineName === 'Bóxer' && ofA[0].isLive && ofB.length === 1 && ofB[0].lineName === 'Gadgets' && (await inbox(`?line=${LB}`)).length === 0, [ofA, ofB]);
+await call('POST', '/api/athena/simulate', sup, { text: 'hola de prueba' });
+const pt = promptFor('hola de prueba');
+check('una conversación de prueba, que no tiene línea, ve todo el catálogo', pt.includes('Combo de bóxers') && pt.includes('Audífonos inalámbricos'), pt.slice(0, 300));
+
+// ── Prender y apagar cada línea por separado ──
+r = await call('PUT', `/api/athena/lines/${LB}`, adm, { liveEnabled: true, welcomeMessage: 'BIENVENIDA DE GADGETS', formPage: 'tienda 12' });
+check('se enciende en vivo la segunda línea sin volver a pegar el token', r.status === 200 && r.json.liveEnabled && r.json.hasToken && r.json.formPage === 'tienda 12', r.json);
+await wait(1100);
+const CB2 = `${B}_573002220003`;
+write(CB2, 'quiero audífonos');
+await poll();
+check('ahora la segunda línea también responde, por su página y con su bienvenida', athenaTo(CB2).length === 1 && athenaTo(CB2)[0].page === B && promptFor('quiero audífonos').includes('BIENVENIDA DE GADGETS'), athenaTo(CB2));
+r = await call('PUT', `/api/athena/lines/${LA}`, adm, { liveEnabled: false });
+write(CA, 'siguen ahí?');
+write(CB2, 'y el precio?');
+await poll();
+check('apagar una línea no apaga la otra', r.json.liveEnabled === false && athenaTo(CA).length === 1 && athenaTo(CB2).length === 2, [athenaTo(CA), athenaTo(CB2)]);
+check('no se puede encender en vivo una línea que no se está leyendo', (await call('PUT', `/api/athena/lines/${LA}`, adm, { enabled: false, liveEnabled: true })).json.error?.code === 'sin_pagina');
+
+// ── Los clientes de Hermes no son de Athena ──
+await call('PUT', `/api/athena/lines/${LA}`, adm, { liveEnabled: true, overStaff: true });
+const T = { hermes_confirmacion: 'tpl_conf', hermes_recordatorio: 'tpl_rec', hermes_guia: 'tpl_guia', hermes_novedad: 'tpl_nov' };
+await call('PUT', '/api/hermes/channel', adm, { pageId: A, token: TOKENS[A], templates: T });
+await call('POST', '/api/hermes/channel/activate', adm, { active: true });
+await call('POST', '/api/hermes/orders', adm, { customerName: 'Laura Gómez', phone: '3004445566', address: 'Calle 10 # 5-20', neighborhood: 'Centro', city: 'Cali', items: [{ free: true, name: '12 bóxers', qty: 1, price: 99900 }] });
+const CH = `${A}_573004445566`;
+for (let i = 0; i < 40 && !sent.some((s) => s.conv === CH); i++) await wait(300);
+check('Hermes le escribe a su cliente por esa línea', sent.some((s) => s.conv === CH && s.template_id === 'tpl_conf'), sent.filter((s) => s.conv === CH));
+write(CH, 'ok gracias');
+const CN = `${A}_573001110009`;
+write(CN, 'hola, info');
+await poll(); await poll();
+check('Athena no le responde al cliente que Hermes está atendiendo, aunque atienda todos los chats de la línea', athenaTo(CH).length === 0 && !(await inbox(`?line=${LA}`)).some((c) => c.phone.endsWith('3004445566')), [athenaTo(CH), sent.filter((s) => s.conv === CH)]);
+check('pero sí a un cliente nuevo de esa misma línea', athenaTo(CN).length === 1, athenaTo(CN));
+
+// ── Quitar una línea ──
+r = await call('DELETE', `/api/athena/lines/${LB}`, adm);
+write(CB2, 'hola?');
+await poll();
+check('al quitar una línea Athena deja de atenderla, y sus conversaciones se conservan', r.status === 200 && (await call('GET', '/api/athena/lines', sup)).json.lines.length === 1 && athenaTo(CB2).length === 2 && (await inbox()).some((c) => c.phone.endsWith('2220003')), athenaTo(CB2));
+
+console.log(f ? `\n${f} FALLARON` : '\nTODO OK');
+process.exit(f ? 1 : 0);

@@ -32,6 +32,8 @@ export interface Conversation {
   is_live: boolean;
   /** Identificador de la conversación en Pancake. */
   external_id: string | null;
+  /** Línea de WhatsApp por la que llegó. Las pruebas no tienen. */
+  line_id: string | null;
   /** En vivo: desde cuándo cuenta la conversación. Lo anterior es de otra ocasión y Athena no lo toma como contexto. */
   live_from: Date | null;
 }
@@ -69,16 +71,21 @@ async function companyInfo(companyId: string): Promise<{ name: string; products:
   return { name: rows[0]?.name ?? '', products: rows[0]?.products ?? [] };
 }
 
-async function knowledgeOf(companyId: string): Promise<{ k: Knowledge; model: string; hermes: boolean; form: FormConfig | null }> {
+/** Lo que una línea puede ofrecer: los productos sin línea asignada se ofrecen en todas. Sin línea (pruebas), todo el catálogo. */
+const IN_LINE = `($2::text IS NULL OR p.line_ids = '[]'::jsonb OR p.line_ids ? $2)`;
+
+async function knowledgeOf(companyId: string, lineId: string | null = null): Promise<{ k: Knowledge; model: string; hermes: boolean; form: FormConfig | null }> {
+  // Cada línea puede tener su propia bienvenida y su propia «Página» en el formulario de ventas.
+  const line = lineId ? (await db.query<{ welcome_message: string; form_page: string }>(`SELECT welcome_message, form_page FROM athena_lines WHERE id = $1 AND company_id = $2`, [lineId, companyId])).rows[0] : undefined;
   const [s, company, products, faqs] = await Promise.all([
     settingsOf(companyId),
     companyInfo(companyId),
-    db.query(`SELECT p.name, p.description, p.price, p.offers, p.category, (SELECT count(*)::int FROM athena_images i WHERE i.product_id = p.id) AS photos FROM athena_products p WHERE p.company_id = $1 AND p.active ORDER BY p.created_at`, [companyId]),
+    db.query(`SELECT p.name, p.description, p.price, p.offers, p.category, (SELECT count(*)::int FROM athena_images i WHERE i.product_id = p.id) AS photos FROM athena_products p WHERE p.company_id = $1 AND p.active AND ${IN_LINE} ORDER BY p.created_at`, [companyId, lineId]),
     db.query(`SELECT question, answer FROM athena_knowledge WHERE company_id = $1 AND active ORDER BY created_at`, [companyId]),
   ]);
   const hermes = company.products.includes('hermes');
   // Con destino «formulario» las ventas se registran en el formulario del equipo y no dependen de Hermes.
-  const form: FormConfig | null = s.orderDestination === 'formulario' && s.formHomeId ? { homeId: s.formHomeId, officeId: s.formOfficeId, seller: s.formSeller, page: s.formPage } : null;
+  const form: FormConfig | null = s.orderDestination === 'formulario' && s.formHomeId ? { homeId: s.formHomeId, officeId: s.formOfficeId, seller: s.formSeller, page: line?.form_page || s.formPage } : null;
   // Si el formulario no se puede leer ahora, se sigue sin la lista: el envío volverá a comprobarlo.
   const categories = form ? await categoriesOf(form).catch(() => [] as string[]) : [];
   return {
@@ -86,7 +93,7 @@ async function knowledgeOf(companyId: string): Promise<{ k: Knowledge; model: st
     hermes,
     form,
     k: {
-      assistantName: s.assistantName, companyName: company.name, about: s.businessAbout, tone: s.tone, shipping: s.shippingPolicy, payment: s.paymentPolicy, rules: s.extraRules, dataRequest: s.dataRequest, welcome: s.welcomeMessage,
+      assistantName: s.assistantName, companyName: company.name, about: s.businessAbout, tone: s.tone, shipping: s.shippingPolicy, payment: s.paymentPolicy, rules: s.extraRules, dataRequest: s.dataRequest, welcome: line?.welcome_message || s.welcomeMessage,
       canCreateOrders: s.createOrders && (s.orderDestination === 'formulario' ? Boolean(form) : hermes), products: products.rows, faqs: faqs.rows,
       orderMode: s.orderDestination, categories, officePickup: Boolean(form?.officeId), shippingCost: s.shippingCost,
     },
@@ -109,15 +116,15 @@ async function adState(c: Conversation): Promise<string> {
  * Fotos del catálogo para comparar, solo cuando el último mensaje del cliente trae una foto: hasta dos por producto y seis en total,
  * para que el costo y la demora no se disparen.
  */
-async function catalogRefs(companyId: string, history: Turn[]): Promise<CatalogPhoto[]> {
+async function catalogRefs(companyId: string, history: Turn[], lineId: string | null = null): Promise<CatalogPhoto[]> {
   const last = history.at(-1);
   if (!last || last.role !== 'cliente' || !last.photos?.length) return [];
   const { rows } = await db.query<CatalogPhoto>(
     `SELECT name, mime, data FROM (
        SELECT p.name, p.created_at AS product_at, i.mime, i.data, row_number() OVER (PARTITION BY p.id ORDER BY i.created_at) AS n
-         FROM athena_products p JOIN athena_images i ON i.product_id = p.id WHERE p.company_id = $1 AND p.active) x
+         FROM athena_products p JOIN athena_images i ON i.product_id = p.id WHERE p.company_id = $1 AND p.active AND ${IN_LINE}) x
       WHERE n <= 2 ORDER BY product_at, n LIMIT 6`,
-    [companyId],
+    [companyId, lineId],
   );
   return rows;
 }
@@ -163,8 +170,8 @@ export async function handoff(c: Conversation, reason: string, by = 'Athena'): P
 }
 
 /** La página de Pancake conectada a Athena, o nada si no hay. */
-export async function athenaChannel(companyId: string): Promise<pancake.Channel | null> {
-  const r = (await db.query<{ pancake_page_id: string; pancake_token: string | null }>(`SELECT pancake_page_id, pancake_token FROM athena_settings WHERE company_id = $1`, [companyId])).rows[0];
+export async function athenaChannel(c: { company_id: string; line_id: string | null }): Promise<pancake.Channel | null> {
+  const r = (await db.query<{ pancake_page_id: string; pancake_token: string | null }>(`SELECT pancake_page_id, pancake_token FROM athena_lines WHERE company_id = $1 AND ($2::uuid IS NULL OR id = $2) ORDER BY created_at LIMIT 1`, [c.company_id, c.line_id])).rows[0];
   if (!r?.pancake_page_id || !r.pancake_token) return null;
   try {
     return { pageId: r.pancake_page_id, token: decryptSecret(r.pancake_token) };
@@ -175,7 +182,7 @@ export async function athenaChannel(companyId: string): Promise<pancake.Channel 
 
 async function flagUnread(c: Conversation): Promise<void> {
   try {
-    const ch = await athenaChannel(c.company_id);
+    const ch = await athenaChannel(c);
     if (ch && c.external_id) await pancake.markUnreadId(ch, c.external_id);
   } catch {
     // sin red: la bandeja de Athena ya la muestra
@@ -308,8 +315,8 @@ function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: n
     async enviar_fotos(product, again = false) {
       const wanted = plainName(product);
       const { rows } = await db.query<{ name: string; id: string }>(
-        `SELECT p.name, i.id FROM athena_products p JOIN athena_images i ON i.product_id = p.id WHERE p.company_id = $1 AND p.active ORDER BY p.created_at, i.created_at`,
-        [c.company_id],
+        `SELECT p.name, i.id FROM athena_products p JOIN athena_images i ON i.product_id = p.id WHERE p.company_id = $1 AND p.active AND ${IN_LINE} ORDER BY p.created_at, i.created_at`,
+        [c.company_id, c.line_id],
       );
       const names = [...new Set(rows.map((r) => r.name))];
       const name = names.find((n) => plainName(n) === wanted) ?? names.find((n) => wanted && (plainName(n).includes(wanted) || wanted.includes(plainName(n))));
@@ -351,7 +358,7 @@ export function handleInbound(companyId: string, conversationId: string, text: s
       await db.query(`UPDATE athena_conversations SET attention = true WHERE id = $1`, [c.id]);
       return { answered: false, mode: 'persona' };
     }
-    const { k, model, hermes, form } = await knowledgeOf(companyId);
+    const { k, model, hermes, form } = await knowledgeOf(companyId, c.line_id);
     const tools = toolsFor(c, hermes, k.canCreateOrders, priceFloor(k.products), form, k.categories, k.shippingCost, k.assistantName);
     try {
       let out;
@@ -364,7 +371,7 @@ export function handleInbound(companyId: string, conversationId: string, text: s
           for (const t of history) if (t.photoIds?.length) t.photos = t.photoIds.flatMap((id) => stored.rows.filter((r) => r.id === id).map((r) => ({ mime: r.mime, data: r.data })));
         }
         const state = `Teléfono del cliente: ${c.phone}\nDatos guardados: ${JSON.stringify(c.draft)}\n${c.order_code ? `Pedido ya creado: ${c.order_code}` : 'Aún no hay pedido creado.'}${await adState(c)}`;
-        out = await replyWithAI(k, model, history, state, tools, await catalogRefs(companyId, history));
+        out = await replyWithAI(k, model, history, state, tools, await catalogRefs(companyId, history, c.line_id));
       } else {
         out = await replyWithScript(k, text, first, tools);
       }
@@ -390,13 +397,13 @@ export function shadowReply(companyId: string, conversationId: string, at: Date)
     const done = await db.query(`SELECT 1 FROM athena_messages WHERE conversation_id = $1 AND role = 'athena' AND meta->>'turn' = $2 LIMIT 1`, [c.id, turn]);
     if (done.rows.length) return false;
     (c as Conversation & { shadowClock?: { t: number } }).shadowClock = { t: at.getTime() + 1 };
-    const { k, model, hermes, form } = await knowledgeOf(companyId);
+    const { k, model, hermes, form } = await knowledgeOf(companyId, c.line_id);
     const tools = toolsFor(c, hermes, k.canCreateOrders, priceFloor(k.products), form, k.categories, k.shippingCost, k.assistantName);
     // Las sugerencias anteriores de Athena no cuentan como historia: nunca se le enviaron al cliente.
     const history = (await db.query(`SELECT role, body, meta->'photos' AS photos FROM athena_messages WHERE conversation_id = $1 AND role IN ('cliente', 'persona') AND created_at <= $2 ORDER BY created_at, id`, [c.id, at])).rows as Turn[];
     const state = `Teléfono del cliente: ${c.phone || 'no disponible'}\nDatos guardados: ${JSON.stringify(c.draft)}\n${c.order_code ? `Pedido ya registrado: ${c.order_code}` : 'Aún no hay pedido creado.'}${await adState(c)}`;
     try {
-      const out = await replyWithAI(k, model, history, state, tools, await catalogRefs(companyId, history));
+      const out = await replyWithAI(k, model, history, state, tools, await catalogRefs(companyId, history, c.line_id));
       if (!out.reply) return false;
       await addMessage(c, 'athena', out.reply, k.assistantName, { mode: 'ia', shadow: true, turn, ...(out.usage ? { usage: out.usage } : {}) });
       return true;
@@ -425,13 +432,13 @@ export function liveReply(companyId: string, conversationId: string, at: Date): 
     if (!lock.rows.length) return false;
     const started = new Date(Date.now() - 1000);
     try {
-      const { k, model, hermes, form } = await knowledgeOf(companyId);
+      const { k, model, hermes, form } = await knowledgeOf(companyId, c.line_id);
       const tools = toolsFor(c, hermes, k.canCreateOrders, priceFloor(k.products), form, k.categories, k.shippingCost, k.assistantName);
       const history = (await db.query(`SELECT role, body, meta->'photos' AS photos FROM athena_messages WHERE conversation_id = $1 AND role <> 'sistema' AND created_at >= coalesce($2::timestamptz, '-infinity'::timestamptz) ORDER BY created_at, id`, [c.id, c.live_from])).rows as Turn[];
       const state = `Teléfono del cliente: ${c.phone || 'no disponible'}\nDatos guardados: ${JSON.stringify(c.draft)}\n${c.order_code ? `Pedido ya registrado: ${c.order_code}` : 'Aún no hay pedido creado.'}${await adState(c)}`;
       let reply = '';
       try {
-        const out = await replyWithAI(k, model, history, state, tools, await catalogRefs(companyId, history));
+        const out = await replyWithAI(k, model, history, state, tools, await catalogRefs(companyId, history, c.line_id));
         reply = out.reply;
         if (reply) await addMessage(c, 'athena', reply, k.assistantName, { mode: 'ia', turn, ...(out.usage ? { usage: out.usage } : {}) });
         else await addMessage(c, 'sistema', 'Athena no escribió respuesta en este turno.', '', { turn });
@@ -450,7 +457,7 @@ export function liveReply(companyId: string, conversationId: string, at: Date): 
 
 /** Envía por Pancake lo que Athena dejó escrito desde `since` y aún no ha salido, en orden. */
 async function deliver(c: Conversation, since: Date): Promise<void> {
-  const ch = await athenaChannel(c.company_id);
+  const ch = await athenaChannel(c);
   const pending = (await db.query<{ id: string; body: string; meta: { images?: string[] } }>(
     `SELECT id, body, meta FROM athena_messages WHERE conversation_id = $1 AND role = 'athena' AND created_at >= $2 AND meta->>'sent' IS NULL ORDER BY created_at, id`,
     [c.id, since],
@@ -490,7 +497,7 @@ async function deliver(c: Conversation, since: Date): Promise<void> {
 
 /** Una persona del equipo escribe desde OLYMPO en una conversación en vivo: el mensaje sale por WhatsApp. */
 export async function sendHuman(c: Conversation, body: string): Promise<pancake.SendResult> {
-  const ch = await athenaChannel(c.company_id);
+  const ch = await athenaChannel(c);
   if (!ch || !c.external_id) return { ok: false, error: 'La página de Pancake no está conectada' };
   return pancake.replyText(ch, c.external_id, body);
 }
@@ -511,7 +518,7 @@ export function instruct(companyId: string, conversationId: string, instruction:
     const started = new Date(Date.now() - 1000);
     try {
       await addMessage(c, 'sistema', `${by} le indicó a Athena: ${instruction}`);
-      const { k, model, hermes, form } = await knowledgeOf(companyId);
+      const { k, model, hermes, form } = await knowledgeOf(companyId, c.line_id);
       const tools = toolsFor(c, hermes, k.canCreateOrders, priceFloor(k.products), form, k.categories, k.shippingCost, k.assistantName);
       const history = (await db.query(`SELECT role, body, meta->'photos' AS photos FROM athena_messages WHERE conversation_id = $1 AND role <> 'sistema' AND created_at >= coalesce($2::timestamptz, '-infinity'::timestamptz) ORDER BY created_at, id`, [c.id, c.live_from])).rows as Turn[];
       if (!history.some((t) => t.role === 'cliente')) return { ok: false, error: 'El cliente todavía no ha escrito en esta conversación.' };

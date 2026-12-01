@@ -4,6 +4,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { db } from '../db/db.ts';
 import { auditBy, badRequest, guard, notFound, parse } from '../core/http.ts';
+import type { Ctx } from '../core/http.ts';
 import { aiReady } from './brain.ts';
 import { checkForms } from './form-orders.ts';
 import { FormError, isFormUrl, resolveFormId } from './gforms.ts';
@@ -25,6 +26,8 @@ const productBody = z.object({
   active: z.boolean().default(true),
   /** Enlaces de los anuncios de este producto («fb.me/abc»): un chat que llega por uno de ellos pregunta por este producto. */
   adLinks: z.array(z.string().trim().max(300)).max(40).default([]),
+  /** Líneas en las que se ofrece. Vacío = en todas. */
+  lineIds: z.array(z.uuid()).max(30).default([]),
 });
 const adLinksOf = (raw: string[]): string => JSON.stringify([...new Set(raw.map((l) => pancake.adLinkOf(l)).filter(Boolean))]);
 const faqBody = z.object({ question: z.string().trim().min(3).max(300), answer: z.string().trim().min(2).max(1500), active: z.boolean().default(true) });
@@ -123,19 +126,19 @@ export function athenaRoutes(app: FastifyInstance): void {
 
   // ───────── Catálogo ─────────
   app.get('/api/athena/products', guard('admin', 'supervisor'), async (req) => {
-    const { rows } = await db.query(`SELECT p.id, p.name, p.description, p.price, p.offers, p.category, p.active, p.ad_links AS "adLinks", (SELECT coalesce(jsonb_agg(i.id ORDER BY i.created_at), '[]'::jsonb) FROM athena_images i WHERE i.product_id = p.id) AS images FROM athena_products p WHERE p.company_id = $1 ORDER BY p.active DESC, p.created_at`, [req.ctx.companyId]);
+    const { rows } = await db.query(`SELECT p.id, p.name, p.description, p.price, p.offers, p.category, p.active, p.ad_links AS "adLinks", p.line_ids AS "lineIds", (SELECT coalesce(jsonb_agg(i.id ORDER BY i.created_at), '[]'::jsonb) FROM athena_images i WHERE i.product_id = p.id) AS images FROM athena_products p WHERE p.company_id = $1 ORDER BY p.active DESC, p.created_at`, [req.ctx.companyId]);
     return { products: rows };
   });
   app.post('/api/athena/products', guard('admin', 'supervisor'), async (req) => {
     const b = parse(productBody, req.body);
-    const { rows } = await db.query(`INSERT INTO athena_products (company_id, name, description, price, offers, active, category, ad_links) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb) RETURNING id`, [req.ctx.companyId, b.name, b.description, b.price, b.offers, b.active, b.category, adLinksOf(b.adLinks)]);
+    const { rows } = await db.query(`INSERT INTO athena_products (company_id, name, description, price, offers, active, category, ad_links, line_ids) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb) RETURNING id`, [req.ctx.companyId, b.name, b.description, b.price, b.offers, b.active, b.category, adLinksOf(b.adLinks), JSON.stringify(b.lineIds)]);
     await auditBy(req.ctx, { action: 'athena.producto_creado', entityType: 'producto', entityId: rows[0].id, summary: `Añadió «${b.name}» al catálogo de Athena` });
     return { id: rows[0].id };
   });
   app.put('/api/athena/products/:id', guard('admin', 'supervisor'), async (req) => {
     const { id } = parse(idParam, req.params);
     const b = parse(productBody, req.body);
-    const r = await db.query(`UPDATE athena_products SET name = $3, description = $4, price = $5, offers = $6, active = $7, category = $8, ad_links = $9::jsonb WHERE id = $1 AND company_id = $2 RETURNING id`, [id, req.ctx.companyId, b.name, b.description, b.price, b.offers, b.active, b.category, adLinksOf(b.adLinks)]);
+    const r = await db.query(`UPDATE athena_products SET name = $3, description = $4, price = $5, offers = $6, active = $7, category = $8, ad_links = $9::jsonb, line_ids = $10::jsonb WHERE id = $1 AND company_id = $2 RETURNING id`, [id, req.ctx.companyId, b.name, b.description, b.price, b.offers, b.active, b.category, adLinksOf(b.adLinks), JSON.stringify(b.lineIds)]);
     if (!r.rows.length) throw notFound('Producto no encontrado.');
     await auditBy(req.ctx, { action: 'athena.producto_editado', entityType: 'producto', entityId: id, summary: `Editó «${b.name}» en el catálogo de Athena (precio ${b.price})` });
     return { ok: true };
@@ -183,9 +186,13 @@ export function athenaRoutes(app: FastifyInstance): void {
 
   // ───────── Conversaciones ─────────
   app.get('/api/athena/conversations', guard('admin', 'supervisor'), async (req) => {
-    const q = parse(z.object({ view: z.enum(['espera', 'persona', 'bot', 'venta', 'cerrada', 'prueba', 'sombra']).optional(), q: z.string().trim().max(80).optional() }), req.query);
+    const q = parse(z.object({ view: z.enum(['espera', 'persona', 'bot', 'venta', 'cerrada', 'prueba', 'sombra']).optional(), q: z.string().trim().max(80).optional(), line: z.uuid().optional() }), req.query);
     const params: unknown[] = [req.ctx.companyId];
     let where = '';
+    if (q.line) {
+      params.push(q.line);
+      where += ` AND c.line_id = $${params.length}`;
+    }
     if (q.view === 'prueba') where += ' AND c.is_test';
     else if (q.view === 'sombra') where += ' AND c.is_shadow';
     else {
@@ -200,11 +207,11 @@ export function athenaRoutes(app: FastifyInstance): void {
     }
     if (q.q) {
       params.push(`%${q.q.toLowerCase()}%`);
-      where += ` AND (lower(c.customer_name) LIKE $2 OR c.phone LIKE $2)`;
+      where += ` AND (lower(c.customer_name) LIKE $${params.length} OR c.phone LIKE $${params.length})`;
     }
     const [list, counts] = await Promise.all([
       db.query(
-        `SELECT c.id, c.phone, c.customer_name AS "customerName", c.is_test AS "isTest", c.is_shadow AS "isShadow", c.is_live AS "isLive", c.status, c.attention, c.handoff_reason AS "handoffReason", c.taken_by AS "takenBy",
+        `SELECT c.id, c.phone, c.customer_name AS "customerName", c.is_test AS "isTest", c.is_shadow AS "isShadow", c.is_live AS "isLive", c.line_id AS "lineId", (SELECT l.name FROM athena_lines l WHERE l.id = c.line_id) AS "lineName", c.status, c.attention, c.handoff_reason AS "handoffReason", c.taken_by AS "takenBy",
                 c.order_code AS "orderCode", c.last_message_at AS "lastMessageAt", c.draft->>'productos' AS "saleProducts", (c.draft->>'total')::numeric AS "saleTotal", c.draft->>'ciudad' AS "saleCity",
                 (SELECT max(x.created_at) FROM athena_messages x WHERE x.conversation_id = c.id AND x.role = 'sistema' AND (x.body LIKE 'Athena registró la venta%' OR x.body LIKE 'Athena creó el pedido%')) AS "soldAt",
                 m.body AS "lastBody", m.role AS "lastRole"
@@ -246,43 +253,128 @@ export function athenaRoutes(app: FastifyInstance): void {
     };
   });
 
-  // ───────── Modo sombra ─────────
-  const shadowState = async (companyId: string) => {
-    const { rows } = await db.query(
-      `SELECT pancake_page_id AS "pageId", (pancake_token IS NOT NULL) AS "hasToken", shadow_enabled AS enabled, shadow_since AS since, shadow_checked_at AS "checkedAt",
-              shadow_status AS status, shadow_daily_limit AS "dailyLimit", live_enabled AS "liveEnabled", live_over_staff AS "liveOverStaff", live_since AS "liveSince", live_from AS "liveFrom", live_to AS "liveTo",
-              (SELECT count(*)::int FROM athena_conversations c WHERE c.company_id = s.company_id AND c.is_live AND c.created_at >= date_trunc('day', now())) AS "liveToday",
-              (SELECT count(*)::int FROM athena_conversations c WHERE c.company_id = s.company_id AND c.is_live) AS "liveTotal",
-              (SELECT count(*)::int FROM athena_conversations c WHERE c.company_id = s.company_id AND c.is_shadow AND c.created_at >= date_trunc('day', now())) AS today,
-              (SELECT count(*)::int FROM athena_conversations c WHERE c.company_id = s.company_id AND c.is_shadow) AS total
-         FROM athena_settings s WHERE s.company_id = $1`,
-      [companyId],
-    );
-    return rows[0] ?? { pageId: '', hasToken: false, enabled: false, since: null, checkedAt: null, status: '', dailyLimit: 50, today: 0, total: 0, liveEnabled: false, liveOverStaff: false, liveSince: null, liveFrom: '', liveTo: '', liveToday: 0, liveTotal: 0 };
-  };
-  app.get('/api/athena/shadow', guard('admin', 'supervisor'), async (req) => ({ ...(await shadowState(req.ctx.companyId)), aiReady: aiReady() }));
+  // ───────── Líneas de WhatsApp ─────────
+  // Cada línea es una página de Pancake con su conexión, su modo (sombra o en vivo) y lo que vende.
+  const LINE_STATE = `SELECT l.id, l.name, l.pancake_page_id AS "pageId", (l.pancake_token IS NOT NULL) AS "hasToken", l.shadow_enabled AS enabled, l.shadow_since AS since, l.shadow_checked_at AS "checkedAt",
+              l.shadow_status AS status, l.shadow_daily_limit AS "dailyLimit", l.live_enabled AS "liveEnabled", l.live_over_staff AS "liveOverStaff", l.live_since AS "liveSince", l.live_from AS "liveFrom", l.live_to AS "liveTo",
+              l.welcome_message AS "welcomeMessage", l.form_page AS "formPage",
+              (SELECT count(*)::int FROM athena_conversations c WHERE c.line_id = l.id AND c.is_live AND c.created_at >= date_trunc('day', now())) AS "liveToday",
+              (SELECT count(*)::int FROM athena_conversations c WHERE c.line_id = l.id AND c.is_live) AS "liveTotal",
+              (SELECT count(*)::int FROM athena_conversations c WHERE c.line_id = l.id AND c.is_shadow AND c.created_at >= date_trunc('day', now())) AS today,
+              (SELECT count(*)::int FROM athena_conversations c WHERE c.line_id = l.id AND c.is_shadow) AS total
+         FROM athena_lines l`;
+  const EMPTY_LINE = { id: null, name: '', pageId: '', hasToken: false, enabled: false, since: null, checkedAt: null, status: '', dailyLimit: 50, today: 0, total: 0, liveEnabled: false, liveOverStaff: false, liveSince: null, liveFrom: '', liveTo: '', liveToday: 0, liveTotal: 0, welcomeMessage: '', formPage: '' };
+  const lineStates = async (companyId: string) => (await db.query(`${LINE_STATE} WHERE l.company_id = $1 ORDER BY l.created_at`, [companyId])).rows;
+  const lineState = async (companyId: string, lineId: string) => (await db.query(`${LINE_STATE} WHERE l.company_id = $1 AND l.id = $2`, [companyId, lineId])).rows[0];
+  /** La primera línea de la empresa: la que usan las pantallas y pruebas de cuando solo había una. */
+  const firstLineId = async (companyId: string): Promise<string | null> => (await db.query<{ id: string }>(`SELECT id FROM athena_lines WHERE company_id = $1 ORDER BY created_at LIMIT 1`, [companyId])).rows[0]?.id ?? null;
+  const shadowState = async (companyId: string) => (await lineStates(companyId))[0] ?? EMPTY_LINE;
 
-  /** Conecta la página (solo lectura) y enciende o apaga la sombra. El token se comprueba contra Pancake antes de guardarlo. */
-  app.put('/api/athena/shadow', guard('admin'), async (req) => {
-    const b = parse(z.object({ pageId: z.string().trim().min(3).max(80), token: z.string().trim().min(10).max(500).optional(), enabled: z.boolean(), dailyLimit: z.number().int().min(1).max(500).default(50) }), req.body);
-    const prev = await db.query<{ pancake_page_id: string; pancake_token: string | null; shadow_enabled: boolean }>(`SELECT pancake_page_id, pancake_token, shadow_enabled FROM athena_settings WHERE company_id = $1`, [req.ctx.companyId]);
-    const samePage = prev.rows[0]?.pancake_page_id === b.pageId;
-    if (!b.token && !(samePage && prev.rows[0]?.pancake_token)) throw badRequest('Pega el token de esa página de Pancake.', 'falta_token');
+  const hhmm = z.string().trim().regex(/^$|^([01]?\d|2[0-3]):[0-5]\d$/, 'usa el formato 22:00');
+  const lineBody = z.object({
+    name: z.string().trim().max(60).optional(),
+    pageId: z.string().trim().min(3).max(80).optional(),
+    token: z.string().trim().min(10).max(500).optional(),
+    /** Leer la línea (modo sombra). */
+    enabled: z.boolean().optional(),
+    dailyLimit: z.number().int().min(1).max(500).optional(),
+    /** Responderles de verdad a los clientes. */
+    liveEnabled: z.boolean().optional(),
+    from: hhmm.optional(),
+    to: hhmm.optional(),
+    overStaff: z.boolean().optional(),
+    welcomeMessage: z.string().trim().max(1500).optional(),
+    formPage: z.string().trim().max(80).optional(),
+  });
+  interface LineRow { id: string; name: string; pancake_page_id: string; pancake_token: string | null; shadow_enabled: boolean; shadow_daily_limit: number; live_enabled: boolean; live_from: string; live_to: string; live_over_staff: boolean; welcome_message: string; form_page: string }
+
+  /** Crea o cambia una línea. Lo que no venga se deja como estaba. El token se comprueba contra Pancake antes de guardarlo. */
+  async function saveLine(ctx: Ctx, lineId: string | null, b: z.infer<typeof lineBody>): Promise<string> {
+    const prev = lineId ? (await db.query<LineRow>(`SELECT * FROM athena_lines WHERE id = $1 AND company_id = $2`, [lineId, ctx.companyId])).rows[0] : undefined;
+    if (lineId && !prev) throw notFound('Línea no encontrada.');
+    const pageId = b.pageId ?? prev?.pancake_page_id ?? '';
+    if (!pageId) throw badRequest('Escribe el identificador de la página de Pancake.', 'falta_pagina');
+    const samePage = prev?.pancake_page_id === pageId;
+    if (!b.token && !(samePage && prev?.pancake_token)) throw badRequest('Pega el token de esa página de Pancake.', 'falta_token');
+    const other = await db.query(`SELECT 1 FROM athena_lines WHERE company_id = $1 AND pancake_page_id = $2 AND id <> coalesce($3::uuid, '00000000-0000-0000-0000-000000000000'::uuid)`, [ctx.companyId, pageId, lineId]);
+    if (other.rows.length) throw badRequest('Esa página de Pancake ya está conectada en otra línea.', 'pagina_repetida');
     if (b.token) {
-      const check = await pancake.checkConnection({ pageId: b.pageId, token: b.token });
+      const check = await pancake.checkConnection({ pageId, token: b.token });
       if (!check.ok) throw badRequest(check.error ?? 'Pancake no aceptó la conexión.', 'pancake_rechazo');
     }
-    if (b.enabled && !aiReady()) throw badRequest('La IA no está conectada: sin ella Athena no puede preparar respuestas.', 'sin_ia');
-    const turningOn = b.enabled && !(prev.rows[0]?.shadow_enabled && samePage);
-    await db.query(
-      `INSERT INTO athena_settings (company_id, pancake_page_id, pancake_token, shadow_enabled, shadow_daily_limit, shadow_since, shadow_cursor, shadow_status)
-       VALUES ($1, $2, $3, $4, $5, CASE WHEN $6 THEN now() END, CASE WHEN $6 THEN now() END, '')
-       ON CONFLICT (company_id) DO UPDATE SET pancake_page_id = $2, pancake_token = COALESCE($3, athena_settings.pancake_token), shadow_enabled = $4, shadow_daily_limit = $5,
-         shadow_since = CASE WHEN $6 THEN now() ELSE athena_settings.shadow_since END, shadow_cursor = CASE WHEN $6 THEN now() ELSE athena_settings.shadow_cursor END,
-         shadow_status = CASE WHEN $6 THEN '' ELSE athena_settings.shadow_status END`,
-      [req.ctx.companyId, b.pageId, b.token ? encryptSecret(b.token) : null, b.enabled, b.dailyLimit, turningOn],
-    );
-    await auditBy(req.ctx, { action: 'athena.sombra', entityType: 'empresa', entityId: req.ctx.companyId, summary: b.enabled ? `Encendió el modo sombra de Athena en la página ${b.pageId}` : 'Apagó el modo sombra de Athena' });
+    const enabled = b.enabled ?? prev?.shadow_enabled ?? false;
+    const live = b.liveEnabled ?? prev?.live_enabled ?? false;
+    const from = b.from ?? prev?.live_from ?? '';
+    const to = b.to ?? prev?.live_to ?? '';
+    const overStaff = b.overStaff ?? prev?.live_over_staff ?? false;
+    if ((enabled || live) && !aiReady()) throw badRequest(live ? 'La IA no está conectada: sin ella Athena no puede responder.' : 'La IA no está conectada: sin ella Athena no puede preparar respuestas.', 'sin_ia');
+    if (live && !enabled) throw badRequest('Primero conecta la página de Pancake y enciende el modo sombra: de ahí lee Athena las conversaciones.', 'sin_pagina');
+    if (live && Boolean(from) !== Boolean(to)) throw badRequest('Pon las dos horas del horario, o deja las dos vacías para todo el día.', 'horario_incompleto');
+    const turningOn = enabled && !(prev?.shadow_enabled && samePage);
+    const liveOn = live && !(prev?.live_enabled && samePage);
+    const params = [ctx.companyId, b.name ?? prev?.name ?? '', pageId, b.token ? encryptSecret(b.token) : null, enabled, b.dailyLimit ?? prev?.shadow_daily_limit ?? 50, turningOn, live, from, to, overStaff,
+      b.welcomeMessage ?? prev?.welcome_message ?? '', b.formPage ?? prev?.form_page ?? '', liveOn, String(shadow.LIVE_BACKLOG_MS), Boolean(live && b.overStaff)];
+    let id = lineId;
+    if (prev) {
+      await db.query(
+        // Al encender en vivo (o la opción de atender todos los chats), la lectura retrocede dos horas para recoger a quien estaba esperando.
+        `UPDATE athena_lines SET name = $2, pancake_page_id = $3, pancake_token = COALESCE($4, pancake_token), shadow_enabled = $5, shadow_daily_limit = $6,
+           shadow_since = CASE WHEN $7 THEN now() ELSE shadow_since END,
+           shadow_cursor = CASE WHEN $14 OR $16 THEN LEAST(CASE WHEN $7 THEN now() ELSE shadow_cursor END, now() - ($15 || ' milliseconds')::interval) WHEN $7 THEN now() ELSE shadow_cursor END,
+           shadow_status = CASE WHEN $7 THEN '' ELSE shadow_status END,
+           live_enabled = $8, live_from = $9, live_to = $10, live_over_staff = $11, welcome_message = $12, form_page = $13,
+           live_since = CASE WHEN $14 THEN now() ELSE live_since END
+         WHERE id = $17 AND company_id = $1`,
+        [...params, prev.id],
+      );
+    } else {
+      id = (await db.query<{ id: string }>(
+        `INSERT INTO athena_lines (company_id, name, pancake_page_id, pancake_token, shadow_enabled, shadow_daily_limit, shadow_since, shadow_cursor, live_enabled, live_from, live_to, live_over_staff, welcome_message, form_page, live_since)
+         VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $7 THEN now() END, CASE WHEN $14 OR $16 THEN now() - ($15 || ' milliseconds')::interval WHEN $7 THEN now() END, $8, $9, $10, $11, $12, $13, CASE WHEN $14 THEN now() END) RETURNING id`,
+        params,
+      )).rows[0].id;
+    }
+    if (liveOn || (live && b.overStaff)) shadow.forgetSkipped(ctx.companyId);
+    const label = (b.name ?? prev?.name) || pageId;
+    if (!prev) await auditBy(ctx, { action: 'athena.linea', entityType: 'empresa', entityId: ctx.companyId, summary: `Conectó la línea «${label}» en Athena` });
+    if (prev && enabled !== prev.shadow_enabled) await auditBy(ctx, { action: 'athena.sombra', entityType: 'empresa', entityId: ctx.companyId, summary: enabled ? `Encendió el modo sombra de Athena en la línea «${label}»` : `Apagó el modo sombra de Athena en la línea «${label}»` });
+    if (live !== Boolean(prev?.live_enabled)) await auditBy(ctx, { action: 'athena.en_vivo', entityType: 'empresa', entityId: ctx.companyId, summary: live ? `Encendió Athena en vivo en la línea «${label}»${from ? ` (de ${from} a ${to})` : ''}: responde a los clientes por WhatsApp` : `Apagó Athena en vivo en la línea «${label}»` });
+    return id!;
+  }
+
+  app.get('/api/athena/lines', guard('admin', 'supervisor'), async (req) => ({ lines: await lineStates(req.ctx.companyId), aiReady: aiReady() }));
+  app.post('/api/athena/lines', guard('admin'), async (req) => {
+    const b = parse(lineBody, req.body);
+    const n = (await db.query(`SELECT count(*)::int AS n FROM athena_lines WHERE company_id = $1`, [req.ctx.companyId])).rows[0].n;
+    if (n >= 30) throw badRequest('Ya hay 30 líneas conectadas.', 'demasiadas_lineas');
+    const id = await saveLine(req.ctx, null, b);
+    return lineState(req.ctx.companyId, id);
+  });
+  app.put('/api/athena/lines/:id', guard('admin'), async (req) => {
+    const { id } = parse(idParam, req.params);
+    await saveLine(req.ctx, id, parse(lineBody, req.body));
+    return lineState(req.ctx.companyId, id);
+  });
+  /** Quitar una línea: Athena deja de leerla. Sus conversaciones se conservan. */
+  app.delete('/api/athena/lines/:id', guard('admin'), async (req) => {
+    const { id } = parse(idParam, req.params);
+    const line = (await db.query<{ name: string; pancake_page_id: string }>(`SELECT name, pancake_page_id FROM athena_lines WHERE id = $1 AND company_id = $2`, [id, req.ctx.companyId])).rows[0];
+    if (!line) throw notFound('Línea no encontrada.');
+    await db.query(`UPDATE athena_conversations SET line_id = NULL WHERE line_id = $1`, [id]);
+    await db.query(`DELETE FROM athena_lines WHERE id = $1`, [id]);
+    await auditBy(req.ctx, { action: 'athena.linea', entityType: 'empresa', entityId: req.ctx.companyId, summary: `Quitó la línea «${line.name || line.pancake_page_id}» de Athena` });
+    return { ok: true };
+  });
+
+  // Las rutas de cuando había una sola línea siguen funcionando sobre la primera.
+  app.get('/api/athena/shadow', guard('admin', 'supervisor'), async (req) => ({ ...(await shadowState(req.ctx.companyId)), aiReady: aiReady() }));
+
+  /** Conecta la página (solo lectura) y enciende o apaga la sombra. */
+  app.put('/api/athena/shadow', guard('admin'), async (req) => {
+    const b = parse(z.object({ pageId: z.string().trim().min(3).max(80), token: z.string().trim().min(10).max(500).optional(), enabled: z.boolean(), dailyLimit: z.number().int().min(1).max(500).default(50) }), req.body);
+    const first = await firstLineId(req.ctx.companyId);
+    // Apagar la sombra apaga también el en vivo: sin lectura no hay a quién responder.
+    await saveLine(req.ctx, first, { ...b, ...(first ? {} : { name: 'Línea principal' }), ...(b.enabled ? {} : { liveEnabled: false }) });
     return shadowState(req.ctx.companyId);
   });
 
@@ -291,43 +383,27 @@ export function athenaRoutes(app: FastifyInstance): void {
    * Necesita la lectura de la página encendida. Al apagarlo deja de responder de inmediato.
    */
   app.put('/api/athena/live', guard('admin'), async (req) => {
-    const hhmm = z.string().trim().regex(/^$|^([01]?\d|2[0-3]):[0-5]\d$/, 'usa el formato 22:00');
     const b = parse(z.object({ enabled: z.boolean(), from: hhmm.default(''), to: hhmm.default(''), overStaff: z.boolean().optional() }), req.body);
-    const prev = (await db.query<{ shadow_enabled: boolean; has_token: boolean; live_enabled: boolean }>(`SELECT shadow_enabled, (pancake_token IS NOT NULL AND pancake_page_id <> '') AS has_token, live_enabled FROM athena_settings WHERE company_id = $1`, [req.ctx.companyId])).rows[0];
-    if (b.enabled) {
-      if (!prev?.has_token || !prev.shadow_enabled) throw badRequest('Primero conecta la página de Pancake y enciende el modo sombra: de ahí lee Athena las conversaciones.', 'sin_pagina');
-      if (!aiReady()) throw badRequest('La IA no está conectada: sin ella Athena no puede responder.', 'sin_ia');
-      if (Boolean(b.from) !== Boolean(b.to)) throw badRequest('Pon las dos horas del horario, o deja las dos vacías para todo el día.', 'horario_incompleto');
-    }
-    if (!prev) throw badRequest('Primero conecta la página de Pancake.', 'sin_pagina');
-    await db.query(
-      // Al encender, la lectura retrocede dos horas para recoger los chats que estaban esperando respuesta.
-      `UPDATE athena_settings SET live_enabled = $2, live_from = $3, live_to = $4, live_over_staff = coalesce($6, live_over_staff),
-         shadow_cursor = CASE WHEN $2 AND NOT live_enabled THEN now() - ($5 || ' milliseconds')::interval ELSE shadow_cursor END,
-         live_since = CASE WHEN $2 AND NOT live_enabled THEN now() ELSE live_since END WHERE company_id = $1`,
-      [req.ctx.companyId, b.enabled, b.from, b.to, String(shadow.LIVE_BACKLOG_MS), b.overStaff ?? null],
-    );
-    // Al encender la opción, se repasan las últimas horas para retomar los chats de los que Athena se había apartado.
-    if (b.enabled && b.overStaff) {
-      await db.query(`UPDATE athena_settings SET shadow_cursor = LEAST(shadow_cursor, now() - ($2 || ' milliseconds')::interval) WHERE company_id = $1`, [req.ctx.companyId, String(shadow.LIVE_BACKLOG_MS)]);
-      shadow.forgetSkipped(req.ctx.companyId);
-    }
-    if (b.enabled && !prev.live_enabled) shadow.forgetSkipped(req.ctx.companyId);
-    if (b.enabled !== prev.live_enabled) await auditBy(req.ctx, { action: 'athena.en_vivo', entityType: 'empresa', entityId: req.ctx.companyId, summary: b.enabled ? `Encendió Athena en vivo${b.from ? ` (de ${b.from} a ${b.to})` : ''}: responde a los clientes por WhatsApp` : 'Apagó Athena en vivo' });
+    const first = await firstLineId(req.ctx.companyId);
+    if (!first) throw badRequest('Primero conecta la página de Pancake y enciende el modo sombra: de ahí lee Athena las conversaciones.', 'sin_pagina');
+    await saveLine(req.ctx, first, { liveEnabled: b.enabled, from: b.from, to: b.to, ...(b.overStaff === undefined ? {} : { overStaff: b.overStaff }) });
     return shadowState(req.ctx.companyId);
   });
 
   /** Pasarle a Athena un chat a mano, por el celular del cliente: lo toma en vivo aunque lo llevara una vendedora. */
   app.post('/api/athena/live/adopt', guard('admin', 'supervisor'), async (req) => {
-    const b = parse(z.object({ chat: z.string().trim().min(7).max(120) }), req.body);
-    const res = await shadow.adopt(req.ctx.companyId, b.chat, req.ctx.name);
+    const b = parse(z.object({ chat: z.string().trim().min(7).max(120), lineId: z.uuid().optional() }), req.body);
+    const res = await shadow.adopt(req.ctx.companyId, b.chat, req.ctx.name, b.lineId);
     if (!res.ok) throw badRequest(res.error ?? 'No se pudo pasar el chat.', 'no_se_pudo');
     await auditBy(req.ctx, { action: 'athena.chat_pasado', entityType: 'conversacion', entityId: res.conversationId!, summary: 'Le pasó un chat de Pancake a Athena en vivo' });
     return res;
   });
 
   /** Lee la página ahora, sin esperar a la consulta de cada minuto. */
-  app.post('/api/athena/shadow/poll', guard('admin', 'supervisor'), async (req) => ({ ...(await shadow.pollCompany(req.ctx.companyId)), state: await shadowState(req.ctx.companyId) }));
+  app.post('/api/athena/shadow/poll', guard('admin', 'supervisor'), async (req) => {
+    const b = parse(z.object({ lineId: z.uuid().optional() }), req.body ?? {});
+    return { ...(await shadow.pollCompany(req.ctx.companyId, b.lineId)), state: await shadowState(req.ctx.companyId) };
+  });
 
   /** Una persona escribe en la conversación. Al hacerlo la toma: Athena deja de responder ahí. */
   app.post('/api/athena/conversations/:id/message', guard('admin', 'supervisor'), async (req) => {

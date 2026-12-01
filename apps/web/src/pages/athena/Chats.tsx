@@ -9,7 +9,7 @@ import { fmtDateTime, fmtTime } from '../../lib/format';
 import { Badge, Empty, ErrorNote, Freshness, Loading } from '../../components/ui';
 import { Icon } from '../../components/Icon';
 
-interface Row { id: string; phone: string; customerName: string; isTest: boolean; isShadow: boolean; status: 'bot' | 'humano' | 'cerrada'; attention: boolean; handoffReason: string; takenBy: string; orderCode: string; lastMessageAt: string; lastBody: string | null; lastRole: string | null; saleProducts: string | null; saleTotal: number | null; saleCity: string | null; soldAt: string | null }
+interface Row { id: string; phone: string; customerName: string; isTest: boolean; isShadow: boolean; status: 'bot' | 'humano' | 'cerrada'; attention: boolean; handoffReason: string; takenBy: string; orderCode: string; lastMessageAt: string; lastBody: string | null; lastRole: string | null; saleProducts: string | null; saleTotal: number | null; saleCity: string | null; soldAt: string | null; lineId: string | null; lineName: string | null }
 interface Counts { shadow: number; persona: number; attention: number; bot: number; closed: number; orders: number; total: number; tests: number }
 interface Msg { id: string; role: 'cliente' | 'athena' | 'persona' | 'sistema'; body: string; sender: string; meta: { mode?: 'ia' | 'guion'; images?: string[]; photoIds?: string[]; sent?: boolean; sendError?: string }; createdAt: string }
 interface Detail {
@@ -40,6 +40,8 @@ export function AthenaChats() {
   const { me } = useAuth();
   const [view, setView] = useState('');
   const [search, setSearch] = useState('');
+  const [line, setLine] = useState('');
+  const lines = useApi<{ lines: { id: string; name: string; pageId: string }[] }>('/api/athena/lines').data?.lines ?? [];
   const [selected, setSelected] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -47,8 +49,9 @@ export function AthenaChats() {
     const q = new URLSearchParams();
     if (view) q.set('view', view);
     if (search.trim()) q.set('q', search.trim());
+    if (line) q.set('line', line);
     return `/api/athena/conversations?${q}`;
-  }, [view, search]);
+  }, [view, search, line]);
   const list = useApi<{ conversations: Row[]; counts: Counts; aiReady: boolean }>(path, 8000);
   const rows = list.data?.conversations ?? [];
   const counts = list.data?.counts;
@@ -133,6 +136,12 @@ export function AthenaChats() {
         <aside className="inbox-list" aria-label="Conversaciones">
           <div className="inbox-filters">
             <input aria-label="Buscar conversación" placeholder="Buscar cliente o teléfono" value={search} onChange={(e) => setSearch(e.target.value)} />
+            {lines.length > 1 && (
+              <select aria-label="Filtrar por línea" value={line} onChange={(e) => { setLine(e.target.value); setSelected(null); }}>
+                <option value="">Todas las líneas</option>
+                {lines.map((l) => <option key={l.id} value={l.id}>{l.name || l.pageId}</option>)}
+              </select>
+            )}
           </div>
           <div className="inbox-items">
             {!list.data ? <Loading /> : rows.length ? rows.map((c) => (
@@ -147,6 +156,7 @@ export function AthenaChats() {
                       : <span className={`badge ${c.attention ? 'danger' : STATUS[c.status].tone}`}>{c.attention ? 'Te espera' : STATUS[c.status].label}</span>}
                     {c.orderCode && !c.isShadow && <span className="badge ok">Venta{c.saleTotal ? ` · $${Number(c.saleTotal).toLocaleString('es-CO')}` : ''}</span>}
                     {view === 'venta' && <span className="xs muted">{[c.saleProducts, c.saleCity, c.soldAt ? fmtDateTime(c.soldAt) : ''].filter(Boolean).join(' · ')}</span>}
+                    {lines.length > 1 && c.lineName && <span className="xs muted">· {c.lineName}</span>}
                     {c.isTest && <span className="xs muted">· prueba</span>}
                     {c.isShadow && <span className="xs muted">· sombra</span>}
                   </span>

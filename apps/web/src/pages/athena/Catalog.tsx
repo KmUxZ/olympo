@@ -3,13 +3,16 @@ import { useState } from 'react';
 import { api, useApi } from '../../lib/api';
 import { Badge, Empty, ErrorNote, Field, FormModal, Loading, PageHero } from '../../components/ui';
 
-interface Product { id: string; name: string; description: string; price: number; offers: string; category: string; active: boolean; images: string[]; adLinks: string[] }
+interface Product { id: string; name: string; description: string; price: number; offers: string; category: string; active: boolean; images: string[]; adLinks: string[]; lineIds: string[] }
+interface LineOption { id: string; name: string; pageId: string }
 interface Faq { id: string; question: string; answer: string; active: boolean }
 const money = (n: number) => `$${n.toLocaleString('es-CO')}`;
 
 export function AthenaCatalog() {
   const products = useApi<{ products: Product[] }>('/api/athena/products');
   const faqs = useApi<{ items: Faq[] }>('/api/athena/knowledge');
+  const lines = useApi<{ lines: LineOption[] }>('/api/athena/lines').data?.lines ?? [];
+  const lineName = (id: string) => { const l = lines.find((x) => x.id === id); return l ? (l.name || l.pageId) : ''; };
   const [product, setProduct] = useState<Product | 'new' | null>(null);
   const [faq, setFaq] = useState<Faq | 'new' | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -60,7 +63,7 @@ export function AthenaCatalog() {
               <tbody>
                 {list.map((p) => (
                   <tr key={p.id}>
-                    <td style={{ maxWidth: 380 }}><strong>{p.name}</strong><span className="sub">{p.description || 'Sin descripción'}</span><span className="sub">{p.images.length ? `${p.images.length} foto${p.images.length === 1 ? '' : 's'}` : 'Sin fotos'}{p.adLinks?.length ? ` · ${p.adLinks.length} anuncio${p.adLinks.length === 1 ? '' : 's'}` : ''}</span></td>
+                    <td style={{ maxWidth: 380 }}><strong>{p.name}</strong><span className="sub">{p.description || 'Sin descripción'}</span><span className="sub">{p.images.length ? `${p.images.length} foto${p.images.length === 1 ? '' : 's'}` : 'Sin fotos'}{p.adLinks?.length ? ` · ${p.adLinks.length} anuncio${p.adLinks.length === 1 ? '' : 's'}` : ''}</span>{lines.length > 1 && <span className="sub">{p.lineIds?.length ? `Líneas: ${p.lineIds.map(lineName).filter(Boolean).join(', ')}` : 'Todas las líneas'}</span>}</td>
                     <td className="nowrap">{money(p.price)}</td>
                     <td style={{ maxWidth: 260 }}>{p.offers || <span className="muted">—</span>}</td>
                     <td>
@@ -100,14 +103,14 @@ export function AthenaCatalog() {
         ) : <Empty>Sin preguntas frecuentes. Añade las dudas que más se repiten: tallas, garantía, cómo se usa, tiempos.</Empty>}
       </div>
 
-      {product && <ProductModal product={product === 'new' ? null : product} onClose={() => setProduct(null)} onSaved={async () => { setProduct(null); await products.reload(); }} onChanged={async () => { await products.reload(); }} />}
+      {product && <ProductModal lines={lines} product={product === 'new' ? null : product} onClose={() => setProduct(null)} onSaved={async () => { setProduct(null); await products.reload(); }} onChanged={async () => { await products.reload(); }} />}
       {faq && <FaqModal faq={faq === 'new' ? null : faq} onClose={() => setFaq(null)} onSaved={async () => { setFaq(null); await faqs.reload(); }} />}
     </>
   );
 }
 
-function ProductModal({ product, onClose, onSaved, onChanged }: { product: Product | null; onClose: () => void; onSaved: () => Promise<void>; onChanged: () => Promise<void> }) {
-  const [f, setF] = useState({ name: product?.name ?? '', description: product?.description ?? '', price: product ? String(product.price) : '', offers: product?.offers ?? '', category: product?.category ?? '', active: product?.active ?? true, adLinks: (product?.adLinks ?? []).join('\n') });
+function ProductModal({ product, lines, onClose, onSaved, onChanged }: { lines: LineOption[]; product: Product | null; onClose: () => void; onSaved: () => Promise<void>; onChanged: () => Promise<void> }) {
+  const [f, setF] = useState({ name: product?.name ?? '', description: product?.description ?? '', price: product ? String(product.price) : '', offers: product?.offers ?? '', category: product?.category ?? '', active: product?.active ?? true, adLinks: (product?.adLinks ?? []).join('\n'), lineIds: product?.lineIds ?? [] as string[] });
   // Las categorías salen del formulario de ventas configurado en los ajustes; sin formulario, el campo es libre.
   const categories = useApi<{ categories: string[] }>('/api/athena/forms').data?.categories ?? [];
   async function save() {
@@ -135,6 +138,17 @@ function ProductModal({ product, onClose, onSaved, onChanged }: { product: Produ
           </select>
         ) : <input maxLength={80} value={f.category} onChange={(e) => setF({ ...f, category: e.target.value })} placeholder="Ej.: Camisetas Basicas" />}
       </Field>
+      {lines.length > 0 && (
+        <div className="field" role="group" aria-label="Líneas en las que se ofrece">
+          <span>Líneas en las que se ofrece</span>
+          <div className="row" style={{ flexWrap: 'wrap', gap: 12 }}>
+            {lines.map((l) => (
+              <label key={l.id} className="check"><input type="checkbox" checked={f.lineIds.includes(l.id)} onChange={(e) => setF({ ...f, lineIds: e.target.checked ? [...f.lineIds, l.id] : f.lineIds.filter((x) => x !== l.id) })} /> {l.name || l.pageId}</label>
+            ))}
+          </div>
+          <span className="xs muted">Si no marcas ninguna, se ofrece en todas las líneas.</span>
+        </div>
+      )}
       <Field label="Enlaces de anuncio (opcional)" hint="Uno por línea, por ejemplo fb.me/abc123. Cuando un cliente escriba desde ese anuncio, Athena le habla de este producto de una vez, sin preguntarle cuál le interesa. El enlace sale en el chat de quien llegó por el anuncio.">
         <textarea rows={2} value={f.adLinks} onChange={(e) => setF({ ...f, adLinks: e.target.value })} placeholder="fb.me/abc123" />
       </Field>

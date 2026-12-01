@@ -16,7 +16,7 @@ export const NEW_SESSION_MS = 24 * 60 * 60_000;
 /** En una sola pasada se preparan como mucho estas respuestas por conversación (la primera lectura puede traer varios turnos). */
 const MAX_TURNS_PER_RUN = 3;
 
-interface ShadowRow { company_id: string; pancake_page_id: string; pancake_token: string; shadow_since: Date; shadow_cursor: Date | null; shadow_daily_limit: number; live_enabled: boolean; live_since: Date | null; live_from: string; live_to: string; timezone: string; /** Atiende también los chats que ya respondió alguien del equipo desde Pancake. */ live_over_staff: boolean }
+interface ShadowRow { /** Identificador de la línea. */ id: string; name: string; company_id: string; pancake_page_id: string; pancake_token: string; shadow_since: Date; shadow_cursor: Date | null; shadow_daily_limit: number; live_enabled: boolean; live_since: Date | null; live_from: string; live_to: string; timezone: string; /** Atiende también los chats que ya respondió alguien del equipo desde Pancake. */ live_over_staff: boolean }
 
 /** ¿Está la hora local dentro del horario en que Athena toma conversaciones nuevas? Vacío = todo el día; «22:00 a 06:00» cruza la medianoche. */
 export function inLiveWindow(from: string, to: string, timezone: string, at = new Date()): boolean {
@@ -28,15 +28,39 @@ export function inLiveWindow(from: string, to: string, timezone: string, at = ne
   return a < b ? now >= a && now < b : now >= a || now < b;
 }
 
-/** La configuración de lectura de una empresa, si tiene la página conectada y encendida. */
-async function rowOf(companyId: string): Promise<ShadowRow | undefined> {
-  const { rows } = await db.query<ShadowRow>(
-    `SELECT s.company_id, s.pancake_page_id, s.pancake_token, s.shadow_since, s.shadow_cursor, s.shadow_daily_limit, s.live_enabled, s.live_since, s.live_from, s.live_to, s.live_over_staff, c.timezone
-       FROM athena_settings s JOIN core_companies c ON c.id = s.company_id
-      WHERE s.company_id = $1 AND s.shadow_enabled AND s.pancake_token IS NOT NULL AND s.pancake_page_id <> '' AND c.status = 'active' AND c.products ? 'athena'`,
-    [companyId],
-  );
-  return rows[0];
+const LINE_SELECT = `SELECT l.id, l.name, l.company_id, l.pancake_page_id, l.pancake_token, l.shadow_since, l.shadow_cursor, l.shadow_daily_limit, l.live_enabled, l.live_since, l.live_from, l.live_to, l.live_over_staff, c.timezone
+       FROM athena_lines l JOIN core_companies c ON c.id = l.company_id
+      WHERE l.shadow_enabled AND l.shadow_since IS NOT NULL AND l.pancake_token IS NOT NULL AND l.pancake_page_id <> '' AND c.status = 'active' AND c.products ? 'athena'`;
+
+/** Las líneas de una empresa que Athena está leyendo (conectadas y encendidas). */
+async function linesOf(companyId: string): Promise<ShadowRow[]> {
+  return (await db.query<ShadowRow>(`${LINE_SELECT} AND l.company_id = $1 ORDER BY l.created_at`, [companyId])).rows;
+}
+/** La línea a la que pertenece una conversación de Pancake: su identificador empieza por el de la página. */
+async function lineFor(companyId: string, externalId: string): Promise<ShadowRow | undefined> {
+  return (await linesOf(companyId)).find((l) => externalId.startsWith(`${l.pancake_page_id}_`));
+}
+
+/**
+ * ¿Ese número es de un cliente que está atendiendo Hermes por esta misma línea? Pasa en las líneas de despachos:
+ * quien responde a un mensaje de su guía no es un cliente nuevo de ventas, y Athena no debe saludarlo.
+ */
+async function hermesOwns(s: ShadowRow, externalId: string): Promise<boolean> {
+  const digits = pancake.phoneOf(externalId);
+  if (!digits) return false;
+  try {
+    const { rows } = await db.query(
+      `SELECT 1 FROM hermes_settings hs
+        WHERE hs.company_id = $1 AND hs.pancake_page_id = $2
+          AND (EXISTS (SELECT 1 FROM hermes_messages m WHERE m.company_id = $1 AND regexp_replace(m.phone, '\\D', '', 'g') = $3 AND m.created_at > now() - interval '7 days')
+            OR EXISTS (SELECT 1 FROM hermes_orders o WHERE o.company_id = $1 AND regexp_replace(o.phone, '\\D', '', 'g') = $3 AND o.status NOT IN ('entregado', 'devuelto', 'cancelado')))
+        LIMIT 1`,
+      [s.company_id, s.pancake_page_id, digits],
+    );
+    return rows.length > 0;
+  } catch {
+    return false; // la empresa no usa Hermes
+  }
 }
 
 /**
@@ -44,12 +68,12 @@ async function rowOf(companyId: string): Promise<ShadowRow | undefined> {
  * el chat a Athena: si el cliente quedó esperando, le responde de una vez.
  */
 export async function recheck(companyId: string, externalId: string): Promise<void> {
-  const s = await rowOf(companyId);
+  const s = await lineFor(companyId, externalId);
   if (!s || !aiReady()) return;
   await ingest(s, { pageId: s.pancake_page_id, token: decryptSecret(s.pancake_token) }, externalId);
 }
 
-/** Una empresa a la vez: si la pasada anterior sigue respondiendo, la siguiente no se monta encima. */
+/** Una línea a la vez: si su pasada anterior sigue respondiendo, la siguiente no se monta encima. */
 const running = new Set<string>();
 
 /** Conversaciones que ya se revisaron y no entran en la sombra (venían de antes de activarla). Se olvida al reiniciar. */
@@ -59,25 +83,36 @@ export function forgetSkipped(companyId: string): void {
   for (const key of skipped) if (key.startsWith(`${companyId}|`)) skipped.delete(key);
 }
 
-const setStatus = (companyId: string, status: string, cursor?: Date) =>
-  db.query(`UPDATE athena_settings SET shadow_status = $2, shadow_checked_at = now()${cursor ? ', shadow_cursor = $3' : ''} WHERE company_id = $1`, cursor ? [companyId, status.slice(0, 200), cursor] : [companyId, status.slice(0, 200)]);
+const setStatus = (lineId: string, status: string, cursor?: Date) =>
+  db.query(`UPDATE athena_lines SET shadow_status = $2, shadow_checked_at = now()${cursor ? ', shadow_cursor = $3' : ''} WHERE id = $1`, cursor ? [lineId, status.slice(0, 200), cursor] : [lineId, status.slice(0, 200)]);
 
-/** Una pasada para una empresa. Devuelve cuántas respuestas preparó. */
-export async function pollCompany(companyId: string): Promise<{ conversations: number; suggestions: number; status: string }> {
-  if (running.has(companyId)) return { conversations: 0, suggestions: 0, status: 'ocupado' };
-  running.add(companyId);
+type PollResult = { conversations: number; suggestions: number; status: string };
+
+/** Una pasada por todas las líneas de una empresa. Cada línea se lee por su cuenta y a la vez: un pico en una no deja esperando a las demás. */
+export async function pollCompany(companyId: string, lineId?: string): Promise<PollResult> {
+  const lines = (await linesOf(companyId)).filter((l) => !lineId || l.id === lineId);
+  if (!lines.length) return { conversations: 0, suggestions: 0, status: 'apagado' };
+  const results = await Promise.all(lines.map((l) => pollLine(l)));
+  const status = results.every((r) => r.status === 'ocupado') ? 'ocupado' : (results.find((r) => r.status !== 'ok' && r.status !== 'ocupado')?.status ?? 'ok');
+  return { conversations: results.reduce((n, r) => n + r.conversations, 0), suggestions: results.reduce((n, r) => n + r.suggestions, 0), status };
+}
+
+async function pollLine(s: ShadowRow): Promise<PollResult> {
+  if (running.has(s.id)) return { conversations: 0, suggestions: 0, status: 'ocupado' };
+  running.add(s.id);
   try {
-    return await pollOnce(companyId);
+    return await pollOnce(s);
+  } catch (err) {
+    await setStatus(s.id, `Error al leer la página: ${(err as Error).message.slice(0, 120)}`).catch(() => undefined);
+    return { conversations: 0, suggestions: 0, status: 'error' };
   } finally {
-    running.delete(companyId);
+    running.delete(s.id);
   }
 }
 
-async function pollOnce(companyId: string): Promise<{ conversations: number; suggestions: number; status: string }> {
-  const s = await rowOf(companyId);
-  if (!s) return { conversations: 0, suggestions: 0, status: 'apagado' };
+async function pollOnce(s: ShadowRow): Promise<PollResult> {
   if (!aiReady()) {
-    await setStatus(companyId, 'La IA no está conectada: sin ella no se pueden preparar respuestas.');
+    await setStatus(s.id, 'La IA no está conectada: sin ella no se pueden preparar respuestas.');
     return { conversations: 0, suggestions: 0, status: 'sin_ia' };
   }
   const ch: pancake.Channel = { pageId: s.pancake_page_id, token: decryptSecret(s.pancake_token) };
@@ -86,18 +121,18 @@ async function pollOnce(companyId: string): Promise<{ conversations: number; sug
   const since = new Date((s.shadow_cursor ?? s.shadow_since).getTime() - 60_000);
   const list = await pancake.listUpdatedConversations(ch, since, until);
   if (!list) {
-    await setStatus(companyId, 'Pancake no entregó la lista de conversaciones. Se reintenta sola en un minuto.');
+    await setStatus(s.id, 'Pancake no entregó la lista de conversaciones. Se reintenta sola en un minuto.');
     return { conversations: 0, suggestions: 0, status: 'error' };
   }
   let conversations = 0, suggestions = 0;
   for (const item of list.slice(0, MAX_CONVERSATIONS_PER_RUN)) {
-    if (skipped.has(`${companyId}|${item.id}`)) continue;
+    if (skipped.has(`${s.company_id}|${item.id}`)) continue;
     const n = await ingest(s, ch, item.id);
     if (n === null) continue;
     conversations++;
     suggestions += n;
   }
-  await setStatus(companyId, `Última lectura: ${conversations} conversación(es) con novedad, ${suggestions} respuesta(s) ${s.live_enabled ? 'enviada(s) o preparada(s)' : 'preparada(s)'}.`, until);
+  await setStatus(s.id, `Última lectura: ${conversations} conversación(es) con novedad, ${suggestions} respuesta(s) ${s.live_enabled ? 'enviada(s) o preparada(s)' : 'preparada(s)'}.`, until);
   return { conversations, suggestions, status: 'ok' };
 }
 
@@ -127,15 +162,17 @@ async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string, ado
   // esperando desde hace poco sin que nadie del equipo hubiera respondido.
   // Con la opción encendida, que alguien del equipo ya haya respondido no impide que Athena la atienda.
   const untouched = s.live_over_staff || !session.some((m) => m.sender === 'equipo' && m.human);
-  const live = Boolean(first) && s.live_enabled && Boolean(s.live_since) && (first!.getTime() >= s.live_since!.getTime()
+  // En una línea de despachos, a quien Hermes le está llevando un pedido no lo toma Athena.
+  const ofHermes = !conv?.is_live && s.live_enabled ? await hermesOwns(s, externalId) : false;
+  const live = !ofHermes && Boolean(first) && s.live_enabled && Boolean(s.live_since) && (first!.getTime() >= s.live_since!.getTime()
     ? inLiveWindow(s.live_from, s.live_to, s.timezone, first!)
     : untouched && first!.getTime() >= s.live_since!.getTime() - LIVE_BACKLOG_MS);
   // Opción «atender todos los chats de la línea»: si el cliente fue el último en escribir, hace poco, Athena toma el chat
   // aunque hubiera empezado antes de encenderla o lo llevara una vendedora. Lee lo hablado en los últimos dos días.
   const lastMessage = dated.at(-1);
   const waiting = Boolean(lastMessage) && lastMessage!.sender === 'cliente' && Date.now() - lastMessage!.at!.getTime() <= LIVE_BACKLOG_MS + 30 * 60_000;
-  if (!adopting && s.live_enabled && s.live_over_staff && waiting && (!conv || conv.is_shadow) && inLiveWindow(s.live_from, s.live_to, s.timezone, lastMessage!.at!)) {
-    conv = await makeLive(s.company_id, externalId, conv);
+  if (!adopting && !ofHermes && s.live_enabled && s.live_over_staff && waiting && (!conv || conv.is_shadow) && inLiveWindow(s.live_from, s.live_to, s.timezone, lastMessage!.at!)) {
+    conv = await makeLive(s.company_id, externalId, conv, s.id);
     await engine.addMessage(conv, 'sistema', 'El cliente estaba esperando respuesta: Athena toma este chat (está encendido que atienda todos los chats de la línea).');
     skipped.delete(`${s.company_id}|${externalId}`);
     const from = new Date(conv.live_from!).getTime();
@@ -143,7 +180,7 @@ async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string, ado
   }
   if (conv?.is_shadow && live && untouched) {
     // Estaba en sombra esperando respuesta: pasa a en vivo. Lo que Athena «habría dicho» nunca se envió, así que se quita.
-    const today = (await db.query(`SELECT count(*)::int AS n FROM athena_conversations WHERE company_id = $1 AND is_live AND created_at >= date_trunc('day', now())`, [s.company_id])).rows[0].n;
+    const today = (await db.query(`SELECT count(*)::int AS n FROM athena_conversations WHERE company_id = $1 AND line_id = $2 AND is_live AND created_at >= date_trunc('day', now())`, [s.company_id, s.id])).rows[0].n;
     if (today < s.shadow_daily_limit) {
       await db.query(`DELETE FROM athena_messages WHERE conversation_id = $1 AND ((role = 'athena' AND meta->>'shadow' = 'true') OR (role = 'sistema' AND body LIKE 'En sombra%'))`, [conv.id]);
       conv = (await db.query<engine.Conversation>(`UPDATE athena_conversations SET is_shadow = false, is_live = true, status = 'bot', draft = '{}'::jsonb, order_code = '', live_from = $2 WHERE id = $1 RETURNING *`, [conv.id, new Date(first!.getTime() - 1000)])).rows[0];
@@ -156,12 +193,12 @@ async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string, ado
       skipped.add(`${s.company_id}|${externalId}`);
       return null;
     }
-    const today = (await db.query(`SELECT count(*)::int AS n FROM athena_conversations WHERE company_id = $1 AND ${live ? 'is_live' : 'is_shadow'} AND created_at >= date_trunc('day', now())`, [s.company_id])).rows[0].n;
+    const today = (await db.query(`SELECT count(*)::int AS n FROM athena_conversations WHERE company_id = $1 AND line_id = $2 AND ${live ? 'is_live' : 'is_shadow'} AND created_at >= date_trunc('day', now())`, [s.company_id, s.id])).rows[0].n;
     if (today >= s.shadow_daily_limit) return null; // se reintenta mañana si sigue con actividad
     conv = (await db.query<engine.Conversation>(
-      `INSERT INTO athena_conversations (company_id, phone, customer_name, is_shadow, is_live, external_id, status, live_from) VALUES ($1, $2, '', $4, $5, $3, 'bot', $6)
+      `INSERT INTO athena_conversations (company_id, phone, customer_name, is_shadow, is_live, external_id, status, live_from, line_id) VALUES ($1, $2, '', $4, $5, $3, 'bot', $6, $7)
        ON CONFLICT (company_id, external_id) WHERE external_id IS NOT NULL DO UPDATE SET external_id = EXCLUDED.external_id RETURNING *`,
-      [s.company_id, pancake.phoneOf(externalId), externalId, !live, live, live ? new Date(first.getTime() - 1000) : null],
+      [s.company_id, pancake.phoneOf(externalId), externalId, !live, live, live ? new Date(first.getTime() - 1000) : null, s.id],
     )).rows[0];
   }
 
@@ -290,20 +327,20 @@ async function ingestLive(s: ShadowRow, conv: engine.Conversation, dated: pancak
 const TAKEN_CONTEXT_MS = 48 * 60 * 60_000;
 
 /** Deja una conversación en manos de Athena en vivo: si estaba en sombra o no existía, pasa a en vivo con lo hablado en los últimos dos días. */
-async function makeLive(companyId: string, externalId: string, conv: engine.Conversation | undefined): Promise<engine.Conversation> {
+async function makeLive(companyId: string, externalId: string, conv: engine.Conversation | undefined, lineId: string): Promise<engine.Conversation> {
   const since = new Date(Date.now() - TAKEN_CONTEXT_MS);
   if (conv) {
     await db.query(`DELETE FROM athena_messages WHERE conversation_id = $1 AND ((role = 'athena' AND meta->>'shadow' = 'true') OR (role = 'sistema' AND body LIKE 'En sombra%'))`, [conv.id]);
     return (await db.query<engine.Conversation>(
-      `UPDATE athena_conversations SET is_live = true, status = 'bot', attention = false, handoff_reason = '', taken_by = '', live_from = $2,
+      `UPDATE athena_conversations SET is_live = true, status = 'bot', attention = false, handoff_reason = '', taken_by = '', live_from = $2, line_id = coalesce(line_id, $3),
               draft = CASE WHEN is_shadow THEN '{}'::jsonb ELSE draft END, order_code = CASE WHEN is_shadow THEN '' ELSE order_code END, is_shadow = false WHERE id = $1 RETURNING *`,
-      [conv.id, since],
+      [conv.id, since, lineId],
     )).rows[0];
   }
   return (await db.query<engine.Conversation>(
-    `INSERT INTO athena_conversations (company_id, phone, customer_name, is_shadow, is_live, external_id, status, live_from) VALUES ($1, $2, '', false, true, $3, 'bot', $4)
+    `INSERT INTO athena_conversations (company_id, phone, customer_name, is_shadow, is_live, external_id, status, live_from, line_id) VALUES ($1, $2, '', false, true, $3, 'bot', $4, $5)
      ON CONFLICT (company_id, external_id) WHERE external_id IS NOT NULL DO UPDATE SET is_live = true, is_shadow = false, status = 'bot', live_from = EXCLUDED.live_from RETURNING *`,
-    [companyId, pancake.phoneOf(externalId), externalId, since],
+    [companyId, pancake.phoneOf(externalId), externalId, since, lineId],
   )).rows[0];
 }
 
@@ -312,20 +349,28 @@ async function makeLive(companyId: string, externalId: string, conv: engine.Conv
  * lo toma en vivo aunque lo viniera atendiendo una vendedora, lee lo hablado en los dos últimos días para seguir el hilo
  * y, si el cliente quedó esperando, le responde.
  */
-export async function adopt(companyId: string, chat: string, by: string): Promise<{ ok: boolean; error?: string; conversationId?: string; replied?: boolean }> {
-  const s = await rowOf(companyId);
-  if (!s) return { ok: false, error: 'La página de Pancake no está conectada.' };
-  if (!s.live_enabled) return { ok: false, error: 'Athena en vivo está apagada. Enciéndela en Ajustes de Athena.' };
+export async function adopt(companyId: string, chat: string, by: string, lineId?: string): Promise<{ ok: boolean; error?: string; conversationId?: string; replied?: boolean }> {
+  const all = await linesOf(companyId);
+  if (!all.length) return { ok: false, error: 'No hay ninguna línea de Pancake conectada.' };
+  const lines = all.filter((l) => l.live_enabled && (!lineId || l.id === lineId));
+  if (!lines.length) return { ok: false, error: 'Athena en vivo está apagada en esa línea. Enciéndela en Ajustes de Athena.' };
   if (!aiReady()) return { ok: false, error: 'La IA no está conectada.' };
   const raw = chat.trim();
   const digits = raw.replace(/\D/g, '');
-  const externalId = raw.startsWith(`${s.pancake_page_id}_`) ? raw : digits.length === 10 ? `${s.pancake_page_id}_57${digits}` : digits.length >= 11 ? `${s.pancake_page_id}_${digits}` : '';
-  if (!externalId) return { ok: false, error: 'Escribe el celular del cliente (10 dígitos).' };
-  const ch: pancake.Channel = { pageId: s.pancake_page_id, token: decryptSecret(s.pancake_token) };
-  const messages = await pancake.listMessages(ch, externalId);
-  if (!messages?.length) return { ok: false, error: 'No encontré un chat con ese número en la página conectada. Revisa el número.' };
+  // Con el identificador de Pancake se sabe la línea; con el celular se busca el chat en cada línea en vivo.
+  const byId = lines.find((l) => raw.startsWith(`${l.pancake_page_id}_`));
+  if (!byId && digits.length < 10) return { ok: false, error: 'Escribe el celular del cliente (10 dígitos).' };
+  let s: ShadowRow | undefined;
+  let externalId = '';
+  let ch: pancake.Channel | undefined;
+  for (const l of byId ? [byId] : lines) {
+    const id = byId ? raw : `${l.pancake_page_id}_${digits.length === 10 ? `57${digits}` : digits}`;
+    const channel: pancake.Channel = { pageId: l.pancake_page_id, token: decryptSecret(l.pancake_token) };
+    if ((await pancake.listMessages(channel, id))?.length) { s = l; externalId = id; ch = channel; break; }
+  }
+  if (!s || !ch) return { ok: false, error: 'No encontré un chat con ese número en las líneas conectadas. Revisa el número.' };
   const found = (await db.query<engine.Conversation>(`SELECT * FROM athena_conversations WHERE company_id = $1 AND external_id = $2`, [companyId, externalId])).rows[0];
-  const conv = await makeLive(companyId, externalId, found);
+  const conv = await makeLive(companyId, externalId, found, s.id);
   await engine.addMessage(conv, 'sistema', `${by} le pasó este chat a Athena.`);
   skipped.delete(`${companyId}|${externalId}`);
   const replied = (await ingest(s, ch, externalId, true)) ?? 0;
@@ -334,16 +379,12 @@ export async function adopt(companyId: string, chat: string, by: string): Promis
 
 /** Tarea frecuente: las empresas con Athena en vivo se leen más seguido, para que el cliente no espere. */
 export async function pollLive(): Promise<void> {
-  const { rows } = await db.query<{ company_id: string }>(`SELECT company_id FROM athena_settings WHERE shadow_enabled AND live_enabled AND pancake_token IS NOT NULL`);
+  const { rows } = await db.query<{ company_id: string }>(`SELECT DISTINCT company_id FROM athena_lines WHERE shadow_enabled AND live_enabled AND pancake_token IS NOT NULL`);
   for (const r of rows) await pollCompany(r.company_id).catch(() => undefined);
 }
 
 /** Tarea periódica: una pasada por cada empresa con la sombra encendida. */
 export async function pollShadow(): Promise<void> {
-  const { rows } = await db.query<{ company_id: string }>(`SELECT company_id FROM athena_settings WHERE shadow_enabled AND pancake_token IS NOT NULL`);
-  for (const r of rows) {
-    await pollCompany(r.company_id).catch(async (err) => {
-      await setStatus(r.company_id, `Error al leer la página: ${(err as Error).message.slice(0, 120)}`).catch(() => undefined);
-    });
-  }
+  const { rows } = await db.query<{ company_id: string }>(`SELECT DISTINCT company_id FROM athena_lines WHERE shadow_enabled AND pancake_token IS NOT NULL`);
+  for (const r of rows) await pollCompany(r.company_id).catch(() => undefined);
 }

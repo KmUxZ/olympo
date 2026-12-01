@@ -18,7 +18,9 @@ export function AthenaSettings() {
   const canEdit = me!.user.role === 'admin';
   const data = useApi<{ settings: S; aiReady: boolean; hermesActive: boolean; models: string[] }>('/api/athena/settings');
   const forms = useApi<FormsCheck>('/api/athena/forms');
-  const line = useApi<Shadow>('/api/athena/shadow', 60_000);
+  const lineList = useApi<{ lines: Line[] }>('/api/athena/lines', 60_000);
+  const liveLines = lineList.data?.lines.filter((l) => l.liveEnabled).length ?? 0;
+  const readLines = lineList.data?.lines.filter((l) => l.enabled).length ?? 0;
   const [tab, setTab] = useState<'operacion' | 'voz' | 'ventas'>('operacion');
   const [f, setF] = useState<S | null>(null);
   const [busy, setBusy] = useState(false);
@@ -65,18 +67,18 @@ export function AthenaSettings() {
           </p>
         </div>
         <div className="card card-pad stack">
-          <div className="row"><h3 className="grow">Línea de WhatsApp</h3>{line.data?.liveEnabled ? <Badge tone="ok">En vivo</Badge> : line.data?.enabled ? <Badge tone="info">Solo lectura</Badge> : <Badge tone="warn">Sin conectar</Badge>}</div>
+          <div className="row"><h3 className="grow">WhatsApp</h3>{liveLines ? <Badge tone="ok">{liveLines} en vivo</Badge> : readLines ? <Badge tone="info">Solo lectura</Badge> : <Badge tone="warn">Sin conectar</Badge>}</div>
           <p className="small muted">
-            {line.data?.liveEnabled
-              ? `Athena les responde a los clientes en la página ${line.data.pageId} de Pancake.`
-              : line.data?.enabled
-                ? `Athena lee la página ${line.data.pageId} de Pancake pero no le escribe a nadie (modo sombra). Para que responda, enciende «Athena en vivo» aquí abajo.`
-                : 'Aún no hay una página de Pancake conectada: Athena solo conversa en las pruebas. Conéctala aquí abajo, en «Modo sombra».'}
+            {liveLines
+              ? `Athena les responde a los clientes en ${liveLines} de ${lineList.data?.lines.length} línea(s). Se manejan aquí abajo.`
+              : readLines
+                ? 'Athena lee las líneas conectadas pero no le escribe a nadie (modo sombra). Para que responda, enciende «Responder en vivo» en la línea.'
+                : 'Aún no hay líneas conectadas: Athena solo conversa en las pruebas. Agrégalas aquí abajo.'}
           </p>
         </div>
       </div>
 
-      <ShadowCard canEdit={canEdit} />
+      <LinesSection canEdit={canEdit} pages={forms.data?.pages ?? []} />
       </div>
 
       <form className="card card-pad stack" onSubmit={save} noValidate hidden={tab === 'operacion'}>
@@ -173,25 +175,42 @@ export function AthenaSettings() {
   );
 }
 
-interface Shadow { pageId: string; hasToken: boolean; enabled: boolean; since: string | null; checkedAt: string | null; status: string; dailyLimit: number; today: number; total: number; aiReady?: boolean; liveEnabled: boolean; liveOverStaff: boolean; liveSince: string | null; liveFrom: string; liveTo: string; liveToday: number; liveTotal: number }
+interface Line { id: string; name: string; pageId: string; hasToken: boolean; enabled: boolean; since: string | null; checkedAt: string | null; status: string; dailyLimit: number; today: number; total: number; liveEnabled: boolean; liveOverStaff: boolean; liveSince: string | null; liveFrom: string; liveTo: string; liveToday: number; liveTotal: number; welcomeMessage: string; formPage: string }
 
-/** Modo sombra: Athena lee las conversaciones reales de una página y prepara lo que respondería, sin enviar nada. */
-function ShadowCard({ canEdit }: { canEdit: boolean }) {
-  const state = useApi<Shadow>('/api/athena/shadow', 60_000);
-  const [pageId, setPageId] = useState('');
-  const [token, setToken] = useState('');
-  const [limit, setLimit] = useState(50);
-  const [liveFrom, setLiveFrom] = useState('');
-  const [liveTo, setLiveTo] = useState('');
-  const [overStaff, setOverStaff] = useState(false);
+/** Las líneas de WhatsApp que atiende Athena: cada una con su conexión, su modo y su mensaje de bienvenida. */
+function LinesSection({ canEdit, pages }: { canEdit: boolean; pages: string[] }) {
+  const state = useApi<{ lines: Line[] }>('/api/athena/lines', 60_000);
+  const [adding, setAdding] = useState(false);
+  if (!state.data) return state.error ? <ErrorNote error={state.error} /> : <Loading />;
+  const lines = state.data.lines;
+  return (
+    <div className="stack">
+      <div className="card card-pad stack">
+        <div className="row">
+          <h3 className="grow">Líneas de WhatsApp</h3>
+          {canEdit && !adding && <button type="button" className="btn primary sm" onClick={() => setAdding(true)}>Agregar línea</button>}
+        </div>
+        <p className="small muted" style={{ margin: 0 }}>
+          Cada línea es un WhatsApp de Pancake. Primero se conecta en <strong>sombra</strong> (Athena lee y prepara respuestas sin enviarlas) y después se pasa a <strong>en vivo</strong> (les responde de verdad a los clientes).
+          Cada una se prende y se apaga por separado, y vende solo los productos que le asignes en el catálogo.
+        </p>
+        {!lines.length && !adding && <div className="alert info" role="status">Aún no hay líneas conectadas. Pulsa «Agregar línea» y pega el identificador y el token de la página de Pancake.</div>}
+      </div>
+      {lines.map((l) => <LineCard key={l.id} line={l} canEdit={canEdit} pages={pages} open={lines.length === 1} onChanged={async () => { await state.reload(); }} />)}
+      {adding && <LineCard line={null} canEdit={canEdit} pages={pages} open onChanged={async () => { setAdding(false); await state.reload(); }} onCancel={() => setAdding(false)} />}
+    </div>
+  );
+}
+
+function LineCard({ line, canEdit, pages, open, onChanged, onCancel }: { line: Line | null; canEdit: boolean; pages: string[]; open: boolean; onChanged: () => Promise<void>; onCancel?: () => void }) {
+  const [f, setF] = useState({
+    name: line?.name ?? '', pageId: line?.pageId ?? '', token: '', dailyLimit: line?.dailyLimit ?? 50, enabled: line?.enabled ?? true, liveEnabled: line?.liveEnabled ?? false,
+    from: line?.liveFrom ?? '', to: line?.liveTo ?? '', overStaff: line?.liveOverStaff ?? false, welcomeMessage: line?.welcomeMessage ?? '', formPage: line?.formPage ?? '',
+  });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const s = state.data;
-  useEffect(() => {
-    if (s) { setPageId((v) => v || s.pageId); setLimit(s.dailyLimit); setLiveFrom((v) => v || s.liveFrom); setLiveTo((v) => v || s.liveTo); setOverStaff(s.liveOverStaff); }
-  }, [s]);
-  if (!s) return state.error ? <ErrorNote error={state.error} /> : null;
+  const set = <K extends keyof typeof f>(k: K, v: (typeof f)[K]) => { setF({ ...f, [k]: v }); setNotice(null); };
 
   async function run(action: () => Promise<unknown>, done: string) {
     setBusy(true);
@@ -199,78 +218,86 @@ function ShadowCard({ canEdit }: { canEdit: boolean }) {
     setNotice(null);
     try {
       await action();
-      setToken('');
+      setF((x) => ({ ...x, token: '' }));
       setNotice(done);
-      await state.reload();
+      await onChanged();
     } catch (err) {
       setError((err as Error).message);
     } finally {
       setBusy(false);
     }
   }
-  const save = (enabled: boolean) => run(() => api('PUT', '/api/athena/shadow', { pageId: pageId.trim(), ...(token.trim() ? { token: token.trim() } : {}), enabled, dailyLimit: limit }), enabled ? 'Modo sombra encendido. Las conversaciones nuevas de esa página aparecerán en Conversaciones → Sombra.' : 'Modo sombra apagado.');
-
-  const setLive = (enabled: boolean) => {
-    if (enabled && !s.liveEnabled && !window.confirm('Athena va a responderles de verdad a los clientes por WhatsApp y a registrar las ventas en el formulario. Toma los chats nuevos desde ahora y los de las últimas 2 horas que nadie ha respondido. ¿La enciendes?')) return;
-    void run(() => api('PUT', '/api/athena/live', { enabled, from: liveFrom, to: liveTo, overStaff }), enabled ? (s.liveEnabled ? 'Cambios guardados.' : 'Athena en vivo encendida. Las conversaciones nuevas aparecen en Conversaciones.') : 'Athena en vivo apagada: ya no responde.');
-  };
+  function save() {
+    if (f.liveEnabled && !line?.liveEnabled && !window.confirm(`Athena va a responderles de verdad a los clientes de «${f.name || f.pageId}» por WhatsApp y a registrar las ventas. Toma los chats nuevos desde ahora y los de las últimas 2 horas que nadie ha respondido. ¿La enciendes?`)) return;
+    const body = { name: f.name.trim(), pageId: f.pageId.trim(), ...(f.token.trim() ? { token: f.token.trim() } : {}), dailyLimit: f.dailyLimit, enabled: f.enabled || f.liveEnabled, liveEnabled: f.liveEnabled, from: f.from, to: f.to, overStaff: f.overStaff, welcomeMessage: f.welcomeMessage, formPage: f.formPage };
+    void run(() => (line ? api('PUT', `/api/athena/lines/${line.id}`, body) : api('POST', '/api/athena/lines', body)), line ? 'Cambios guardados.' : 'Línea conectada.');
+  }
+  function remove() {
+    if (!line || !window.confirm(`¿Quitar la línea «${line.name || line.pageId}»? Athena deja de leerla y de responder ahí. Sus conversaciones se conservan.`)) return;
+    void run(() => api('DELETE', `/api/athena/lines/${line.id}`), 'Línea quitada.');
+  }
+  const badge = line?.liveEnabled ? <Badge tone="ok">En vivo</Badge> : line?.enabled ? <Badge tone="info">Sombra</Badge> : line ? <Badge tone="plain">Apagada</Badge> : <Badge tone="warn">Nueva</Badge>;
 
   return (
-    <>
-    <div className="card card-pad stack">
-      <div className="row"><h3 className="grow">Modo sombra</h3>{s.enabled ? <Badge tone="ok">Encendido</Badge> : <Badge tone="plain">Apagado</Badge>}</div>
-      <p className="small muted" style={{ margin: 0 }}>
-        Athena lee las conversaciones reales de una página de Pancake y prepara la respuesta que daría, <strong>sin enviarla</strong>: no le escribe al cliente, no toca Pancake y no registra ventas.
-        Sirve para comparar lo que diría con lo que respondió tu equipo. Solo entran conversaciones que empiecen después de encenderlo.
-      </p>
-      <ErrorNote error={error} />
-      {notice && <div className="alert ok" role="status">{notice}</div>}
-      <fieldset disabled={!canEdit || busy} className="stack" style={{ border: 0, padding: 0, margin: 0 }}>
-        <div className="row" style={{ flexWrap: 'wrap', alignItems: 'flex-start' }}>
-          <div className="grow"><Field label="Identificador de la página en Pancake" hint="Ej.: waba_1133695733166225. Está en Pancake → Configuración de la página."><input maxLength={80} value={pageId} onChange={(e) => setPageId(e.target.value)} /></Field></div>
-          <div className="grow"><Field label="Token de esa página" hint={s.hasToken ? 'Ya hay uno guardado. Déjalo vacío para conservarlo.' : 'Se guarda cifrado y no se vuelve a mostrar.'}><input type="password" autoComplete="off" maxLength={500} value={token} onChange={(e) => setToken(e.target.value)} placeholder={s.hasToken ? '••••••••' : ''} /></Field></div>
-          <Field label="Conversaciones nuevas por día" hint="Tope para controlar el gasto de la IA."><input type="number" min={1} max={500} style={{ width: 120 }} value={limit} onChange={(e) => setLimit(Math.max(1, Math.min(500, Math.round(Number(e.target.value) || 1))))} /></Field>
-        </div>
-      </fieldset>
-      {s.enabled && <p className="small" style={{ margin: 0 }}>Hoy: <strong>{s.today}</strong> de {s.dailyLimit} conversaciones · {s.total} en total. {s.status}</p>}
-      {canEdit ? (
-        <div className="actions">
-          {s.enabled
-            ? <><button type="button" className="btn" disabled={busy} onClick={() => void save(true)}>Guardar cambios</button><button type="button" className="btn danger" disabled={busy} onClick={() => void save(false)}>Apagar</button></>
-            : <button type="button" className="btn primary" disabled={busy || !pageId.trim() || (!token.trim() && !s.hasToken)} onClick={() => void save(true)}>Encender modo sombra</button>}
-          {s.enabled && <button type="button" className="btn" disabled={busy} onClick={() => void run(() => api('POST', '/api/athena/shadow/poll', {}), 'Página consultada.')}>Consultar ahora</button>}
-        </div>
-      ) : <div className="alert info" role="status">Solo el administrador puede encender o apagar el modo sombra.</div>}
-    </div>
-
-    <div className="card card-pad stack">
-      <div className="row"><h3 className="grow">Athena en vivo</h3>{s.liveEnabled ? <Badge tone="ok">Respondiendo</Badge> : <Badge tone="plain">Apagada</Badge>}</div>
-      <p className="small muted" style={{ margin: 0 }}>
-        Athena <strong>les responde de verdad a los clientes</strong> por WhatsApp en la página conectada arriba, manda las fotos y registra las ventas. Toma las conversaciones que empiecen después de encenderla, las de las últimas 2 horas que nadie del equipo haya respondido, y a los clientes antiguos que vuelvan a escribir después de más de un día.
-        Si alguien del equipo responde un chat desde Pancake, Athena se aparta de ese chat. Cuando pasa uno a una persona, lo deja como no leído en Pancake y en «Te esperan».
-      </p>
-      {!s.enabled && <div className="alert info" role="status">Primero conecta la página y enciende el modo sombra: de ahí lee Athena las conversaciones.</div>}
-      <fieldset disabled={!canEdit || busy || !s.enabled} className="stack" style={{ border: 0, padding: 0, margin: 0 }}>
-        <div className="row" style={{ flexWrap: 'wrap', alignItems: 'flex-start' }}>
-          <Field label="Toma chats nuevos desde" hint="Opcional. Ej.: 22:00"><input type="time" value={liveFrom} onChange={(e) => setLiveFrom(e.target.value)} /></Field>
-          <Field label="Hasta" hint="Ej.: 06:00. Vacío = todo el día."><input type="time" value={liveTo} onChange={(e) => setLiveTo(e.target.value)} /></Field>
-        </div>
-      </fieldset>
-      <label className="switch" style={{ alignItems: 'flex-start' }}>
-        <input type="checkbox" role="switch" checked={overStaff} disabled={!canEdit || busy || !s.enabled} onChange={(e) => setOverStaff(e.target.checked)} />
-        <span className="switch-track" aria-hidden="true" />
-        <span className="small"><strong>Atender todos los chats de la línea</strong><br /><span className="muted">Apagado (lo normal): Athena solo toma chats nuevos y se aparta si una vendedora responde desde Pancake. Encendido: toma cualquier chat donde el cliente esté esperando respuesta, aunque haya empezado antes o lo llevara una vendedora, y sigue respondiendo aunque una vendedora escriba. Úsalo para pruebas: si una vendedora y Athena atienden el mismo chat, el cliente puede recibir dos respuestas. Guarda para aplicar.</span></span>
-      </label>
-      <p className="small muted" style={{ margin: 0 }}>Fuera de ese horario los chats nuevos siguen en sombra (Athena no les escribe); los que ya venía atendiendo los sigue atendiendo. El tope diario es el mismo de arriba.</p>
-      {s.liveEnabled && <p className="small" style={{ margin: 0 }}>Hoy: <strong>{s.liveToday}</strong> de {s.dailyLimit} conversaciones en vivo · {s.liveTotal} en total.</p>}
-      {canEdit ? (
-        <div className="actions">
-          {s.liveEnabled
-            ? <><button type="button" className="btn" disabled={busy} onClick={() => setLive(true)}>Guardar cambios</button><button type="button" className="btn danger" disabled={busy} onClick={() => setLive(false)}>Apagar Athena en vivo</button></>
-            : <button type="button" className="btn primary" disabled={busy || !s.enabled} onClick={() => setLive(true)}>Encender Athena en vivo</button>}
-        </div>
-      ) : <div className="alert info" role="status">Solo el administrador puede encender o apagar Athena en vivo.</div>}
-    </div>
-    </>
+    <details className="card line-card" open={open}>
+      <summary className="row">
+        <strong className="grow">{line ? (line.name || line.pageId) : 'Nueva línea'}</strong>
+        {line && <span className="xs muted">{line.pageId}</span>}
+        {line?.liveEnabled && <span className="xs muted">hoy {line.liveToday} de {line.dailyLimit}</span>}
+        {badge}
+      </summary>
+      <div className="card-pad stack">
+        <ErrorNote error={error} />
+        {notice && <div className="alert ok" role="status">{notice}</div>}
+        <fieldset disabled={!canEdit || busy} className="stack" style={{ border: 0, padding: 0, margin: 0 }}>
+          <div className="row" style={{ flexWrap: 'wrap', alignItems: 'flex-start' }}>
+            <div className="grow"><Field label="Nombre de la línea" hint="Para reconocerla: «Bóxer», «Zafiro», «Veluna»…"><input maxLength={60} value={f.name} onChange={(e) => set('name', e.target.value)} /></Field></div>
+            <div className="grow"><Field label="Identificador de la página en Pancake" hint="Ej.: waba_1133695733166225."><input maxLength={80} value={f.pageId} onChange={(e) => set('pageId', e.target.value)} /></Field></div>
+            <div className="grow"><Field label="Token de esa página" hint={line?.hasToken ? 'Ya hay uno guardado. Déjalo vacío para conservarlo.' : 'Se guarda cifrado y no se vuelve a mostrar.'}><input type="password" autoComplete="off" maxLength={500} value={f.token} onChange={(e) => set('token', e.target.value)} placeholder={line?.hasToken ? '••••••••' : ''} /></Field></div>
+          </div>
+          <div className="row" style={{ flexWrap: 'wrap', alignItems: 'flex-start', gap: 24 }}>
+            <label className="switch" title="Athena lee la línea y prepara lo que respondería, sin enviarlo.">
+              <input type="checkbox" role="switch" checked={f.enabled || f.liveEnabled} disabled={f.liveEnabled} onChange={(e) => set('enabled', e.target.checked)} />
+              <span className="switch-track" aria-hidden="true" /><span className="small"><strong>Leer la línea</strong> (sombra)</span>
+            </label>
+            <label className="switch" title="Athena les responde de verdad a los clientes de esta línea.">
+              <input type="checkbox" role="switch" checked={f.liveEnabled} onChange={(e) => set('liveEnabled', e.target.checked)} />
+              <span className="switch-track" aria-hidden="true" /><span className="small"><strong>Responder en vivo</strong></span>
+            </label>
+            <label className="switch" title="Toma cualquier chat donde el cliente esté esperando, aunque haya empezado antes o lo llevara una vendedora, y sigue respondiendo aunque una vendedora escriba.">
+              <input type="checkbox" role="switch" checked={f.overStaff} onChange={(e) => set('overStaff', e.target.checked)} />
+              <span className="switch-track" aria-hidden="true" /><span className="small"><strong>Atender todos los chats</strong> de la línea</span>
+            </label>
+          </div>
+          <div className="row" style={{ flexWrap: 'wrap', alignItems: 'flex-start' }}>
+            <Field label="Toma chats nuevos desde" hint="Opcional. Ej.: 22:00"><input type="time" value={f.from} onChange={(e) => set('from', e.target.value)} /></Field>
+            <Field label="Hasta" hint="Vacío = todo el día."><input type="time" value={f.to} onChange={(e) => set('to', e.target.value)} /></Field>
+            <Field label="Chats nuevos por día" hint="Tope para controlar el gasto."><input type="number" min={1} max={500} style={{ width: 120 }} value={f.dailyLimit} onChange={(e) => set('dailyLimit', Math.max(1, Math.min(500, Math.round(Number(e.target.value) || 1))))} /></Field>
+            <div className="grow">
+              <Field label="Página en el formulario de ventas" hint="La opción de «Página» con la que esta línea registra sus ventas. Vacío = la general.">
+                {pages.length ? (
+                  <select value={f.formPage} onChange={(e) => set('formPage', e.target.value)}>
+                    <option value="">La general de los ajustes</option>
+                    {[...new Set([f.formPage, ...pages].filter(Boolean))].map((p) => <option key={p} value={p}>{p}</option>)}
+                  </select>
+                ) : <input maxLength={80} value={f.formPage} onChange={(e) => set('formPage', e.target.value)} placeholder="Configura primero los formularios" />}
+              </Field>
+            </div>
+          </div>
+          <Field label="Mensaje de bienvenida de esta línea" hint="Lo primero que Athena le manda a cada cliente de esta línea, tal cual. Vacío = el mensaje general de «Qué dice Athena».">
+            <textarea rows={5} maxLength={1500} value={f.welcomeMessage} onChange={(e) => set('welcomeMessage', e.target.value)} />
+          </Field>
+        </fieldset>
+        {line && (line.enabled || line.liveEnabled) && <p className="small" style={{ margin: 0 }}>{line.liveEnabled ? <>En vivo hoy: <strong>{line.liveToday}</strong> de {line.dailyLimit} · {line.liveTotal} en total. </> : <>En sombra hoy: <strong>{line.today}</strong> de {line.dailyLimit} · {line.total} en total. </>}{line.status}</p>}
+        {canEdit ? (
+          <div className="actions">
+            <button type="button" className="btn primary" disabled={busy || !f.pageId.trim() || (!f.token.trim() && !line?.hasToken)} onClick={save}>{line ? 'Guardar cambios' : 'Conectar línea'}</button>
+            {line?.enabled && <button type="button" className="btn" disabled={busy} onClick={() => void run(() => api('POST', '/api/athena/shadow/poll', { lineId: line.id }), 'Línea consultada.')}>Consultar ahora</button>}
+            {line && <button type="button" className="btn danger" disabled={busy} onClick={remove}>Quitar línea</button>}
+            {!line && onCancel && <button type="button" className="btn" disabled={busy} onClick={onCancel}>Cancelar</button>}
+          </div>
+        ) : <div className="alert info" role="status">Solo el administrador puede cambiar las líneas.</div>}
+      </div>
+    </details>
   );
 }
