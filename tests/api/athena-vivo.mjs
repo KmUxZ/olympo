@@ -216,6 +216,19 @@ const asked = seen.at(-1).messages.filter((m) => typeof m.content === 'string' &
 check('a un cliente antiguo que vuelve después de más de un día se le responde como conversación nueva', sentTo(CV).length === 1 && sentTo(CV)[0].message === 'RESPUESTA a: ¡Hola! Quiero más información.' && cv?.isLive === true, [sentTo(CV), cv]);
 check('y lo que se habló hace días no entra como contexto ni queda en la conversación', asked.length === 1 && asked[0] === '¡Hola! Quiero más información.' && !d.messages.some((m) => m.body.includes('obsequio')), [asked, d.messages.map((m) => m.body)]);
 
+// ── Devolverle el chat a Athena ──
+const sentC2 = sentTo(C2).length;
+write(C2, 'sigo esperando', null);
+await poll();
+check('mientras la lleva una persona, Athena no responde', sentTo(C2).length === sentC2, sentTo(C2));
+r = await call('POST', `/api/athena/conversations/${c2.id}/takeover`, sup, { human: false });
+await wait(2500);
+check('al devolvérsela, Athena le responde de una vez al cliente que quedó esperando', r.status === 200 && sentTo(C2).length === sentC2 + 1 && sentTo(C2).at(-1).message === 'RESPUESTA a: sigo esperando', sentTo(C2).slice(sentC2));
+await call('POST', `/api/athena/conversations/${c2.id}/takeover`, sup, { human: true });
+await call('POST', `/api/athena/conversations/${c2.id}/takeover`, sup, { human: false });
+await wait(1500);
+check('si no hay nada pendiente del cliente, devolverla no manda nada', sentTo(C2).length === sentC2 + 1, sentTo(C2).slice(sentC2));
+
 // ── Dos lecturas a la vez no duplican la respuesta ──
 const C3 = `${PAGE}_573001114455`;
 write(C3, 'respóndeme despacio', null);

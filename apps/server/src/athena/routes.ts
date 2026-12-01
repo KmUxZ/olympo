@@ -348,6 +348,8 @@ export function athenaRoutes(app: FastifyInstance): void {
     } else {
       await db.query(`UPDATE athena_conversations SET status = 'bot', attention = false, handoff_reason = '', taken_by = '' WHERE id = $1`, [id]);
       await engine.addMessage(c, 'sistema', `${req.ctx.name} le devolvió la conversación a Athena.`);
+      // En vivo: si el cliente quedó esperando, Athena le responde ya, sin esperar a que vuelva a escribir.
+      if (c.is_live && c.external_id) void shadow.recheck(req.ctx.companyId, c.external_id).catch(() => undefined);
     }
     return { ok: true };
   });

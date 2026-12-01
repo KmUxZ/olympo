@@ -28,6 +28,27 @@ export function inLiveWindow(from: string, to: string, timezone: string, at = ne
   return a < b ? now >= a && now < b : now >= a || now < b;
 }
 
+/** La configuración de lectura de una empresa, si tiene la página conectada y encendida. */
+async function rowOf(companyId: string): Promise<ShadowRow | undefined> {
+  const { rows } = await db.query<ShadowRow>(
+    `SELECT s.company_id, s.pancake_page_id, s.pancake_token, s.shadow_since, s.shadow_cursor, s.shadow_daily_limit, s.live_enabled, s.live_since, s.live_from, s.live_to, s.live_over_staff, c.timezone
+       FROM athena_settings s JOIN core_companies c ON c.id = s.company_id
+      WHERE s.company_id = $1 AND s.shadow_enabled AND s.pancake_token IS NOT NULL AND s.pancake_page_id <> '' AND c.status = 'active' AND c.products ? 'athena'`,
+    [companyId],
+  );
+  return rows[0];
+}
+
+/**
+ * Vuelve a mirar una conversación ya, sin esperar a que tenga novedad en Pancake. Se usa cuando alguien le devuelve
+ * el chat a Athena: si el cliente quedó esperando, le responde de una vez.
+ */
+export async function recheck(companyId: string, externalId: string): Promise<void> {
+  const s = await rowOf(companyId);
+  if (!s || !aiReady()) return;
+  await ingest(s, { pageId: s.pancake_page_id, token: decryptSecret(s.pancake_token) }, externalId);
+}
+
 /** Una empresa a la vez: si la pasada anterior sigue respondiendo, la siguiente no se monta encima. */
 const running = new Set<string>();
 
@@ -53,13 +74,7 @@ export async function pollCompany(companyId: string): Promise<{ conversations: n
 }
 
 async function pollOnce(companyId: string): Promise<{ conversations: number; suggestions: number; status: string }> {
-  const { rows } = await db.query<ShadowRow>(
-    `SELECT s.company_id, s.pancake_page_id, s.pancake_token, s.shadow_since, s.shadow_cursor, s.shadow_daily_limit, s.live_enabled, s.live_since, s.live_from, s.live_to, s.live_over_staff, c.timezone
-       FROM athena_settings s JOIN core_companies c ON c.id = s.company_id
-      WHERE s.company_id = $1 AND s.shadow_enabled AND s.pancake_token IS NOT NULL AND s.pancake_page_id <> '' AND c.status = 'active' AND c.products ? 'athena'`,
-    [companyId],
-  );
-  const s = rows[0];
+  const s = await rowOf(companyId);
   if (!s) return { conversations: 0, suggestions: 0, status: 'apagado' };
   if (!aiReady()) {
     await setStatus(companyId, 'La IA no está conectada: sin ella no se pueden preparar respuestas.');
