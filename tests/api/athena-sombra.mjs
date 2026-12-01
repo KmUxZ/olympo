@@ -183,6 +183,13 @@ r = await poll();
 d = await conv((await shadowList()).conversations.find((c) => c.phone.endsWith('3001119999')).id);
 check('si la IA no puede abrir la foto, responde sin ella en vez de fallar', r.suggestions === 1 && d.messages.at(-1).role === 'athena' && !JSON.stringify(seen.at(-1).messages).includes('foto-rota') && JSON.stringify(seen.at(-1).messages).includes('no se pudo abrir'), [r, d.messages]);
 
+// ── Audios ──
+const CA = `${PAGE}_573001110101`;
+write(CA, null, null, new Date(), [{ type: 'audio', url: 'https://content.pancake.test/nota' }]);
+await poll();
+d = await conv((await shadowList()).conversations.find((c) => c.phone.endsWith('3001110101')).id);
+check('una nota de voz le llega a Athena como «[Audio]» y la regla le dice que pida el mensaje por escrito', d.messages[0].body === '[Audio]' && d.messages.at(-1).body.includes('SUGERENCIA para: [Audio]') && JSON.stringify(seen.at(-1).system).includes('no puedes escuchar audios'), d.messages);
+
 // ── Apagar ──
 r = await call('PUT', '/api/athena/shadow', adm, { pageId: PAGE, enabled: false });
 check('se apaga conservando la página y el token', r.json.enabled === false && r.json.hasToken === true);

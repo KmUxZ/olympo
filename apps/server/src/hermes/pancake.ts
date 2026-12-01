@@ -75,7 +75,7 @@ export async function checkConnection(ch: Channel): Promise<{ ok: boolean; error
   }
 }
 
-export interface RemoteMessage { id: string; text: string; at: Date | null; sender: 'cliente' | 'equipo'; staffName?: string; hasAttachment: boolean; /** Enlaces de las fotos que mandó el cliente en este mensaje. */ photos?: string[]; /** Enlace del anuncio desde el que escribió el cliente («fb.me/abc»), si el mensaje llegó por un anuncio. */ adLink?: string }
+export interface RemoteMessage { id: string; text: string; at: Date | null; sender: 'cliente' | 'equipo'; staffName?: string; hasAttachment: boolean; /** El mensaje trae una nota de voz o un audio. */ audio?: boolean; /** Enlaces de las fotos que mandó el cliente en este mensaje. */ photos?: string[]; /** Enlace del anuncio desde el que escribió el cliente («fb.me/abc»), si el mensaje llegó por un anuncio. */ adLink?: string }
 
 /** Deja un enlace de anuncio en su forma corta y comparable: «https://fb.me/abc?x=1» → «fb.me/abc». Vacío si no es un enlace. */
 export function adLinkOf(raw: unknown): string {
@@ -131,6 +131,7 @@ export async function listMessages(ch: Channel, conversation: string): Promise<R
         staffName: from.admin_name ? String(from.admin_name).slice(0, 80) : undefined,
         hasAttachment: Array.isArray(m.attachments) && m.attachments.length > 0,
         ...(staff ? {} : { adLink: adLinkIn(m.attachments) || undefined, photos: photosIn(m.attachments) }),
+        audio: Array.isArray(m.attachments) && m.attachments.some((a: any) => /audio|voice/i.test(String(a?.type ?? a?.mime_type ?? ''))),
       });
     }
     return out.sort((a, b) => (a.at?.getTime() ?? 0) - (b.at?.getTime() ?? 0));

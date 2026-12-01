@@ -109,7 +109,7 @@ async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string): Pr
     // Hora siempre creciente dentro de la conversación: dos mensajes no pueden quedar empatados.
     const at = new Date(Math.max(m.at!.getTime(), clock + 2));
     clock = at.getTime();
-    const body = m.text || (m.sender === 'cliente' && m.photos?.length ? '[Foto]' : m.hasAttachment ? '[Foto o archivo]' : '');
+    const body = m.text || (m.sender === 'cliente' && m.photos?.length ? '[Foto]' : m.audio ? '[Audio]' : m.hasAttachment ? '[Foto o archivo]' : '');
     if (!body) continue;
     const role = m.sender === 'cliente' ? 'cliente' : 'persona';
     const fresh = await db.query(
