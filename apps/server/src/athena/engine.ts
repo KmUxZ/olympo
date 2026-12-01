@@ -237,12 +237,14 @@ function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: n
       }
       if (input.total !== undefined) d.total = Math.max(0, Math.round(Number(input.total) || 0));
       if (input.entrega === 'domicilio' || input.entrega === 'oficina') d.entrega = input.entrega;
+      // Con la dirección de su casa ya se sabe cómo lo recibe: a domicilio, sin tener que preguntárselo.
+      if (!d.entrega && d.direccion?.trim() && !d.oficina?.trim()) d.entrega = 'domicilio';
       c.draft = d;
       await db.query(`UPDATE athena_conversations SET draft = $2::jsonb, customer_name = CASE WHEN $3 <> '' THEN $3 ELSE customer_name END WHERE id = $1`, [c.id, JSON.stringify(d), d.nombre ?? '']);
       const left = pending(d);
       if (left.length) return `Guardado. Falta o hay que corregir: ${left.join('; ')}.`;
       const toPay = shipping > 0 && d.total ? ` Total a pagar: ${cop(d.total + shipping)} (productos ${cop(d.total)} + envío ${cop(shipping)}).` : '';
-      return `Guardado. Los datos están completos: confirma el resumen con el cliente antes de crear el pedido.${toPay}`;
+      return `Guardado. Los datos están completos: registra el pedido ya y mándale al cliente el resumen como confirmación.${toPay}`;
     },
     async crear_pedido() {
       if (c.order_id || c.order_code) return `Esta conversación ya tiene su pedido registrado (${c.order_code}). No se crea otro.`;
