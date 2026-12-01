@@ -15,6 +15,11 @@ import { BlockCustomerModal } from './Blocked';
 interface Chat {
   /** Etapa de la guía en Hoko, si el pedido está enlazado a una orden suya. */
   stage: string | null;
+  createdAt: string; trackingNumber: string;
+  /** Va en devolución (lo dice el pedido o la guía en Hoko). */
+  isReturn: boolean;
+  /** Devolución rectificada: cuándo se pistoleó la guía del paquete que volvió, y quién. */
+  returnReceivedAt: string | null; returnReceivedBy: string;
   id: string; code: string; customerName: string; phone: string; city: string; status: string; awaiting: string | null;
   attention: boolean; attentionReason: string; botPaused: boolean; ball: 'persona' | 'cliente' | 'proceso' | 'cerrado';
   waitingSince: string | null; unread: boolean; lastBody: string | null; lastDirection: 'in' | 'out' | null; lastSender: string | null; lastAt: string;
@@ -27,9 +32,17 @@ const BALL: Record<string, { label: string; tone: string; help: string }> = {
   cerrado: { label: 'Cerrado', tone: 'plain', help: 'Entregado, devuelto o cancelado.' },
 };
 const TABS: [string, string][] = [['persona', 'Te toca'], ['cliente', 'Esperando al cliente'], ['proceso', 'En curso'], ['cancelado', 'Cancelados']];
+/** Devoluciones: las que faltan por llegar y las que ya llegaron y se confirmaron pistoleando la guía. */
+const RETURNS: [string, string, string][] = [
+  ['devolucion', 'Faltan por llegar', 'Pedidos en devolución cuyo paquete todavía no se ha pistoleado: no han llegado.'],
+  ['rectificada', 'Rectificadas', 'Devoluciones que ya llegaron: se pistoleó su guía.'],
+];
+/** Día local de hace `n` días, como lo pide un campo de fecha (AAAA-MM-DD). */
+const dayAgo = (n: number) => { const d = new Date(Date.now() - n * 86400_000); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+interface Scan { code: string; result: 'ok' | 'ya' | 'no_encontrada'; order?: { id: string; code: string; customerName: string; trackingNumber: string; isReturn: boolean } }
 const MAIN_STAGES = ['activa', 'transito', 'bodega', 'reparto', 'finalizada'];
 // Hitos del pedido que se intercalan en la conversación.
-const STREAM_EVENTS = new Set(['creado', 'confirmado', 'cancelado', 'despachado', 'en_reparto', 'novedad', 'novedad_gestionada', 'entregado', 'devuelto', 'atencion', 'atendido', 'direccion_corregida', 'direccion_incompleta', 'bot_pausado', 'bot_reanudado']);
+const STREAM_EVENTS = new Set(['creado', 'confirmado', 'cancelado', 'despachado', 'en_reparto', 'novedad', 'novedad_gestionada', 'entregado', 'devuelto', 'atencion', 'atendido', 'devolucion_recibida', 'direccion_corregida', 'direccion_incompleta', 'bot_pausado', 'bot_reanudado']);
 const EVENT_TONE: Record<string, string> = { entregado: 'ok', confirmado: 'ok', novedad: 'danger', atencion: 'danger', devuelto: 'warn', cancelado: 'warn', bot_pausado: 'info', bot_reanudado: 'info' };
 
 /** Etapa de la guía según el último estado que informó Hoko. */
@@ -79,14 +92,21 @@ export function HermesChats() {
   const [ball, setBall] = useState('persona');
   const [search, setSearch] = useState('');
   const [stage, setStage] = useState('');
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  const [scanText, setScanText] = useState('');
+  const [scans, setScans] = useState<Scan[]>([]);
+  const [scanning, setScanning] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
   const path = useMemo(() => {
     const q = new URLSearchParams();
     if (ball) q.set('ball', ball);
     if (stage) q.set('stage', stage);
     if (search.trim()) q.set('q', search.trim());
+    if (from) q.set('from', from);
+    if (to) q.set('to', to);
     return `/api/hermes/chats?${q}`;
-  }, [ball, stage, search]);
+  }, [ball, stage, search, from, to]);
   const list = useApi<{ chats: Chat[]; counts: Record<string, number>; stages: Record<string, number> }>(path, 8000);
   const now = useNow(5000);
   const chats = list.data?.chats ?? [];
@@ -96,6 +116,31 @@ export function HermesChats() {
   // Un solo filtro a la vez; tocar el que ya está elegido lo quita y muestra todas.
   const pickBall = (value: string) => { setBall(!stage && ball === value ? '' : value); setStage(''); setSelected(null); };
   const pickStage = (value: string) => { setStage(stage === value ? '' : value); if (stage !== value) setBall(''); setSelected(null); };
+
+  const inReturns = !stage && (ball === 'devolucion' || ball === 'rectificada');
+  /** Pistolear una guía (o pegar varias): el paquete devuelto queda confirmado como recibido. */
+  async function scan(e: FormEvent) {
+    e.preventDefault();
+    const code = scanText.trim();
+    if (!code || scanning) return;
+    setScanning(true);
+    setScanText('');
+    try {
+      const res = await api<{ results: Scan[] }>('POST', '/api/hermes/returns/scan', { code });
+      setScans((prev) => [...res.results.reverse(), ...prev].slice(0, 8));
+      await list.reload();
+    } catch (err) {
+      setScans((prev) => [{ code: (err as Error).message, result: 'no_encontrada' as const }, ...prev].slice(0, 8));
+    } finally {
+      setScanning(false);
+    }
+  }
+  async function undoScan(s: Scan) {
+    if (!s.order) return;
+    await api('POST', `/api/hermes/returns/${s.order.id}/undo`, {}).catch(() => undefined);
+    setScans((prev) => prev.filter((x) => x !== s));
+    await list.reload();
+  }
 
   // Si "Te toca" está vacío al entrar, se muestra todo para no abrir una bandeja en blanco.
   const autoSwitched = useRef(false);
@@ -117,19 +162,52 @@ export function HermesChats() {
           <h1>Chats</h1>
           <p className="muted small">Las conversaciones del bot con cada cliente. Primero, las que llevan más tiempo esperándote.</p>
         </div>
-        <div className="inbox-counts" role="group" aria-label="Filtrar conversaciones">
-          {TABS.map(([v, label]) => (
-            <button key={v} type="button" className={`inbox-count ${v === 'persona' && counts.persona ? 'alert' : ''}`} aria-pressed={!stage && ball === v} title={BALL[v]?.help ?? 'Pedidos cancelados por el cliente o por el equipo'} onClick={() => pickBall(v)}>
-              <b>{counts[v] ?? 0}</b><span>{label}</span>
-            </button>
+        <Freshness updatedAt={list.updatedAt} error={list.error} staleAfterMs={30_000} />
+      </div>
+
+      <div className="inbox-board card" role="group" aria-label="Filtrar conversaciones">
+        <div className="inbox-dates">
+          <span className="inbox-group-title">Pedidos del</span>
+          <input type="date" aria-label="Desde el día" value={from} max={to || undefined} onChange={(e) => { setFrom(e.target.value); setSelected(null); }} />
+          <span className="small muted">al</span>
+          <input type="date" aria-label="Hasta el día" value={to} min={from || undefined} onChange={(e) => { setTo(e.target.value); setSelected(null); }} />
+          {([['Hoy', 0, 0], ['Ayer', 1, 1], ['7 días', 6, 0]] as [string, number, number][]).map(([label, a, b]) => (
+            <button key={label} type="button" className="btn sm ghost" aria-pressed={from === dayAgo(a) && to === dayAgo(b)} onClick={() => { setFrom(dayAgo(a)); setTo(dayAgo(b)); setSelected(null); }}>{label}</button>
           ))}
-          <span className="inbox-count-sep" aria-hidden="true" />
-          {STAGES.filter(([v]) => stages[v] || stage === v || MAIN_STAGES.includes(v)).map(([v, label, hint]) => (
-            <button key={v} type="button" className="inbox-count" aria-pressed={stage === v} title={`Hoko · ${hint}`} onClick={() => pickStage(v)}>
-              <b>{stages[v] ?? 0}</b><span>{label}</span>
-            </button>
-          ))}
-          <Freshness updatedAt={list.updatedAt} error={list.error} staleAfterMs={30_000} />
+          <button type="button" className="btn sm ghost" aria-pressed={!from && !to} onClick={() => { setFrom(''); setTo(''); setSelected(null); }}>Todos</button>
+          {(from || to) && <span className="small muted">Los contadores y la lista muestran solo los pedidos de esos días.</span>}
+        </div>
+        <div className="inbox-groups">
+          <div className="inbox-group">
+            <span className="inbox-group-title">Bandejas</span>
+            <div className="inbox-counts">
+              {TABS.map(([v, label]) => (
+                <button key={v} type="button" className={`inbox-count ${v === 'persona' && counts.persona ? 'alert' : ''}`} aria-pressed={!stage && ball === v} title={BALL[v]?.help ?? 'Pedidos cancelados por el cliente o por el equipo'} onClick={() => pickBall(v)}>
+                  <b>{counts[v] ?? 0}</b><span>{label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="inbox-group">
+            <span className="inbox-group-title">Guía en Hoko</span>
+            <div className="inbox-counts">
+              {STAGES.filter(([v]) => v !== 'devolucion' && (stages[v] || stage === v || MAIN_STAGES.includes(v))).map(([v, label, hint]) => (
+                <button key={v} type="button" className="inbox-count" aria-pressed={stage === v} title={`Hoko · ${hint}`} onClick={() => pickStage(v)}>
+                  <b>{stages[v] ?? 0}</b><span>{label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="inbox-group">
+            <span className="inbox-group-title">Devoluciones</span>
+            <div className="inbox-counts">
+              {RETURNS.map(([v, label, hint]) => (
+                <button key={v} type="button" className={`inbox-count ${v === 'devolucion' && counts.devolucion ? 'warn' : ''}`} aria-pressed={!stage && ball === v} title={hint} onClick={() => pickBall(v)}>
+                  <b>{counts[v] ?? 0}</b><span>{label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
       </div>
 
@@ -138,6 +216,23 @@ export function HermesChats() {
         <aside className="inbox-list" aria-label="Conversaciones">
           <div className="inbox-filters">
             <input aria-label="Buscar conversación" placeholder="Buscar cliente, teléfono, pedido o guía" value={search} onChange={(e) => setSearch(e.target.value)} />
+            {inReturns && (
+              <form className="scan-box" onSubmit={scan}>
+                <label className="xs" htmlFor="scan-guide"><strong>Rectificar devoluciones</strong> · pistolea la guía del paquete que llegó</label>
+                <input id="scan-guide" autoFocus autoComplete="off" placeholder="Pistolea o escribe la guía y Enter" value={scanText} onChange={(e) => setScanText(e.target.value)} disabled={scanning} />
+                {scans.length > 0 && (
+                  <ul className="scan-log" aria-live="polite">
+                    {scans.map((s, k) => (
+                      <li key={`${s.code}-${k}`} className={s.result}>
+                        {s.result === 'ok' ? <>✓ <strong>{s.order?.trackingNumber || s.code}</strong> · {s.order?.code} {s.order?.customerName}{s.order && !s.order.isReturn ? ' · Hoko aún no la reporta como devolución' : ''} <button type="button" className="link" onClick={() => void undoScan(s)}>Deshacer</button></>
+                          : s.result === 'ya' ? <>• <strong>{s.order?.trackingNumber || s.code}</strong> ya estaba rectificada ({s.order?.code})</>
+                          : <>✕ <strong>{s.code}</strong> no coincide con ninguna guía ni pedido</>}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </form>
+            )}
           </div>
           <div className="inbox-items">
             {!list.data ? <Loading /> : chats.length ? chats.map((c) => (
@@ -154,12 +249,13 @@ export function HermesChats() {
                   <span className="inbox-item-tags">
                     <span className={`badge ${BALL[c.ball].tone}`}>{BALL[c.ball].label}</span>
                     <span className="xs muted">{c.code} · {ORDER_STATUS[c.status]?.label}</span>
-                    {c.stage && <span className={`badge ${STAGE_TONE[c.stage] ?? 'plain'}`} title="Estado de la guía en Hoko">Hoko: {STAGE_LABEL[c.stage]}</span>}
+                    {c.stage && c.stage !== 'devolucion' && <span className={`badge ${STAGE_TONE[c.stage] ?? 'plain'}`} title="Estado de la guía en Hoko">Hoko: {STAGE_LABEL[c.stage]}</span>}
+                    {c.returnReceivedAt ? <span className="badge ok" title={`La pistoleó ${c.returnReceivedBy || 'el equipo'}`}>Rectificada · {fmtDateTime(c.returnReceivedAt)}</span> : c.isReturn ? <span className="badge danger">Devolución · no ha llegado</span> : null}
                     {c.botPaused && <span className="xs" title="Una persona tomó esta conversación">· bot en pausa</span>}
                   </span>
                 </span>
               </button>
-            )) : <Empty>{search ? 'Ninguna conversación coincide.' : ball === 'persona' ? 'Nada pendiente: ninguna conversación te espera.' : 'No hay conversaciones aquí.'}</Empty>}
+            )) : <Empty>{search ? 'Ninguna conversación coincide.' : ball === 'persona' ? 'Nada pendiente: ninguna conversación te espera.' : ball === 'devolucion' && !stage ? 'Ninguna devolución pendiente por llegar' + (from || to ? ' en esos días.' : '.') : ball === 'rectificada' && !stage ? 'Aún no se ha rectificado ninguna devolución. Pistolea la guía del paquete que llegó.' : from || to ? 'No hay conversaciones de pedidos de esos días aquí.' : 'No hay conversaciones aquí.'}</Empty>}
           </div>
         </aside>
 

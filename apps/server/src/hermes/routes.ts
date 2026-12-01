@@ -1,6 +1,7 @@
 // Hermes · rutas: pedidos, acciones, conversación, novedades, panel y ajustes.
 // Quién ve qué: administrador y supervisor gestionan todos los pedidos de la empresa;
 // una vendedora puede crear pedidos y ver únicamente los que se le atribuyen.
+import { localToUtc } from '../core/time.ts';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { db } from '../db/db.ts';
@@ -549,8 +550,44 @@ export function hermesRoutes(app: FastifyInstance): void {
    *   cerrado  → entregado, devuelto o cancelado
    * Se ordena por quién lleva más tiempo esperando.
    */
+  /**
+   * Devoluciones rectificadas: se pistolea (o se escribe) la guía del paquete que volvió y queda confirmado que llegó.
+   * Acepta el número de guía, el código del pedido o un texto de QR que los contenga, y varios de una vez.
+   */
+  app.post('/api/hermes/returns/scan', guard('admin', 'supervisor'), async (req) => {
+    const b = parse(z.object({ code: z.string().trim().min(3).max(4000) }), req.body);
+    const results: { code: string; result: 'ok' | 'ya' | 'no_encontrada'; order?: { id: string; code: string; customerName: string; trackingNumber: string; isReturn: boolean } }[] = [];
+    for (const raw of [...new Set(b.code.split(/[\s,;]+/).map((x) => x.trim()).filter((x) => x.length >= 3))].slice(0, 100)) {
+      // Un QR puede traer una dirección web o texto alrededor: se prueban el texto tal cual y cada tramo de letras y números.
+      const guides = [...new Set([raw, ...(raw.match(/[A-Za-z0-9]{5,}/g) ?? [])])];
+      const found = (await db.query<{ id: string; company_id: string; code: string; customer_name: string; tracking_number: string; return_received_at: Date | null; is_return: boolean }>(
+        `SELECT o.id, o.company_id, o.code, o.customer_name, o.tracking_number, o.return_received_at,
+                (o.status = 'devuelto' OR (o.operator_ref <> '' AND o.operator_state IN ('11', '19', '20'))) AS is_return
+           FROM hermes_orders o WHERE o.company_id = $1 AND ((o.tracking_number <> '' AND o.tracking_number = ANY($2::text[])) OR upper(o.code) = upper($3))
+          ORDER BY o.created_at DESC LIMIT 1`,
+        [req.ctx.companyId, guides, raw],
+      )).rows[0];
+      if (!found) { results.push({ code: raw, result: 'no_encontrada' }); continue; }
+      const order = { id: found.id, code: found.code, customerName: found.customer_name, trackingNumber: found.tracking_number, isReturn: found.is_return };
+      if (found.return_received_at) { results.push({ code: raw, result: 'ya', order }); continue; }
+      await db.query(`UPDATE hermes_orders SET return_received_at = now(), return_received_by = $2 WHERE id = $1`, [found.id, req.ctx.name]);
+      await bot.logEvent(found, 'devolucion_recibida', `Devolución rectificada: el paquete llegó y se confirmó su guía${found.is_return ? '' : ' (Hoko aún no la reporta como devolución)'}`, req.ctx.name);
+      results.push({ code: raw, result: 'ok', order });
+    }
+    return { results };
+  });
+  /** Deshacer una rectificación hecha por error. */
+  app.post('/api/hermes/returns/:id/undo', guard('admin', 'supervisor'), async (req) => {
+    const { id } = parse(z.object({ id: z.uuid() }), req.params);
+    const r = await db.query<{ id: string; company_id: string }>(`UPDATE hermes_orders SET return_received_at = NULL, return_received_by = '' WHERE id = $1 AND company_id = $2 AND return_received_at IS NOT NULL RETURNING id, company_id`, [id, req.ctx.companyId]);
+    if (!r.rows.length) throw notFound('Ese pedido no está rectificado.');
+    await bot.logEvent(r.rows[0], 'devolucion_recibida', 'Se deshizo la rectificación de la devolución', req.ctx.name);
+    return { ok: true };
+  });
+
   app.get('/api/hermes/chats', guard('admin', 'supervisor'), async (req) => {
-    const q = parse(z.object({ ball: z.enum(['persona', 'cliente', 'proceso', 'cerrado', 'cancelado']).optional(), stage: z.enum(['activa', 'transito', 'bodega', 'reparto', 'finalizada', 'novedad', 'oficina', 'devolucion']).optional(), q: z.string().trim().max(80).optional() }), req.query);
+    const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional();
+    const q = parse(z.object({ from: day, to: day, ball: z.enum(['persona', 'cliente', 'proceso', 'cerrado', 'cancelado', 'devolucion', 'rectificada']).optional(), stage: z.enum(['activa', 'transito', 'bodega', 'reparto', 'finalizada', 'novedad', 'oficina', 'devolucion']).optional(), q: z.string().trim().max(80).optional() }), req.query);
     const FINAL = `('entregado', 'devuelto', 'cancelado')`;
     const BALL = `CASE WHEN o.attention THEN 'persona' WHEN o.status IN ${FINAL} THEN 'cerrado' WHEN o.awaiting IS NOT NULL THEN 'cliente' ELSE 'proceso' END`;
     // Etapa de la guía según el último estado que informó el operador (Hoko). Solo aplica a pedidos enlazados a una orden suya.
@@ -563,14 +600,24 @@ export function hermesRoutes(app: FastifyInstance): void {
                         WHEN o.operator_state = '6' THEN 'novedad'
                         WHEN o.operator_state = '10' THEN 'oficina'
                         WHEN o.operator_state IN ('11', '19', '20') THEN 'devolucion' END`;
-    const params: unknown[] = [req.ctx.companyId];
-    let where = '';
+    // En devolución: lo dice el pedido o lo dice la guía en Hoko. «Rectificada» = el paquete ya llegó y se pistoleó su guía.
+    const RETURN = `(o.status = 'devuelto' OR (o.operator_ref <> '' AND o.operator_state IN ('11', '19', '20')))`;
+    // Rango de días por fecha del pedido, en la hora local de la empresa. Aplica a la lista y a todos los contadores.
+    const dayStart = (d: string, plus = 0) => { const [y, m, dd] = d.split('-').map(Number); return localToUtc(req.ctx.company.timezone, y, m, dd + plus).toISOString(); };
+    const base: unknown[] = [req.ctx.companyId];
+    let dates = '';
+    if (q.from) { base.push(dayStart(q.from)); dates += ` AND o.created_at >= $${base.length}::timestamptz`; }
+    if (q.to) { base.push(dayStart(q.to, 1)); dates += ` AND o.created_at < $${base.length}::timestamptz`; }
+    const params: unknown[] = [...base];
+    let where = dates;
     if (q.stage) {
       params.push(q.stage);
       where += ` AND ${STAGE} = $${params.length}`;
     }
     // «cancelado» es una bandeja aparte: todos los cancelados, tengan o no un aviso pendiente.
     if (q.ball === 'cancelado') where += ` AND o.status = 'cancelado'`;
+    else if (q.ball === 'devolucion') where += ` AND ${RETURN} AND o.return_received_at IS NULL`;
+    else if (q.ball === 'rectificada') where += ` AND o.return_received_at IS NOT NULL`;
     else if (q.ball) {
       params.push(q.ball);
       where += ` AND ${BALL} = $${params.length}`;
@@ -582,20 +629,22 @@ export function hermesRoutes(app: FastifyInstance): void {
     const [rows, counts, stages] = await Promise.all([
       db.query(
         `SELECT o.id, o.code, o.customer_name AS "customerName", o.phone, o.city, o.status, o.awaiting, o.attention, o.attention_reason AS "attentionReason",
-                o.bot_paused AS "botPaused", o.taken_by AS "takenBy", o.total, o.tracking_number AS "trackingNumber", ${BALL} AS ball, ${STAGE} AS stage,
+                o.bot_paused AS "botPaused", o.taken_by AS "takenBy", o.total, o.tracking_number AS "trackingNumber", ${BALL} AS ball, ${STAGE} AS stage, o.created_at AS "createdAt", ${RETURN} AS "isReturn", o.return_received_at AS "returnReceivedAt", o.return_received_by AS "returnReceivedBy",
                 CASE WHEN o.attention THEN o.attention_at WHEN o.awaiting IS NOT NULL THEN o.last_outbound_at END AS "waitingSince",
                 (o.last_inbound_at IS NOT NULL AND (o.seen_at IS NULL OR o.last_inbound_at > o.seen_at)) AS unread,
                 m.body AS "lastBody", m.direction AS "lastDirection", m.sender AS "lastSender", coalesce(m.created_at, o.created_at) AS "lastAt"
            FROM hermes_orders o
            LEFT JOIN LATERAL (SELECT body, direction, sender, created_at FROM hermes_messages WHERE order_id = o.id ORDER BY created_at DESC LIMIT 1) m ON true
           WHERE o.company_id = $1 ${where}
-          ORDER BY o.attention DESC, CASE WHEN o.attention THEN o.attention_at END ASC NULLS LAST, coalesce(m.created_at, o.created_at) DESC
-          LIMIT 200`,
+          ORDER BY ${q.ball === 'rectificada' ? 'o.return_received_at DESC' : 'o.attention DESC, CASE WHEN o.attention THEN o.attention_at END ASC NULLS LAST, coalesce(m.created_at, o.created_at) DESC'}
+          LIMIT ${q.ball === 'devolucion' || q.ball === 'rectificada' ? 500 : 200}`,
         params,
       ),
-      db.query(`SELECT ${BALL} AS ball, count(*)::int AS n FROM hermes_orders o WHERE o.company_id = $1 GROUP BY 1
-                UNION ALL SELECT 'cancelado', count(*)::int FROM hermes_orders o WHERE o.company_id = $1 AND o.status = 'cancelado'`, [req.ctx.companyId]),
-      db.query(`SELECT ${STAGE} AS stage, count(*)::int AS n FROM hermes_orders o WHERE o.company_id = $1 AND o.operator_ref <> '' GROUP BY 1`, [req.ctx.companyId]),
+      db.query(`SELECT ${BALL} AS ball, count(*)::int AS n FROM hermes_orders o WHERE o.company_id = $1 ${dates} GROUP BY 1
+                UNION ALL SELECT 'cancelado', count(*)::int FROM hermes_orders o WHERE o.company_id = $1 ${dates} AND o.status = 'cancelado'
+                UNION ALL SELECT 'devolucion', count(*)::int FROM hermes_orders o WHERE o.company_id = $1 ${dates} AND ${RETURN} AND o.return_received_at IS NULL
+                UNION ALL SELECT 'rectificada', count(*)::int FROM hermes_orders o WHERE o.company_id = $1 ${dates} AND o.return_received_at IS NOT NULL`, base),
+      db.query(`SELECT ${STAGE} AS stage, count(*)::int AS n FROM hermes_orders o WHERE o.company_id = $1 ${dates} AND o.operator_ref <> '' GROUP BY 1`, base),
     ]);
     return { serverTime: new Date(), chats: rows.rows, counts: Object.fromEntries(counts.rows.map((c) => [c.ball, c.n])), stages: Object.fromEntries(stages.rows.filter((c) => c.stage).map((c) => [c.stage, c.n])) };
   });

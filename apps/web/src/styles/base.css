@@ -611,3 +611,20 @@ button.link { background: none; border: 0; padding: 0; font: inherit; color: var
 .switch input:focus-visible + .switch-track { outline: 2px solid var(--color-primary, #4f46e5); outline-offset: 2px; }
 .switch input:disabled + .switch-track { opacity: 0.5; }
 .switch-label { font-size: var(--text-sm); color: var(--color-text-muted); white-space: nowrap; }
+
+/* Hermes · Chats: tablero de filtros en grupos, fechas y rectificación de devoluciones */
+.inbox-board { padding: var(--space-3) var(--space-4); display: grid; gap: var(--space-3); margin-bottom: var(--space-3); }
+.inbox-dates { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.inbox-dates input[type="date"] { width: auto; padding: 4px 8px; }
+.inbox-dates .btn[aria-pressed="true"] { background: var(--color-text); color: var(--color-surface); border-color: var(--color-text); }
+.inbox-groups { display: flex; flex-wrap: wrap; gap: var(--space-3) var(--space-5); }
+.inbox-group { display: grid; gap: 6px; align-content: start; }
+.inbox-group-title { font-size: 0.6875rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--color-text-muted); }
+.inbox-group .inbox-counts { gap: var(--space-2); }
+.inbox-count.warn { background: var(--color-warn-bg, #fff7e6); border-color: #f0d48a; }
+.scan-box { display: grid; gap: 6px; padding: var(--space-2); border-radius: var(--radius-sm); background: var(--color-surface-alt); border: 1px dashed var(--color-border); }
+.scan-log { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; font-size: var(--text-xs); }
+.scan-log li.ok { color: var(--color-ok); }
+.scan-log li.ya { color: var(--color-text-muted); }
+.scan-log li.no_encontrada { color: var(--color-danger); }
+.scan-log .link { background: none; border: 0; padding: 0; font: inherit; color: inherit; text-decoration: underline; cursor: pointer; }

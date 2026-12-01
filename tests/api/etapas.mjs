@@ -50,5 +50,31 @@ await call('POST', `/api/hermes/orders/${suelto.id}/simulate-reply`, sup, { payl
 r = await chats('?ball=cancelado');
 check('la bandeja de cancelados trae los pedidos cancelados, con su contador', r.chats.length === 1 && r.chats[0].customerName === 'Sin Guía' && r.chats[0].status === 'cancelado' && r.counts.cancelado === 1, [r.chats.map((c) => [c.customerName, c.status]), r.counts]);
 
+// ── Devoluciones y rectificadas ──
+const dev = all.chats.find((c) => c.stage === 'devolucion');
+r = await chats('?ball=devolucion');
+check('la bandeja de devoluciones trae las que faltan por llegar', Boolean(dev) && r.counts.devolucion >= 1 && r.counts.devolucion === r.chats.length && r.chats.every((c) => c.isReturn && !c.returnReceivedAt) && !r.counts.rectificada, [r.counts, r.chats.map((c) => c.customerName)]);
+const pending = r.counts.devolucion;
+const scan = async (code) => (await call('POST', '/api/hermes/returns/scan', sup, { code })).json.results;
+let sc = await scan(dev.trackingNumber);
+check('pistolear la guía rectifica la devolución', sc.length === 1 && sc[0].result === 'ok' && sc[0].order.code === dev.code && sc[0].order.isReturn === true, sc);
+r = await chats('?ball=rectificada');
+check('pasa a rectificadas y sale de las que faltan por llegar', r.chats.length === 1 && r.chats[0].id === dev.id && Boolean(r.chats[0].returnReceivedAt) && r.chats[0].returnReceivedBy !== '' && r.counts.rectificada === 1 && r.counts.devolucion === pending - 1, [r.counts, r.chats.map((c) => c.customerName)]);
+sc = await scan(`${dev.trackingNumber}
+GUIA-QUE-NO-EXISTE https://rastreo.test/guia/${all.chats.find((c) => c.stage === 'transito').trackingNumber}`);
+check('varias de una vez: avisa la repetida, la que no existe y lee la guía dentro del texto de un QR', sc.length === 3 && sc[0].result === 'ya' && sc[1].result === 'no_encontrada' && sc[2].result === 'ok' && sc[2].order.isReturn === false, sc);
+check('deshacer una rectificación la devuelve a las que faltan por llegar', (await call('POST', `/api/hermes/returns/${dev.id}/undo`, sup, {})).status === 200 && (await chats('?ball=devolucion')).counts.devolucion === pending && (await call('POST', `/api/hermes/returns/${dev.id}/undo`, sup, {})).status === 404);
+
+// ── Rango de fechas (por fecha del pedido) ──
+const iso = (plus) => { const d = new Date(Date.now() + plus * 86400_000); return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota' }).format(d); };
+const total = (await chats()).chats.length;
+r = await chats(`?from=${iso(0)}&to=${iso(0)}`);
+check('filtrar por hoy trae los pedidos de hoy, con sus contadores', r.chats.length === total && r.counts.cancelado === 1 && r.stages.transito >= 1, [r.chats.length, total, r.counts]);
+r = await chats(`?from=${iso(-7)}&to=${iso(-1)}`);
+check('un rango sin pedidos deja la lista y todos los contadores en cero', r.chats.length === 0 && Object.values(r.counts).every((n) => !n) && Object.keys(r.stages).length === 0, [r.chats.length, r.counts, r.stages]);
+r = await chats(`?from=${iso(0)}&to=${iso(0)}&ball=devolucion`);
+check('la fecha se combina con la bandeja', r.chats.length === pending && r.chats.every((c) => c.isReturn), r.chats.map((c) => c.customerName));
+check('una fecha mal escrita se rechaza', (await call('GET', '/api/hermes/chats?from=ayer', sup)).status === 400);
+
 console.log(f ? `\n${f} FALLARON` : '\nTODO OK');
 process.exit(f ? 1 : 0);
