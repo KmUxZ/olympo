@@ -50,13 +50,16 @@ const athenaTo = (conv) => sent.filter((s) => s.conv === conv && typeof s.messag
 
 // ── IA imitada ──
 const seen = [];
+let inFlight = 0, peak = 0;
 createServer((req, res) => {
   let body = '';
   req.on('data', (d) => (body += d));
-  req.on('end', () => {
+  req.on('end', async () => {
     const b = JSON.parse(body || '{}');
     seen.push(b);
     const said = b.messages.filter((x) => x.role === 'user' && typeof x.content === 'string' && !x.content.startsWith('<estado>')).at(-1)?.content ?? '';
+    // Una respuesta lenta, para ver cuántas se atienden a la vez.
+    if (/despacio/.test(said)) { inFlight++; peak = Math.max(peak, inFlight); await wait(900); inFlight--; }
     res.setHeader('content-type', 'application/json');
     res.end(JSON.stringify({ id: 'msg_test', type: 'message', role: 'assistant', model: 'claude-haiku-5-5', content: [{ type: 'text', text: `RESPUESTA a: ${said}` }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: /cara/.test(said) ? 200_000_000 : 100, output_tokens: 20 } }));
   });
@@ -176,6 +179,15 @@ broken[A] = false;
 await poll();
 h = await health();
 check('cuando la línea vuelve a leerse, el aviso se quita solo', h.lines.length === 0 && h.warnings.length === 0, h);
+
+// ── Varios chats a la vez en la misma línea ──
+const many = [11, 12, 13, 14, 15, 16].map((n) => `${A}_5730011100${n}`);
+for (const c of many) write(c, `respóndeme despacio ${c.slice(-2)}`);
+const t0 = Date.now();
+await poll();
+const took = Date.now() - t0;
+check('seis chats que llegan juntos a una línea se atienden varios a la vez, no uno tras otro', many.every((c) => athenaTo(c).length === 1) && peak >= 3 && peak <= 5 && took < 7500, [peak, took, many.map((c) => athenaTo(c).length)]);
+check('y cada cliente recibe su propia respuesta', many.every((c) => athenaTo(c)[0].message === `RESPUESTA a: respóndeme despacio ${c.slice(-2)}`), many.map((c) => athenaTo(c)[0]?.message));
 
 // ── Quitar una línea ──
 r = await call('DELETE', `/api/athena/lines/${LB}`, adm);

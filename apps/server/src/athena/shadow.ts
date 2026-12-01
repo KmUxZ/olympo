@@ -73,6 +73,11 @@ export async function recheck(companyId: string, externalId: string): Promise<vo
   await ingest(s, { pageId: s.pancake_page_id, token: decryptSecret(s.pancake_token) }, externalId);
 }
 
+/** Cuántos chats de una misma línea atiende Athena al tiempo. */
+const lineConcurrency = () => Math.max(1, Math.min(20, Number(process.env.ATHENA_CONCURRENCY) || 5));
+/** Chats que fallaron al leerse, y cuántas veces seguidas. */
+const stumbles = new Map<string, number>();
+
 /** Una línea a la vez: si su pasada anterior sigue respondiendo, la siguiente no se monta encima. */
 const running = new Set<string>();
 
@@ -125,15 +130,30 @@ async function pollOnce(s: ShadowRow): Promise<PollResult> {
     await setStatus(s.id, 'Pancake no entregó la lista de conversaciones. Se reintenta sola en un minuto.');
     return { conversations: 0, suggestions: 0, status: 'error' };
   }
-  let conversations = 0, suggestions = 0;
-  for (const item of list.slice(0, MAX_CONVERSATIONS_PER_RUN)) {
-    if (skipped.has(`${s.company_id}|${item.id}`)) continue;
-    const n = await ingest(s, ch, item.id);
-    if (n === null) continue;
-    conversations++;
-    suggestions += n;
-  }
-  await setStatus(s.id, `Última lectura: ${conversations} conversación(es) con novedad, ${suggestions} respuesta(s) ${s.live_enabled ? 'enviada(s) o preparada(s)' : 'preparada(s)'}.`, until);
+  let conversations = 0, suggestions = 0, failed = 0;
+  const items = list.slice(0, MAX_CONVERSATIONS_PER_RUN).filter((item) => !skipped.has(`${s.company_id}|${item.id}`));
+  // Varios chats a la vez: cada uno es independiente, así que el que tarda no deja esperando a los demás.
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const item = items[next++];
+      const key = `${s.company_id}|${item.id}`;
+      try {
+        const n = await ingest(s, ch, item.id);
+        stumbles.delete(key);
+        if (n === null) continue;
+        conversations++;
+        suggestions += n;
+      } catch {
+        // Un chat que falla no frena a los demás. Se reintenta en la siguiente lectura; si sigue fallando, se deja de lado.
+        const times = (stumbles.get(key) ?? 0) + 1;
+        if (times >= 3) { stumbles.delete(key); skipped.add(key); } else { stumbles.set(key, times); failed++; }
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(lineConcurrency(), items.length) }, worker));
+  // Si algún chat falló, la próxima lectura vuelve a mirar desde el mismo punto (lo ya respondido no se repite).
+  await setStatus(s.id, `Última lectura: ${conversations} conversación(es) con novedad, ${suggestions} respuesta(s) ${s.live_enabled ? 'enviada(s) o preparada(s)' : 'preparada(s)'}${failed ? `, ${failed} por reintentar` : ''}.`, failed ? (s.shadow_cursor ?? s.shadow_since) : until);
   return { conversations, suggestions, status: 'ok' };
 }
 
