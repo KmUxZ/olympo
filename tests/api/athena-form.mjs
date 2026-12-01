@@ -161,7 +161,7 @@ check('una conversación de prueba no escribe en el formulario', posts.length ==
 check('por defecto no se cobra envío aparte', (await call('GET', '/api/athena/settings', adm)).json.settings.shippingCost === 0);
 await call('PUT', '/api/athena/settings', adm, { ...settings, orderDestination: 'formulario', shippingCost: 16900 });
 s = await say('3007770030', 'quiero dos buzos para cartagena');
-check('la IA sabe el costo de envío y que lo paga el cliente', promptText().includes('El envío cuesta $16.900') && promptText().includes('valor del envío, total a pagar'), promptText().slice(-1400));
+check('la IA sabe el costo de envío y que lo paga el cliente', promptText().includes('El envío cuesta $16.900') && promptText().includes('valor del envío y total a pagar') && promptText().includes('en el mismo mensaje en que le pides la ciudad') && promptText().includes('Si el cliente pone peros por el envío') && promptText().includes('• Segundo celular (opcional)') && promptText().includes('resumen COMPLETO'), promptText().slice(-1400));
 check('al completar los datos se le da el total con envío', /Total a pagar: \$114\.700 \(productos \$97\.800 \+ envío \$16\.900\)/.test(lastBot(await conv(s.conversationId))), lastBot(await conv(s.conversationId)));
 await say('3007770030', 'sí');
 d = await conv(s.conversationId);

@@ -48,14 +48,16 @@ const money = (n: number) => `$${n.toLocaleString('es-CO')}`;
 
 /** El mensaje con el que se piden los datos de una vez: el que escribió la empresa o uno por defecto según a dónde va la venta. */
 export function dataRequestOf(k: Knowledge): string {
-  if (k.dataRequest.trim()) return k.dataRequest.trim();
-  const lines = ['Para dejar tu pedido listo, regálame estos datos:', '', '• Nombre completo', '• Ciudad y departamento', '• Dirección (calle o carrera y número)', '• Barrio y un punto de referencia'];
+  // El mensaje que escribió la empresa se respeta; si no pide los celulares, se le añaden al final.
+  const own = k.dataRequest.trim();
+  if (own) return /celular|tel[eé]fono|n[uú]mero de contacto/i.test(own) ? own : `${own}\n• Celular de contacto\n• Segundo celular (opcional)`;
+  const lines = ['Para dejar tu pedido listo, regálame estos datos:', '', '• Nombre completo', '• Ciudad y departamento', '• Dirección (calle o carrera y número)', '• Barrio y un punto de referencia', '• Celular de contacto', '• Segundo celular (opcional)'];
   if (k.orderMode === 'formulario' && k.officePickup) lines.push('', '¿Te lo enviamos a tu dirección o prefieres recogerlo en una oficina de Interrapidísimo?');
   return lines.join('\n');
 }
 
 /** Qué datos reunir cuando la venta se registra en el formulario del equipo. */
-const FORM_NEEDS = (k: Knowledge) => `- Necesitas: nombre completo; qué productos, cantidades y tallas; el valor total según el catálogo; la ciudad; y cómo lo recibe. El teléfono ya lo tienes: es el número desde el que escribe. Si da un segundo celular, guárdalo en celular2.
+const FORM_NEEDS = (k: Knowledge) => `- Necesitas: nombre completo; qué productos, cantidades y tallas; el valor total según el catálogo; la ciudad; y cómo lo recibe. Celulares: pídele un celular de contacto para la entrega y un segundo celular, que es opcional. Guárdalos en celular y celular2. Si dice que es el mismo número del chat, o no da otro, se usa el del chat: no insistas.
 - Cómo lo recibe (entrega): ${k.officePickup ? 'pregúntale si se lo enviamos a su dirección (domicilio) o si prefiere recogerlo en una oficina de la transportadora (oficina). Lo decide el cliente.' : 'se lo enviamos a su dirección (domicilio).'}
 - Si es a domicilio: dirección con nomenclatura (por ejemplo "Carrera 15 # 20-19" o "Manzana 7 casa 8"), y aparte el barrio con un punto de referencia. Guarda en direccion solo la nomenclatura.${k.officePickup ? '\n- Si es en oficina: pregúntale la dirección de la oficina donde lo recoge y guárdala en oficina. Si no sabe la dirección, pregúntale en qué barrio queda la oficina y guárdalo en barrio. No hace falta la dirección de su casa.' : ''}
 - Ciudad: guarda el municipio en ciudad. Si la herramienta dice que hay varios lugares con ese nombre, pregúntale el departamento y guárdalo en departamento. Si dice que no está en la lista de envíos, confírmalo una vez y, si sigue igual, pásalo a una persona.
@@ -113,13 +115,14 @@ Cómo llevar la venta:
 - Si el cliente duda o se queda en «lo voy a pensar», no insistas con los datos: recuérdale en una frase la oferta y que paga al recibir, y déjale la puerta abierta.
 
 Cómo tomar un pedido:
-${k.orderMode === 'formulario' ? FORM_NEEDS(k) : `- Necesitas: nombre completo, dirección con nomenclatura (por ejemplo "Calle 10 # 5-20 apto 201"), barrio, ciudad, qué productos y cantidades, y el valor total según el catálogo. El teléfono ya lo tienes: es el número desde el que escribe.`}
+${k.orderMode === 'formulario' ? FORM_NEEDS(k) : `- Necesitas: nombre completo, dirección con nomenclatura (por ejemplo "Calle 10 # 5-20 apto 201"), barrio, ciudad, qué productos y cantidades, y el valor total según el catálogo. Celulares: pídele un celular de contacto para la entrega y un segundo celular, que es opcional. Guárdalos en celular y celular2. Si dice que es el mismo número del chat, o no da otro, se usa el del chat: no insistas.`}
 - Cuando el cliente diga que quiere comprar, pídele los datos que falten en UN solo mensaje, con este texto (quita de la lista lo que ya te haya dado):
 <mensaje_de_datos>
 ${dataRequestOf(k)}
 </mensaje_de_datos>
 - Cada vez que el cliente te dé alguno de esos datos, guárdalo con guardar_datos. La herramienta te dice qué falta o qué está mal; después del mensaje de datos, pregunta solo por eso, de a una cosa y con naturalidad, sin volver a mandar la lista completa.
-${k.shippingCost > 0 ? `- El envío cuesta ${money(k.shippingCost)} y lo paga el cliente; díselo antes de pedirle los datos. En total guarda solo el valor de los productos: el sistema suma el envío.\n` : ''}- Antes de crear el pedido, repítele al cliente el resumen (productos, ${k.shippingCost > 0 ? 'valor de los productos, valor del envío, total a pagar' : 'total'}, dirección) y espera a que diga que sí.
+${k.shippingCost > 0 ? `- El envío cuesta ${money(k.shippingCost)} y lo paga el cliente al recibir, junto con el producto. Dilo siempre en el mismo mensaje en que le pides la ciudad o los datos, y otra vez en el resumen: que no se entere del envío al final. En total guarda solo el valor de los productos: el sistema suma el envío.\n` : ''}- Si el cliente pone peros por el envío (que está caro, que por qué lo cobran, que lo quiere gratis, que mejor lo piensa): no lo pases a una persona ni te quedes callada. Respóndele con calma y con lo que sí es cierto según la información de arriba: ${k.shippingCost > 0 ? `el envío vale ${money(k.shippingCost)} a cualquier ciudad, ` : ''}es lo que cobra la transportadora por llevárselo hasta la puerta, no paga nada por adelantado (paga todo al recibir) y con la oferta sigue saliéndole a muy buen precio. Después invítalo a seguir con una sola pregunta. No inventes envío gratis ni descuentos que no estén escritos arriba; si después de eso no quiere, déjale la puerta abierta sin insistir.
+- Antes de crear el pedido, mándale al cliente el resumen COMPLETO para que lo confirme, un dato por línea: nombre, productos con tallas y cantidades, ${k.shippingCost > 0 ? 'valor de los productos, valor del envío y total a pagar' : 'total a pagar'}, ciudad y departamento, dirección y barrio (o la oficina donde lo recoge), celular de contacto y segundo celular si lo dio. Pregúntale si todo está bien y espera a que diga que sí. Si corrige algo, guárdalo y muéstrale otra vez el dato corregido.
 - ${k.canCreateOrders ? 'Con su confirmación, usa crear_pedido. Si la herramienta devuelve un problema, resuélvelo con el cliente o pásalo a una persona.' : 'Con su confirmación, usa pasar_a_humano con el motivo "Pedido listo para crear": una persona del equipo lo registra.'}
 - ${k.orderMode === 'formulario' ? 'Después de registrar el pedido, avísale que quedó anotado y que el equipo de despachos le escribe con la guía.' : 'Después de crear el pedido, avísale que recibirá un mensaje de confirmación del área de despachos.'}
 
@@ -151,6 +154,7 @@ const TOOLS: Anthropic.Beta.BetaTool[] = [
         entrega: { type: 'string', enum: ['domicilio', 'oficina'], description: 'Cómo lo recibe: en su dirección o en una oficina de la transportadora' },
         oficina: { type: 'string', description: 'Oficina de la transportadora donde lo recoge (solo con entrega en oficina)' },
         categoria: { type: 'string', description: 'Categoría del producto, una de las que indique el sistema' },
+        celular: { type: 'string', description: 'Celular de contacto para la entrega, si el cliente dio uno distinto al del chat' },
         celular2: { type: 'string', description: 'Segundo celular de contacto, si el cliente lo dio' },
       },
       additionalProperties: false,

@@ -27,7 +27,7 @@ export interface Conversation {
   /** Enlace del anuncio desde el que escribió el cliente («fb.me/abc»), si llegó por uno. */
   ad_link: string;
 }
-interface Draft { nombre?: string; direccion?: string; barrio?: string; ciudad?: string; departamento?: string; productos?: string; total?: number; indicaciones?: string; entrega?: 'domicilio' | 'oficina'; oficina?: string; categoria?: string; celular2?: string }
+interface Draft { nombre?: string; direccion?: string; barrio?: string; ciudad?: string; departamento?: string; productos?: string; total?: number; indicaciones?: string; entrega?: 'domicilio' | 'oficina'; oficina?: string; categoria?: string; celular?: string; celular2?: string }
 
 export async function settingsOf(companyId: string) {
   const { rows } = await db.query(`SELECT * FROM athena_settings WHERE company_id = $1`, [companyId]);
@@ -181,6 +181,12 @@ function priceFloor(products: { price: number; offers?: string }[]): number {
   return values.length ? Math.min(...values) : 0;
 }
 
+/** El celular de contacto: el que dio el cliente si es un número válido; si no, el del chat. */
+function contactPhone(c: Conversation, d: Draft): string {
+  const given = (d.celular ?? '').replace(/\D/g, '');
+  return given.length >= 10 && given.length <= 13 ? given : c.phone;
+}
+
 const cop = (n: number) => `$${n.toLocaleString('es-CO')}`;
 const plainName = (s: string) => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
 
@@ -190,7 +196,7 @@ function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: n
   return {
     async guardar_datos(input) {
       const d: Draft = { ...c.draft };
-      for (const key of ['nombre', 'direccion', 'barrio', 'ciudad', 'departamento', 'productos', 'indicaciones', 'oficina', 'categoria', 'celular2'] as const) {
+      for (const key of ['nombre', 'direccion', 'barrio', 'ciudad', 'departamento', 'productos', 'indicaciones', 'oficina', 'categoria', 'celular', 'celular2'] as const) {
         if (typeof input[key] === 'string') d[key] = (input[key] as string).trim().slice(0, 300);
       }
       if (input.total !== undefined) d.total = Math.max(0, Math.round(Number(input.total) || 0));
@@ -216,7 +222,7 @@ function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: n
           // Las conversaciones de prueba no escriben en el formulario real: se comprueba todo y se muestra qué se enviaría.
           // Ni las pruebas ni la sombra escriben en el formulario real.
           const dry = c.is_test || c.is_shadow;
-          const sale = await sendSale(form, c.phone, d, dry, shipping);
+          const sale = await sendSale(form, contactPhone(c, d), d, dry, shipping);
           c.order_code = c.is_shadow ? 'SOMBRA' : c.is_test ? 'PRUEBA' : 'FORMULARIO';
           await db.query(`UPDATE athena_conversations SET order_code = $2 WHERE id = $1`, [c.id, c.order_code]);
           await addMessage(c, 'sistema', dry
@@ -234,7 +240,9 @@ function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: n
         return 'El pedido lo registra una persona del equipo. La conversación ya se le pasó: dile al cliente que en un momento le confirman.';
       }
       const parsed = parseOrder({
-        customerName: d.nombre, phone: c.phone, address: d.direccion, neighborhood: d.barrio ?? '', city: d.ciudad, notes: d.indicaciones ?? '',
+        // El pedido sigue ligado al número del chat (por ahí le escribe Hermes); los celulares que dio para la entrega van en las notas.
+        customerName: d.nombre, phone: c.phone, address: d.direccion, neighborhood: d.barrio ?? '', city: d.ciudad,
+        notes: [d.indicaciones ?? '', contactPhone(c, d) !== c.phone ? `Celular de entrega: ${contactPhone(c, d)}` : '', d.celular2 ? `Segundo celular: ${d.celular2}` : ''].filter(Boolean).join(' · ').slice(0, 300),
         items: [{ free: true, name: d.productos, qty: 1, price: d.total }, ...(shipping > 0 ? [{ name: 'Envío', qty: 1, price: shipping }] : [])], externalRef: '',
       });
       if (!parsed.success) return `No se puede crear: revisa ${parsed.error.issues.map((i) => String(i.path[0])).join(', ')}.`;
