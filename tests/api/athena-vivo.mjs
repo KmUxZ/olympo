@@ -92,7 +92,8 @@ const adm = await login('admin'), sup = await login('supervisora'), v1 = await l
 const conv = async (id) => (await call('GET', `/api/athena/conversations/${id}`, sup)).json;
 const inbox = async (view = '') => (await call('GET', `/api/athena/conversations${view ? `?view=${view}` : ''}`, sup)).json.conversations;
 const byPhone = async (phone, view) => (await inbox(view)).find((c) => c.phone.endsWith(phone));
-const poll = async () => (await call('POST', '/api/athena/shadow/poll', sup, {})).json;
+// Si justo corre la lectura automática, la manual responde «ocupado»: se espera y se repite.
+const poll = async () => { for (;;) { const j = (await call('POST', '/api/athena/shadow/poll', sup, {})).json; if (j.status !== 'ocupado') return j; await wait(400); } };
 const settings = { enabled: false, assistantName: 'Camila', businessAbout: 'Ropa.', tone: '', shippingPolicy: 'Todo el país.', paymentPolicy: 'Contraentrega.', extraRules: '', model: 'claude-haiku-5-5', createOrders: true };
 await call('PUT', '/api/athena/settings', adm, { ...settings, orderDestination: 'formulario', formHomeUrl: `https://docs.google.com/forms/d/e/${HOME}/viewform`, formSeller: 'asesora numero 4', formPage: 'tienda 35' });
 const PIXEL = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg' + 'A'.repeat(40) + '==';
@@ -228,6 +229,20 @@ await call('POST', `/api/athena/conversations/${c2.id}/takeover`, sup, { human: 
 await call('POST', `/api/athena/conversations/${c2.id}/takeover`, sup, { human: false });
 await wait(1500);
 check('si no hay nada pendiente del cliente, devolverla no manda nada', sentTo(C2).length === sentC2 + 1, sentTo(C2).slice(sentC2));
+
+// ── Pasarle un chat a mano ──
+const CW = `${PAGE}_573001110003`;
+write(CW, 'Hola, precio?', null); await wait(20); write(CW, 'Son $39.900', 'Carolina'); await wait(20); write(CW, 'listo, lo quiero', null);
+await poll();
+check('un chat que ya atiende una vendedora no lo toma Athena sola', sentTo(CW).length === 0, sentTo(CW));
+check('la vendedora no puede pasarle chats a Athena, y un número que no existe se avisa', (await call('POST', '/api/athena/live/adopt', v1, { chat: '3001110003' })).status === 403 && (await call('POST', '/api/athena/live/adopt', sup, { chat: '3009990000' })).json.error?.code === 'no_se_pudo');
+r = await call('POST', '/api/athena/live/adopt', sup, { chat: '300 111 0003' });
+const cx = await byPhone('3001110003', 'bot');
+const ctx = seen.at(-1).messages.filter((m) => typeof m.content === 'string' && !m.content.startsWith('<estado>'));
+check('un chat que llevaba una vendedora se le puede pasar a Athena con el celular: lo toma y le responde al cliente', r.status === 200 && r.json.replied === true && cx?.isLive === true && sentTo(CW).length === 1 && sentTo(CW)[0].message === 'RESPUESTA a: listo, lo quiero', [r.json, cx, sentTo(CW)]);
+check('y sigue el hilo con lo que ya había dicho la vendedora', ctx.some((m) => m.role === 'assistant' && m.content === 'Son $39.900') && ctx[0].content === 'Hola, precio?', ctx);
+await poll();
+check('después sigue atendiéndolo sin apartarse por los mensajes viejos de la vendedora', (await conv(cx.id)).conversation.status === 'bot' && sentTo(CW).length === 1, sentTo(CW));
 
 // ── Dos lecturas a la vez no duplican la respuesta ──
 const C3 = `${PAGE}_573001114455`;

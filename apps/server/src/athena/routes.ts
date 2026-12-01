@@ -312,6 +312,15 @@ export function athenaRoutes(app: FastifyInstance): void {
     return shadowState(req.ctx.companyId);
   });
 
+  /** Pasarle a Athena un chat a mano, por el celular del cliente: lo toma en vivo aunque lo llevara una vendedora. */
+  app.post('/api/athena/live/adopt', guard('admin', 'supervisor'), async (req) => {
+    const b = parse(z.object({ chat: z.string().trim().min(7).max(120) }), req.body);
+    const res = await shadow.adopt(req.ctx.companyId, b.chat, req.ctx.name);
+    if (!res.ok) throw badRequest(res.error ?? 'No se pudo pasar el chat.', 'no_se_pudo');
+    await auditBy(req.ctx, { action: 'athena.chat_pasado', entityType: 'conversacion', entityId: res.conversationId!, summary: 'Le pasó un chat de Pancake a Athena en vivo' });
+    return res;
+  });
+
   /** Lee la página ahora, sin esperar a la consulta de cada minuto. */
   app.post('/api/athena/shadow/poll', guard('admin', 'supervisor'), async (req) => ({ ...(await shadow.pollCompany(req.ctx.companyId)), state: await shadowState(req.ctx.companyId) }));
 

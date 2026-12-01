@@ -43,6 +43,25 @@ export function AthenaChats() {
     if (rows.length && !rows.some((r) => r.id === selected)) setSelected(rows[0].id);
   }, [rows, selected]);
 
+  /** Pasarle a Athena un chat real de Pancake, por el celular del cliente. */
+  async function adoptChat() {
+    const chat = window.prompt('Celular del cliente (10 dígitos) del chat que quieres que atienda Athena:');
+    if (!chat?.trim()) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await api<{ conversationId: string; replied: boolean }>('POST', '/api/athena/live/adopt', { chat: chat.trim() });
+      setView('');
+      setSelected(res.conversationId);
+      await list.reload();
+      if (!res.replied) window.alert('Athena ya tiene ese chat, pero no le escribió todavía: lo último no es del cliente o es de hace más de dos horas y media. Le responde apenas el cliente escriba.');
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   /** Empieza una conversación de prueba: tú haces de cliente. */
   async function newTest() {
     setBusy(true);
@@ -71,6 +90,7 @@ export function AthenaChats() {
           <div className="inbox-count"><b>{counts?.bot ?? 0}</b><span>Con Athena</span></div>
           <div className="inbox-count"><b>{counts?.orders ?? 0}</b><span>Con pedido creado</span></div>
           <button className="btn primary" disabled={busy} onClick={() => void newTest()}>{busy ? 'Abriendo…' : 'Probar Athena'}</button>
+          <button className="btn" disabled={busy} title="Pásale a Athena un chat de Pancake con el celular del cliente: lo toma aunque lo llevara una vendedora y, si el cliente está esperando, le responde." onClick={() => void adoptChat()}>Pasarle un chat a Athena</button>
           <Freshness updatedAt={list.updatedAt} error={list.error} staleAfterMs={30_000} />
         </div>
       </div>
