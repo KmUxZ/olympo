@@ -229,6 +229,7 @@ export function HermesChats() {
         <aside className="inbox-list" aria-label="Conversaciones">
           <div className="inbox-filters">
             <input aria-label="Buscar conversación" placeholder="Buscar cliente, teléfono, pedido o guía" value={search} onChange={(e) => setSearch(e.target.value)} />
+            {search.trim() && <span className="xs muted">Buscando en <strong>todos</strong> los pedidos, sin importar la bandeja ni las fechas. <button type="button" className="link" onClick={() => setSearch('')}>Quitar búsqueda</button></span>}
             {inReturns && (
               <form className="scan-box" onSubmit={scan}>
                 <label className="xs" htmlFor="scan-guide"><strong>Rectificar devoluciones</strong> · pistolea la guía del paquete que llegó</label>
@@ -268,7 +269,7 @@ export function HermesChats() {
                   </span>
                 </span>
               </button>
-            )) : <Empty>{search ? 'Ninguna conversación coincide.' : ball === 'persona' ? 'Nada pendiente: ninguna conversación te espera.' : ball === 'devolucion' && !stage ? 'Ninguna devolución pendiente por llegar' + (from || to ? ' en esos días.' : '.') : ball === 'rectificada' && !stage ? 'Aún no se ha rectificado ninguna devolución. Pistolea la guía del paquete que llegó.' : from || to ? 'No hay conversaciones de pedidos de esos días aquí.' : 'No hay conversaciones aquí.'}</Empty>}
+            )) : <Empty>{search ? 'No hay ningún pedido con ese nombre, celular, código o guía. Se buscó en todos los pedidos.' : ball === 'persona' ? 'Nada pendiente: ninguna conversación te espera.' : ball === 'devolucion' && !stage ? 'Ninguna devolución pendiente por llegar' + (from || to ? ' en esos días.' : '.') : ball === 'rectificada' && !stage ? 'Aún no se ha rectificado ninguna devolución. Pistolea la guía del paquete que llegó.' : from || to ? 'No hay conversaciones de pedidos de esos días aquí.' : 'No hay conversaciones aquí.'}</Empty>}
           </div>
         </aside>
 

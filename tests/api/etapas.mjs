@@ -50,6 +50,15 @@ await call('POST', `/api/hermes/orders/${suelto.id}/simulate-reply`, sup, { payl
 r = await chats('?ball=cancelado');
 check('la bandeja de cancelados trae los pedidos cancelados, con su contador', r.chats.length === 1 && r.chats[0].customerName === 'Sin Guía' && r.chats[0].status === 'cancelado' && r.counts.cancelado === 1, [r.chats.map((c) => [c.customerName, c.status]), r.counts]);
 
+// ── Buscar encuentra el pedido esté donde esté ──
+const target = all.chats.find((c) => c.stage === 'novedad');
+const local = target.phone.replace(/^57/, '');
+const found = async (q, extra = '') => (await chats(`?q=${encodeURIComponent(q)}${extra}`)).chats.map((c) => c.id);
+check('buscar por celular sirve con +57, con espacios o con los diez dígitos', (await found(`+57${local}`)).includes(target.id) && (await found(`${local.slice(0, 3)} ${local.slice(3, 6)} ${local.slice(6)}`)).includes(target.id) && (await found(local)).includes(target.id), [target.phone, await found(`+57${local}`)]);
+check('buscar por número de guía o por la orden de Hoko también lo encuentra', (await found(target.trackingNumber)).includes(target.id) && (await found(target.code)).includes(target.id), [target.trackingNumber, target.code]);
+check('la búsqueda mira en todos los pedidos, aunque haya otra bandeja o fechas elegidas', (await found(local, '&ball=persona')).includes(target.id) && (await found(local, '&stage=finalizada')).includes(target.id) && (await found(local, '&from=2020-01-01&to=2020-01-02')).includes(target.id), await found(local, '&ball=persona'));
+check('y lo que no existe no aparece', (await found('3999999999')).length === 0);
+
 // ── Descarga en Excel de lo que se está viendo ──
 const dl = async (qs) => { const res = await fetch(`${BASE}/api/hermes/chats?${qs}`, { headers: { cookie: sup } }); return { status: res.status, type: res.headers.get('content-type'), name: res.headers.get('content-disposition'), count: Number(res.headers.get('x-hermes-count')), bytes: Buffer.from(await res.arrayBuffer()) }; };
 let x = await dl('stage=novedad&format=xlsx');

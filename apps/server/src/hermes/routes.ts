@@ -612,7 +612,7 @@ export function hermesRoutes(app: FastifyInstance): void {
     let dates = '';
     if (q.from) { base.push(dayStart(q.from)); dates += ` AND o.created_at >= $${base.length}::timestamptz`; }
     if (q.to) { base.push(dayStart(q.to, 1)); dates += ` AND o.created_at < $${base.length}::timestamptz`; }
-    const params: unknown[] = [...base];
+    let params: unknown[] = [...base];
     let where = dates;
     if (q.stage) {
       params.push(q.stage);
@@ -629,8 +629,16 @@ export function hermesRoutes(app: FastifyInstance): void {
       where += ` AND ${BALL} = $${params.length}`;
     }
     if (q.q) {
-      params.push(`%${q.q.toLowerCase()}%`);
-      where += ` AND (lower(o.customer_name) LIKE $${params.length} OR o.phone LIKE $${params.length} OR lower(o.code) LIKE $${params.length} OR o.tracking_number LIKE $${params.length})`;
+      // Buscar es para encontrar un pedido, esté donde esté: se mira en todos, sin la bandeja, el estado ni las fechas elegidas.
+      // El celular y la guía se comparan solo por sus números, así da igual escribirlos con +57, espacios o guiones.
+      params = [req.ctx.companyId, `%${q.q.toLowerCase()}%`];
+      let match = `lower(o.customer_name) LIKE $2 OR o.phone LIKE $2 OR lower(o.code) LIKE $2 OR lower(o.tracking_number) LIKE $2`;
+      const digits = q.q.replace(/\D/g, '').replace(/^57(?=\d{10}$)/, '');
+      if (digits.length >= 4) {
+        params.push(`%${digits}%`);
+        match += ` OR regexp_replace(o.phone, '\\D', '', 'g') LIKE $3 OR regexp_replace(o.tracking_number, '\\D', '', 'g') LIKE $3 OR o.operator_ref LIKE $3`;
+      }
+      where = ` AND (${match})`;
     }
     // Descarga en Excel de los pedidos que cumplen el filtro actual (bandeja, estado de la guía, fechas y búsqueda).
     if (q.format === 'xlsx') {
