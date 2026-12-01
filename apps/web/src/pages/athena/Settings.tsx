@@ -5,7 +5,7 @@ import { useAuth } from '../../auth';
 import { api, useApi } from '../../lib/api';
 import { Badge, ErrorNote, Field, Loading, PageHero } from '../../components/ui';
 
-interface S { enabled: boolean; assistantName: string; businessAbout: string; tone: string; shippingPolicy: string; paymentPolicy: string; extraRules: string; dataRequest: string; shippingCost: number; model: string; createOrders: boolean; orderDestination: 'hermes' | 'formulario'; formHomeUrl: string; formOfficeUrl: string; formSeller: string; formPage: string }
+interface S { enabled: boolean; assistantName: string; businessAbout: string; tone: string; shippingPolicy: string; paymentPolicy: string; extraRules: string; dataRequest: string; welcomeMessage: string; shippingCost: number; model: string; createOrders: boolean; orderDestination: 'hermes' | 'formulario'; formHomeUrl: string; formOfficeUrl: string; formSeller: string; formPage: string }
 interface FormsCheck { forms: { kind: 'domicilio' | 'oficina'; ok: boolean; title: string; problems: string[] }[]; categories: string[]; pages: string[] }
 const MODEL_LABEL: Record<string, string> = {
   'claude-opus-5-5': 'Claude Opus 5.5 · el más capaz (recomendado)',
@@ -83,6 +83,9 @@ export function AthenaSettings() {
           </Field>
           <Field label="Costo de envío que paga el cliente" hint="Se suma al valor de los productos: es el total que Athena le dice al cliente y el que registra. Pon 0 si el envío va incluido en el precio.">
             <input type="number" min={0} max={500000} step={100} style={{ maxWidth: 200 }} value={f.shippingCost} onChange={(e) => set('shippingCost', Math.max(0, Math.round(Number(e.target.value) || 0)))} />
+          </Field>
+          <Field label="Mensaje de bienvenida" hint="Si lo escribes, es lo primero que Athena le manda a cada cliente, tal cual está aquí (con emojis y saltos de línea), junto con las fotos del producto. Si lo dejas vacío, saluda a su manera.">
+            <textarea rows={7} maxLength={1500} value={f.welcomeMessage ?? ''} onChange={(e) => set('welcomeMessage', e.target.value)} placeholder={'Hola, bienvenido 😊\nTenemos disponible una excelente promoción:\n…\n¿En qué ciudad te ubicas?'} />
           </Field>
           <Field label="Mensaje para pedir los datos" hint="Lo envía de una sola vez cuando el cliente decide comprar. Si lo dejas vacío usa uno por defecto: nombre, ciudad y departamento, dirección, barrio y, si aplica, domicilio u oficina.">
             <textarea rows={6} maxLength={1000} value={f.dataRequest} onChange={(e) => set('dataRequest', e.target.value)} placeholder={'Para dejar tu pedido listo, regálame estos datos:\n\n• Nombre completo\n• Ciudad y departamento\n• Dirección (calle o carrera y número)\n• Barrio y un punto de referencia'} />

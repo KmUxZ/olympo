@@ -197,6 +197,9 @@ check('por defecto pide los datos en un solo mensaje, con domicilio u oficina', 
 await call('PUT', '/api/athena/settings', adm, { ...settings, orderDestination: 'formulario', dataRequest: 'Regálame:\n1. Nombre\n2. Ciudad\n3. Dirección y barrio' });
 await say('3007770020', 'hola');
 check('si la empresa escribe su propio mensaje, se usa ese', promptNow().includes('Regálame:\n1. Nombre\n2. Ciudad\n3. Dirección y barrio') && !promptNow().includes('• Nombre completo'), promptNow().slice(-900));
+await call('PUT', '/api/athena/settings', adm, { ...settings, orderDestination: 'formulario', welcomeMessage: 'Hola, bienvenido 😊\n🩲 12 bóxer por $99.900\n\n¿En qué ciudad te ubicas?📍' });
+await call('POST', '/api/athena/simulate', sup, { text: 'hola' });
+check('el mensaje de bienvenida se guarda y va tal cual en las instrucciones de Athena', (await call('GET', '/api/athena/settings', adm)).json.settings.welcomeMessage.startsWith('Hola, bienvenido 😊') && promptText().includes('<bienvenida>\nHola, bienvenido 😊\n🩲 12 bóxer por $99.900\n\n¿En qué ciudad te ubicas?📍\n</bienvenida>') && promptText().includes('tu PRIMER mensaje'), promptText().slice(0, 600));
 check('guardar otros ajustes no borra el mensaje', (await call('PUT', '/api/athena/settings', adm, { ...settings, orderDestination: 'formulario' })).status === 200 && (await call('GET', '/api/athena/settings', adm)).json.settings.dataRequest.startsWith('Regálame:'));
 
 // ── Volver a Hermes ──

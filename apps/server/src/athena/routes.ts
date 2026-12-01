@@ -47,6 +47,7 @@ export function athenaRoutes(app: FastifyInstance): void {
         paymentPolicy: z.string().trim().max(1500),
         extraRules: z.string().trim().max(3000),
         dataRequest: z.string().trim().max(1000).optional(),
+        welcomeMessage: z.string().trim().max(1500).optional(),
         shippingCost: z.number().int().min(0).max(500_000).optional(),
         model: z.enum(MODELS),
         createOrders: z.boolean(),
@@ -81,8 +82,8 @@ export function athenaRoutes(app: FastifyInstance): void {
       [req.ctx.companyId, b.enabled, b.assistantName, b.businessAbout, b.tone, b.shippingPolicy, b.paymentPolicy, b.extraRules, b.model, b.createOrders],
     );
     await db.query(
-      `UPDATE athena_settings SET order_destination = $2, form_home_url = $3, form_home_id = $4, form_office_url = $5, form_office_id = $6, form_seller = $7, form_page = $8, data_request = $9, shipping_cost = $10 WHERE company_id = $1`,
-      [req.ctx.companyId, dest, form.homeUrl, form.homeId, form.officeUrl, form.officeId, b.formSeller ?? prev.formSeller, b.formPage ?? prev.formPage, b.dataRequest ?? prev.dataRequest, b.shippingCost ?? prev.shippingCost],
+      `UPDATE athena_settings SET order_destination = $2, form_home_url = $3, form_home_id = $4, form_office_url = $5, form_office_id = $6, form_seller = $7, form_page = $8, data_request = $9, shipping_cost = $10, welcome_message = $11 WHERE company_id = $1`,
+      [req.ctx.companyId, dest, form.homeUrl, form.homeId, form.officeUrl, form.officeId, b.formSeller ?? prev.formSeller, b.formPage ?? prev.formPage, b.dataRequest ?? prev.dataRequest, b.shippingCost ?? prev.shippingCost, b.welcomeMessage ?? prev.welcomeMessage],
     );
     await auditBy(req.ctx, { action: 'athena.ajustes', entityType: 'empresa', entityId: req.ctx.companyId, summary: `Cambió los ajustes de Athena (las ventas van a ${dest === 'formulario' ? 'el formulario de Google' : 'Hermes'})` });
     return { ok: true };
