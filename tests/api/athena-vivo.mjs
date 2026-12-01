@@ -78,6 +78,8 @@ createServer((req, res) => {
     const said = b.messages.filter((x) => x.role === 'user' && typeof x.content === 'string' && !x.content.startsWith('<estado>')).at(-1)?.content ?? '';
     if (/despacio/i.test(said)) await wait(1500);
     const out = /^s[ií]$/i.test(said.trim()) ? tool('crear_pedido', {})
+      : /nota interna/i.test(said) ? msg([{ type: 'text', text: 'Hola, bienvenido 😊\n¿En qué ciudad te ubicas? 📍\n\n---\n\nNota para el equipo: por error llamé a pasar_a_humano con un motivo inválido, así que la conversación quedó transferida.' }], 'end_turn')
+      : /sin motivo/i.test(said) ? tool('pasar_a_humano', { motivo: ' - ' })
       : /asesor/i.test(said) ? tool('pasar_a_humano', { motivo: 'El cliente pide una persona' })
       : /fotos/i.test(said) ? tool('enviar_fotos', { producto: 'Camisetas Básicas' })
       : /cartagena/i.test(said) ? tool('guardar_datos', { nombre: 'Laura Gómez', productos: '5 camisetas', total: 99900, categoria: 'camisetas basicas', entrega: 'domicilio', ciudad: 'Cartagena', direccion: 'carrera 15 # 20-19', barrio: 'Remanso' })
@@ -234,7 +236,17 @@ write(C3, 'y el envío?', null);
 await poll();
 check('pero los chats que ya venía atendiendo los sigue atendiendo', sentTo(C3).length === 2, sentTo(C3));
 
+// ── Lo que no es para el cliente no le llega ──
+write(C3, 'prueba de nota interna', null);
+await poll();
+check('una nota para el equipo que la IA escriba por error no le llega al cliente', sentTo(C3).at(-1).message === 'Hola, bienvenido 😊\n¿En qué ciudad te ubicas? 📍', sentTo(C3).at(-1));
+write(C3, 'prueba sin motivo', null);
+await poll();
+d = await conv((await byPhone('3001114455')).id);
+check('un pase a una persona sin motivo no saca la conversación de Athena', d.conversation.status === 'bot' && d.conversation.attention === false && !unread.includes(C3) && sentTo(C3).at(-1).message.startsWith('RESULTADO: No se pasó la conversación'), [d.conversation, sentTo(C3).at(-1)]);
+
 // ── Apagar ──
+const sentC3 = sentTo(C3).length;
 r = await call('PUT', '/api/athena/live', adm, { enabled: false, from: '', to: '' });
 check('se apaga', r.status === 200 && r.json.liveEnabled === false, r.json);
 write(C3, 'siguen ahí?', null);
@@ -242,7 +254,7 @@ const C5 = `${PAGE}_573001116677`;
 await wait(1100);
 write(C5, 'hola', null);
 await poll();
-check('apagada, no le escribe a nadie: ni a los chats que atendía ni a los nuevos', sentTo(C3).length === 2 && sentTo(C5).length === 0, [sentTo(C3), sentTo(C5)]);
+check('apagada, no le escribe a nadie: ni a los chats que atendía ni a los nuevos', sentTo(C3).length === sentC3 && sentTo(C5).length === 0, [sentTo(C3), sentTo(C5)]);
 
 console.log(f ? `\n${f} FALLARON` : '\nTODO OK');
 process.exit(f ? 1 : 0);

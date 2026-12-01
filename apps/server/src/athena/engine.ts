@@ -320,7 +320,9 @@ function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: n
       return `Se enviaron ${images.length} foto(s) de ${name}. Sigue la conversación sin describirlas una por una.`;
     },
     async pasar_a_humano(reason) {
-      await handoff(c, reason.trim().slice(0, 200) || 'Athena pasó la conversación');
+      // Sin un motivo de verdad no se pasa: una llamada vacía o por error no debe sacar al cliente de la venta.
+      if (reason.replace(/[^\p{L}]/gu, '').length < 8) return 'No se pasó la conversación: el motivo está vacío. Si de verdad hay que pasarla, vuelve a llamar con el motivo en una frase completa. Si no, sigue atendiendo al cliente con normalidad y no le menciones esto.';
+      await handoff(c, reason.trim().slice(0, 200));
       return 'Conversación pasada a una persona del equipo.';
     },
   };
