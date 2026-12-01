@@ -14,7 +14,7 @@ const until = async (cond, ms = 6000) => { const end = Date.now() + ms; while (D
 // ── Pancake de mentira ──
 const PAGE = 'waba_1', TOKEN = 'tok-bueno-1234567890';
 const stamp = (d = new Date()) => d.toISOString().replace('Z', '000'); // como Pancake: UTC, sin zona
-const sent = []; const convs = {}; const updated = {}; const postTimes = []; let seq = 0;
+const sent = []; const unread = []; const convs = {}; const updated = {}; const postTimes = []; let seq = 0;
 const state = { throttle: 0, listBroken: false, gets: 0, lists: 0 };
 const mock = createServer((req, res) => {
   const url = new URL(req.url, 'http://x'); let raw = '';
@@ -22,8 +22,9 @@ const mock = createServer((req, res) => {
   req.on('end', () => {
     const reply = (status, json) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(json)); };
     if (url.searchParams.get('page_access_token') !== TOKEN) return reply(401, { success: false, message: 'invalid token' });
-    const m = /^\/(v1|v2)\/pages\/([^/]+)\/(users|conversations|conversations\/([^/]+)\/messages)$/.exec(url.pathname);
+    const m = /^\/(v1|v2)\/pages\/([^/]+)\/(users|conversations|conversations\/([^/]+)\/(?:messages|unread))$/.exec(url.pathname);
     if (!m || m[2] !== PAGE) return reply(404, { success: false });
+    if (url.pathname.endsWith('/unread')) { if (req.method === 'POST' && m[1] === 'v1') unread.push(decodeURIComponent(m[4])); return reply(200, { success: true }); }
     if (m[3] === 'users') return reply(200, { success: true, users: [] });
     if (m[3] === 'conversations') {
       state.lists++;
@@ -114,6 +115,7 @@ try {
   check('con webhook: lo que escribe el equipo desde Pancake queda en la conversación y el bot no actúa', await until(async () => (await detail(o2)).messages.some((m) => m.sender === 'Ana (desde Pancake)')) && (await detail(o2)).order.status === 'por_confirmar');
   await call('POST', hook, null, inbound('573009998877', 'in_2', 'no, ya no lo quiero'));
   check('con webhook: el cliente escribe «no…» y el pedido se cancela al instante', await until(async () => (await detail(o2)).order.status === 'cancelado'));
+  check('al pedir a una persona, la conversación queda como no leída en Pancake', await until(() => unread.includes(`${PAGE}_573009998877`)) && !unread.includes(`${PAGE}_573001112233`), unread);
   await poll();
   check('webhook y consulta no duplican el mismo mensaje', (await detail(o2)).messages.filter((m) => m.direction === 'in').length === 1);
 

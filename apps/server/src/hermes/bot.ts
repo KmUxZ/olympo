@@ -293,6 +293,20 @@ export async function setAttention(o: Order, reason: string): Promise<void> {
   await db.query(`UPDATE hermes_orders SET attention_at = now() WHERE id = $1 AND NOT attention`, [o.id]);
   await patch(o, { attention: true, attention_reason: reason });
   await logEvent(o, 'atencion', reason);
+  void flagUnread(o.company_id, o.phone);
+}
+
+/**
+ * El pedido necesita a una persona: además de la bandeja de Hermes, la conversación queda como no leída en Pancake.
+ * No bloquea ni falla nada si Pancake no responde: es solo una ayuda visual para el equipo.
+ */
+async function flagUnread(companyId: string, phone: string): Promise<void> {
+  try {
+    const ch = await channelOf(companyId);
+    if (ch.driver === 'pancake' && ch.channel && phone) await pancake.markUnread(ch.channel, phone);
+  } catch {
+    // sin canal o sin red: la bandeja de Hermes ya lo muestra
+  }
 }
 
 /** Una persona toma la conversación (el bot deja de responder en ese pedido) o se la devuelve al bot. */
@@ -417,6 +431,8 @@ async function deliverOne(m: { id: string; company_id: string; order_id: string 
     await db.query(`UPDATE hermes_messages SET status = 'enviado', external_id = $2, error = '' WHERE id = $1`, [m.id, res.id ?? null]).catch(() =>
       db.query(`UPDATE hermes_messages SET status = 'enviado', error = '' WHERE id = $1`, [m.id]),
     );
+    // Enviar un mensaje deja la conversación como leída en Pancake: si el pedido espera a una persona, se vuelve a marcar.
+    if (m.order_id && (await db.query(`SELECT 1 FROM hermes_orders WHERE id = $1 AND attention`, [m.order_id])).rows.length) void flagUnread(m.company_id, m.phone);
     return;
   }
   if (res.retry && m.attempts + 1 < MAX_ATTEMPTS) {

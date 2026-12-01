@@ -64,6 +64,16 @@ export const sendText = (ch: Channel, phone: string, message: string) => post(ch
 export const sendTemplate = (ch: Channel, phone: string, templateId: string, params: Record<string, string>) =>
   post(ch, conversationId(ch.pageId, phone), { action: 'reply_inbox', template_id: templateId, template_params: { BODY_PARAMS: params } });
 
+/** Deja la conversación como no leída en Pancake, para que el equipo la vea resaltada en su bandeja. `false` si no se pudo. */
+export async function markUnread(ch: Channel, phone: string): Promise<boolean> {
+  try {
+    const { status, json } = await request(ch, 'POST', `/conversations/${encodeURIComponent(conversationId(ch.pageId, phone))}/unread`);
+    return status === 200 && json?.success !== false;
+  } catch {
+    return false;
+  }
+}
+
 /** Comprueba que la página y el token sirven, sin enviar nada. */
 export async function checkConnection(ch: Channel): Promise<{ ok: boolean; error?: string }> {
   try {
