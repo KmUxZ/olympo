@@ -14,6 +14,8 @@ import { healthOf } from './health.ts';
 import * as alerts from './alerts.ts';
 import * as pancake from '../hermes/pancake.ts';
 import { encryptSecret } from '../core/secrets.ts';
+import { newToken } from '../core/security.ts';
+import { publicUrl } from '../argos/extension.routes.ts';
 
 const idParam = z.object({ id: z.uuid() });
 const MODELS = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'] as const;
@@ -295,15 +297,17 @@ export function athenaRoutes(app: FastifyInstance): void {
   // Cada línea es una página de Pancake con su conexión, su modo (sombra o en vivo) y lo que vende.
   const LINE_STATE = `SELECT l.id, l.name, l.pancake_page_id AS "pageId", (l.pancake_token IS NOT NULL) AS "hasToken", l.shadow_enabled AS enabled, l.shadow_since AS since, l.shadow_checked_at AS "checkedAt",
               l.shadow_status AS status, l.shadow_daily_limit AS "dailyLimit", l.live_enabled AS "liveEnabled", l.live_over_staff AS "liveOverStaff", l.live_since AS "liveSince", l.live_from AS "liveFrom", l.live_to AS "liveTo",
-              l.welcome_message AS "welcomeMessage", l.form_page AS "formPage", l.skip_hermes AS "skipHermes",
+              l.welcome_message AS "welcomeMessage", l.form_page AS "formPage", l.skip_hermes AS "skipHermes", l.webhook_key AS "webhookKey", l.webhook_at AS "webhookAt",
               (SELECT count(*)::int FROM athena_conversations c WHERE c.line_id = l.id AND c.is_live AND c.created_at >= date_trunc('day', now())) AS "liveToday",
               (SELECT count(*)::int FROM athena_conversations c WHERE c.line_id = l.id AND c.is_live) AS "liveTotal",
               (SELECT count(*)::int FROM athena_conversations c WHERE c.line_id = l.id AND c.is_shadow AND c.created_at >= date_trunc('day', now())) AS today,
               (SELECT count(*)::int FROM athena_conversations c WHERE c.line_id = l.id AND c.is_shadow) AS total
          FROM athena_lines l`;
   const EMPTY_LINE = { id: null, name: '', pageId: '', hasToken: false, enabled: false, since: null, checkedAt: null, status: '', dailyLimit: 50, today: 0, total: 0, liveEnabled: false, liveOverStaff: false, liveSince: null, liveFrom: '', liveTo: '', liveToday: 0, liveTotal: 0, welcomeMessage: '', formPage: '', skipHermes: false };
-  const lineStates = async (companyId: string) => (await db.query(`${LINE_STATE} WHERE l.company_id = $1 ORDER BY l.created_at`, [companyId])).rows;
-  const lineState = async (companyId: string, lineId: string) => (await db.query(`${LINE_STATE} WHERE l.company_id = $1 AND l.id = $2`, [companyId, lineId])).rows[0];
+  /** La clave no sale: se entrega la dirección completa de avisos, y solo al administrador. */
+  const publish = (rows: Record<string, unknown>[], admin = false) => rows.map(({ webhookKey, ...l }) => ({ ...l, webhookUrl: admin && webhookKey ? `${publicUrl()}/api/athena/webhook/pancake/${webhookKey}` : null }));
+  const lineStates = async (companyId: string, admin = false) => publish((await db.query(`${LINE_STATE} WHERE l.company_id = $1 ORDER BY l.created_at`, [companyId])).rows, admin);
+  const lineState = async (companyId: string, lineId: string, admin = false) => publish((await db.query(`${LINE_STATE} WHERE l.company_id = $1 AND l.id = $2`, [companyId, lineId])).rows, admin)[0];
   /** La primera línea de la empresa: la que usan las pantallas y pruebas de cuando solo había una. */
   const firstLineId = async (companyId: string): Promise<string | null> => (await db.query<{ id: string }>(`SELECT id FROM athena_lines WHERE company_id = $1 ORDER BY created_at LIMIT 1`, [companyId])).rows[0]?.id ?? null;
   const shadowState = async (companyId: string) => (await lineStates(companyId))[0] ?? EMPTY_LINE;
@@ -369,9 +373,9 @@ export function athenaRoutes(app: FastifyInstance): void {
       );
     } else {
       id = (await db.query<{ id: string }>(
-        `INSERT INTO athena_lines (company_id, name, pancake_page_id, pancake_token, shadow_enabled, shadow_daily_limit, shadow_since, shadow_cursor, live_enabled, live_from, live_to, live_over_staff, welcome_message, form_page, live_since, skip_hermes)
-         VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $7 THEN now() END, CASE WHEN $14 OR $16 THEN now() - ($15 || ' milliseconds')::interval WHEN $7 THEN now() END, $8, $9, $10, $11, $12, $13, CASE WHEN $14 THEN now() END, $17) RETURNING id`,
-        params,
+        `INSERT INTO athena_lines (company_id, name, pancake_page_id, pancake_token, shadow_enabled, shadow_daily_limit, shadow_since, shadow_cursor, live_enabled, live_from, live_to, live_over_staff, welcome_message, form_page, live_since, skip_hermes, webhook_key)
+         VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $7 THEN now() END, CASE WHEN $14 OR $16 THEN now() - ($15 || ' milliseconds')::interval WHEN $7 THEN now() END, $8, $9, $10, $11, $12, $13, CASE WHEN $14 THEN now() END, $17, $18) RETURNING id`,
+        [...params, newToken()],
       )).rows[0].id;
     }
     if (liveOn || (live && b.overStaff)) shadow.forgetSkipped(ctx.companyId);
@@ -382,18 +386,18 @@ export function athenaRoutes(app: FastifyInstance): void {
     return id!;
   }
 
-  app.get('/api/athena/lines', guard('admin', 'supervisor'), async (req) => ({ lines: await lineStates(req.ctx.companyId), aiReady: aiReady() }));
+  app.get('/api/athena/lines', guard('admin', 'supervisor'), async (req) => ({ lines: await lineStates(req.ctx.companyId, req.ctx.role === 'admin'), aiReady: aiReady() }));
   app.post('/api/athena/lines', guard('admin'), async (req) => {
     const b = parse(lineBody, req.body);
     const n = (await db.query(`SELECT count(*)::int AS n FROM athena_lines WHERE company_id = $1`, [req.ctx.companyId])).rows[0].n;
     if (n >= 30) throw badRequest('Ya hay 30 líneas conectadas.', 'demasiadas_lineas');
     const id = await saveLine(req.ctx, null, b);
-    return lineState(req.ctx.companyId, id);
+    return lineState(req.ctx.companyId, id, true);
   });
   app.put('/api/athena/lines/:id', guard('admin'), async (req) => {
     const { id } = parse(idParam, req.params);
     await saveLine(req.ctx, id, parse(lineBody, req.body));
-    return lineState(req.ctx.companyId, id);
+    return lineState(req.ctx.companyId, id, true);
   });
   /** Quitar una línea: Athena deja de leerla. Sus conversaciones se conservan. */
   app.delete('/api/athena/lines/:id', guard('admin'), async (req) => {
@@ -403,6 +407,30 @@ export function athenaRoutes(app: FastifyInstance): void {
     await db.query(`UPDATE athena_conversations SET line_id = NULL WHERE line_id = $1`, [id]);
     await db.query(`DELETE FROM athena_lines WHERE id = $1`, [id]);
     await auditBy(req.ctx, { action: 'athena.linea', entityType: 'empresa', entityId: req.ctx.companyId, summary: `Quitó la línea «${line.name || line.pancake_page_id}» de Athena` });
+    return { ok: true };
+  });
+
+  // ───────── Avisos de Pancake (mensajes que llegan) ─────────
+  // Pancake no firma sus avisos: la dirección lleva una clave secreta por línea, y del aviso solo se usa de qué conversación es.
+  async function lineOfKey(key: string) {
+    if (!/^[A-Za-z0-9_-]{30,80}$/.test(key)) return null;
+    return (await db.query<{ id: string; pancake_page_id: string }>(
+      `SELECT l.id, l.pancake_page_id FROM athena_lines l JOIN core_companies c ON c.id = l.company_id WHERE l.webhook_key = $1 AND c.status = 'active' AND c.products ? 'athena'`, [key])).rows[0] ?? null;
+  }
+  // Pancake comprueba la dirección al configurarla.
+  app.get('/api/athena/webhook/pancake/:key', async (req, reply) => ((await lineOfKey(String((req.params as { key?: string }).key ?? ''))) ? { ok: true } : reply.status(404).send({ error: { code: 'no_encontrado', message: 'No encontrado.' } })));
+  app.post('/api/athena/webhook/pancake/:key', async (req, reply) => {
+    const line = await lineOfKey(String((req.params as { key?: string }).key ?? ''));
+    if (!line) return reply.status(404).send({ error: { code: 'no_encontrado', message: 'No encontrado.' } });
+    const event = req.body as any;
+    // Se responde de inmediato (Pancake suspende el aviso si tardamos o fallamos) y se procesa después.
+    setImmediate(() => {
+      const msg = event?.data?.message, conv = event?.data?.conversation;
+      const externalId = String(msg?.conversation_id ?? conv?.id ?? '');
+      if (event?.event_type !== 'messaging' || (msg?.type ?? conv?.type ?? 'INBOX') !== 'INBOX') return;
+      if (String(event.page_id ?? msg?.page_id ?? '') !== line.pancake_page_id || !externalId.startsWith(`${line.pancake_page_id}_`)) return;
+      void shadow.onPush(line.id, externalId).catch((err) => req.log.error(err, 'aviso de Pancake para Athena no procesado'));
+    });
     return { ok: true };
   });
 

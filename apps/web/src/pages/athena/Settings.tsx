@@ -184,7 +184,7 @@ export function AthenaSettings() {
 }
 
 interface Health { spendTodayUsd: number; budgetUsd: number; overBudget: boolean; lines: { id: string; name: string; problem: string }[]; warnings: string[] }
-interface Line { id: string; name: string; pageId: string; hasToken: boolean; enabled: boolean; since: string | null; checkedAt: string | null; status: string; dailyLimit: number; today: number; total: number; liveEnabled: boolean; liveOverStaff: boolean; liveSince: string | null; liveFrom: string; liveTo: string; liveToday: number; liveTotal: number; welcomeMessage: string; formPage: string; skipHermes: boolean }
+interface Line { id: string; name: string; pageId: string; hasToken: boolean; enabled: boolean; since: string | null; checkedAt: string | null; status: string; dailyLimit: number; today: number; total: number; liveEnabled: boolean; liveOverStaff: boolean; liveSince: string | null; liveFrom: string; liveTo: string; liveToday: number; liveTotal: number; welcomeMessage: string; formPage: string; skipHermes: boolean; webhookUrl: string | null; webhookAt: string | null }
 
 /** Las líneas de WhatsApp que atiende Athena: cada una con su conexión, su modo y su mensaje de bienvenida. */
 function LinesSection({ canEdit, pages }: { canEdit: boolean; pages: string[] }) {
@@ -303,6 +303,22 @@ function LineCard({ line, problem, canEdit, pages, open, onChanged, onCancel }: 
             <textarea rows={5} maxLength={1500} value={f.welcomeMessage} onChange={(e) => set('welcomeMessage', e.target.value)} />
           </Field>
         </fieldset>
+        {line?.webhookUrl && (
+          <div className="field">
+            <span>Avisos de Pancake (para que Athena responda al instante)</span>
+            <div className="row" style={{ gap: 8 }}>
+              <input readOnly value={line.webhookUrl} onFocus={(e) => e.target.select()} aria-label="Dirección de avisos de esta línea" style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 12 }} />
+              <button type="button" className="btn sm" onClick={() => { void navigator.clipboard?.writeText(line.webhookUrl!).then(() => setNotice('Dirección copiada.')); }}>Copiar</button>
+            </div>
+            <span className="xs muted">
+              {line.webhookAt && Date.now() - new Date(line.webhookAt).getTime() < 10 * 60_000
+                ? <><strong style={{ color: 'var(--color-ok)' }}>Pancake está avisando.</strong> Athena lee cada chat apenas llega el mensaje.</>
+                : line.webhookAt
+                  ? 'Hace rato no llega un aviso de Pancake: mientras tanto Athena consulta la línea cada 15 segundos.'
+                  : 'Aún no ha llegado ningún aviso: Athena consulta la línea cada 15 segundos. Para que sea al instante, pega esta dirección en Pancake → configuración de esa página → Webhook. No la compartas: quien la tenga puede hacer que Athena lea la línea.'}
+            </span>
+          </div>
+        )}
         {line && (line.enabled || line.liveEnabled) && <p className="small" style={{ margin: 0 }}>{line.liveEnabled ? <>En vivo hoy: <strong>{line.liveToday}</strong> de {line.dailyLimit} · {line.liveTotal} en total. </> : <>En sombra hoy: <strong>{line.today}</strong> de {line.dailyLimit} · {line.total} en total. </>}{line.status}</p>}
         {canEdit ? (
           <div className="actions">

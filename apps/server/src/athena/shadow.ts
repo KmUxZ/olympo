@@ -17,7 +17,7 @@ export const NEW_SESSION_MS = 24 * 60 * 60_000;
 /** En una sola pasada se preparan como mucho estas respuestas por conversación (la primera lectura puede traer varios turnos). */
 const MAX_TURNS_PER_RUN = 3;
 
-interface ShadowRow { /** Identificador de la línea. */ id: string; name: string; company_id: string; pancake_page_id: string; pancake_token: string; shadow_since: Date; shadow_cursor: Date | null; shadow_daily_limit: number; live_enabled: boolean; live_since: Date | null; live_from: string; live_to: string; timezone: string; /** Atiende también los chats que ya respondió alguien del equipo desde Pancake. */ live_over_staff: boolean; /** Línea de despachos: no se atiende a quien tiene un pedido en curso en Hermes. */ skip_hermes: boolean }
+interface ShadowRow { /** Identificador de la línea. */ id: string; name: string; company_id: string; pancake_page_id: string; pancake_token: string; shadow_since: Date; shadow_cursor: Date | null; shadow_daily_limit: number; live_enabled: boolean; live_since: Date | null; live_from: string; live_to: string; timezone: string; /** Atiende también los chats que ya respondió alguien del equipo desde Pancake. */ live_over_staff: boolean; /** Línea de despachos: no se atiende a quien tiene un pedido en curso en Hermes. */ skip_hermes: boolean; /** Cuándo llegó el último aviso de Pancake para esta línea. */ webhook_at: Date | null }
 
 /** ¿Está la hora local dentro del horario en que Athena toma conversaciones nuevas? Vacío = todo el día; «22:00 a 06:00» cruza la medianoche. */
 export function inLiveWindow(from: string, to: string, timezone: string, at = new Date()): boolean {
@@ -29,7 +29,7 @@ export function inLiveWindow(from: string, to: string, timezone: string, at = ne
   return a < b ? now >= a && now < b : now >= a || now < b;
 }
 
-const LINE_SELECT = `SELECT l.id, l.name, l.company_id, l.pancake_page_id, l.pancake_token, l.shadow_since, l.shadow_cursor, l.shadow_daily_limit, l.live_enabled, l.live_since, l.live_from, l.live_to, l.live_over_staff, l.skip_hermes, c.timezone
+const LINE_SELECT = `SELECT l.id, l.name, l.company_id, l.pancake_page_id, l.pancake_token, l.shadow_since, l.shadow_cursor, l.shadow_daily_limit, l.live_enabled, l.live_since, l.live_from, l.live_to, l.live_over_staff, l.skip_hermes, l.webhook_at, c.timezone
        FROM athena_lines l JOIN core_companies c ON c.id = l.company_id
       WHERE l.shadow_enabled AND l.shadow_since IS NOT NULL AND l.pancake_token IS NOT NULL AND l.pancake_page_id <> '' AND c.status = 'active' AND c.products ? 'athena'`;
 
@@ -53,7 +53,7 @@ async function hermesOwns(s: ShadowRow, externalId: string): Promise<boolean> {
     const { rows } = await db.query(
       `SELECT 1 FROM (SELECT 1) one
         WHERE ($4::boolean OR EXISTS (SELECT 1 FROM hermes_settings hs WHERE hs.company_id = $1 AND hs.pancake_page_id = $2))
-          AND (EXISTS (SELECT 1 FROM hermes_messages m WHERE m.company_id = $1 AND regexp_replace(m.phone, '\\D', '', 'g') = $3 AND m.created_at > now() - interval '7 days')
+          AND (EXISTS (SELECT 1 FROM hermes_messages m WHERE m.company_id = $1 AND m.direction = 'out' AND regexp_replace(m.phone, '\\D', '', 'g') = $3 AND m.created_at > now() - interval '7 days')
             OR EXISTS (SELECT 1 FROM hermes_orders o WHERE o.company_id = $1 AND regexp_replace(o.phone, '\\D', '', 'g') = $3 AND o.status NOT IN ('entregado', 'devuelto', 'cancelado')))
         LIMIT 1`,
       [s.company_id, s.pancake_page_id, digits, s.skip_hermes],
@@ -72,6 +72,50 @@ export async function recheck(companyId: string, externalId: string): Promise<vo
   const s = await lineFor(companyId, externalId);
   if (!s || !aiReady()) return;
   await ingest(s, { pageId: s.pancake_page_id, token: decryptSecret(s.pancake_token) }, externalId);
+}
+
+/** Si a una línea le llegó un aviso de Pancake hace menos de esto, se da por hecho que Pancake le está avisando. */
+const PUSH_FRESH_MS = 10 * 60_000;
+/** Tras un aviso se espera un momento antes de leer: quien escribe suele mandar dos o tres mensajes seguidos. */
+const pushWaitMs = () => Math.max(0, Number(process.env.ATHENA_WEBHOOK_WAIT_MS ?? 2500) || 0);
+/** Conversaciones con un aviso pendiente de atender, y si llegó otro mientras se atendía. */
+const pushed = new Map<string, { timer: ReturnType<typeof setTimeout> | null; busy: boolean; again: boolean }>();
+
+/**
+ * Pancake avisó que hubo un mensaje en una conversación de esta línea: se lee ya, sin esperar a la consulta periódica.
+ * Del aviso solo se usa de qué conversación es; los mensajes se leen de la API de Pancake, que es la fuente de confianza.
+ */
+export async function onPush(lineId: string, externalId: string): Promise<void> {
+  await db.query(`UPDATE athena_lines SET webhook_at = now() WHERE id = $1`, [lineId]);
+  const key = `${lineId}|${externalId}`;
+  const state = pushed.get(key) ?? { timer: null, busy: false, again: false };
+  pushed.set(key, state);
+  if (state.busy) { state.again = true; return; }
+  if (state.timer) clearTimeout(state.timer);
+  state.timer = setTimeout(() => { void runPush(lineId, externalId, key); }, pushWaitMs());
+}
+async function runPush(lineId: string, externalId: string, key: string): Promise<void> {
+  const state = pushed.get(key);
+  if (!state) return;
+  state.timer = null;
+  state.busy = true;
+  try {
+    const s = (await db.query<ShadowRow>(`${LINE_SELECT} AND l.id = $1`, [lineId])).rows[0];
+    if (s && aiReady() && externalId.startsWith(`${s.pancake_page_id}_`) && !skipped.has(`${s.company_id}|${externalId}`)) {
+      await ingest(s, { pageId: s.pancake_page_id, token: decryptSecret(s.pancake_token) }, externalId);
+    }
+  } catch {
+    // si falla, la consulta periódica la recoge
+  } finally {
+    state.busy = false;
+    if (state.again) { state.again = false; state.timer = setTimeout(() => { void runPush(lineId, externalId, key); }, pushWaitMs()); }
+    else pushed.delete(key);
+  }
+}
+/** El mismo aviso, cuando llega por la dirección de Hermes: si esa página también es una línea de Athena, se le pasa. */
+export async function onPushForPage(companyId: string, pageId: string, externalId: string): Promise<void> {
+  const line = (await db.query<{ id: string }>(`SELECT id FROM athena_lines WHERE company_id = $1 AND pancake_page_id = $2 AND shadow_enabled`, [companyId, pageId])).rows[0];
+  if (line) await onPush(line.id, externalId);
 }
 
 /** Cuántos chats de una misma línea atiende Athena al tiempo. */
@@ -96,8 +140,9 @@ const setStatus = (lineId: string, status: string, cursor?: Date) =>
 type PollResult = { conversations: number; suggestions: number; status: string };
 
 /** Una pasada por todas las líneas de una empresa. Cada línea se lee por su cuenta y a la vez: un pico en una no deja esperando a las demás. */
-export async function pollCompany(companyId: string, lineId?: string): Promise<PollResult> {
-  const lines = (await linesOf(companyId)).filter((l) => !lineId || l.id === lineId);
+export async function pollCompany(companyId: string, lineId?: string, onlyUnpushed = false): Promise<PollResult> {
+  // Las líneas a las que Pancake ya les está avisando no necesitan la consulta rápida: basta la de cada minuto como respaldo.
+  const lines = (await linesOf(companyId)).filter((l) => (!lineId || l.id === lineId) && !(onlyUnpushed && l.webhook_at && Date.now() - new Date(l.webhook_at).getTime() < PUSH_FRESH_MS));
   if (!lines.length) return { conversations: 0, suggestions: 0, status: 'apagado' };
   const results = await Promise.all(lines.map((l) => pollLine(l)));
   const status = results.every((r) => r.status === 'ocupado') ? 'ocupado' : (results.find((r) => r.status !== 'ok' && r.status !== 'ocupado')?.status ?? 'ok');
@@ -419,7 +464,7 @@ export async function adopt(companyId: string, chat: string, by: string, lineId?
 /** Tarea frecuente: las empresas con Athena en vivo se leen más seguido, para que el cliente no espere. */
 export async function pollLive(): Promise<void> {
   const { rows } = await db.query<{ company_id: string }>(`SELECT DISTINCT company_id FROM athena_lines WHERE shadow_enabled AND live_enabled AND pancake_token IS NOT NULL`);
-  for (const r of rows) await pollCompany(r.company_id).catch(() => undefined);
+  for (const r of rows) await pollCompany(r.company_id, undefined, true).catch(() => undefined);
 }
 
 /** Tarea periódica: una pasada por cada empresa con la sombra encendida. */

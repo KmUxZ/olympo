@@ -229,6 +229,39 @@ const took = Date.now() - t0;
 check('seis chats que llegan juntos a una línea se atienden varios a la vez, no uno tras otro', many.every((c) => athenaTo(c).length === 1) && peak >= 3 && peak <= 5 && took < 7500, [peak, took, many.map((c) => athenaTo(c).length)]);
 check('y cada cliente recibe su propia respuesta', many.every((c) => athenaTo(c)[0].message === `RESPUESTA a: respóndeme despacio ${c.slice(-2)}`), many.map((c) => athenaTo(c)[0]?.message));
 
+// ── Avisos de Pancake: responde sin esperar a la consulta periódica ──
+const mine = (await call('GET', '/api/athena/lines', adm)).json.lines.find((l) => l.id === LA);
+const hookA = new URL(mine.webhookUrl).pathname;
+check('cada línea tiene su dirección de avisos, y solo la ve el administrador', /^\/api\/athena\/webhook\/pancake\/[A-Za-z0-9_-]{30,80}$/.test(hookA) && (await call('GET', '/api/athena/lines', sup)).json.lines.every((l) => l.webhookUrl === null) && !('webhookKey' in mine), mine);
+check('Pancake puede comprobar la dirección, y una clave equivocada no existe', (await fetch(BASE + hookA)).status === 200 && (await call('POST', hookA.replace(/.{6}$/, 'AAAAAA'), null, {})).status === 404);
+const push = (conv, page = A) => call('POST', hookA, null, { page_id: page, event_type: 'messaging', data: { conversation: { id: conv, type: 'INBOX' }, message: { id: 'x', conversation_id: conv, page_id: page, type: 'INBOX', from: { id: 'cliente' } } } });
+const until = async (fn, ms = 4000) => { const t = Date.now(); while (Date.now() - t < ms) { if (await fn()) return true; await wait(100); } return false; };
+// El primer aviso deja la línea marcada como «Pancake avisa»: desde ahí la consulta rápida ya no la toca.
+const CW1 = `${A}_573001110021`;
+write(CW1, 'hola por aviso');
+r = await push(CW1);
+check('al llegar el aviso de Pancake, Athena responde ese chat enseguida', r.status === 200 && (await until(() => athenaTo(CW1).length === 1)), athenaTo(CW1));
+const CW2 = `${A}_573001110022`;
+write(CW2, 'primer mensaje');
+await push(CW2);
+write(CW2, 'segundo mensaje seguido');
+await push(CW2);
+await until(() => athenaTo(CW2).length >= 1);
+await wait(1200);
+check('dos mensajes seguidos del cliente reciben una sola respuesta, al último', athenaTo(CW2).length === 1 && athenaTo(CW2)[0].message === 'RESPUESTA a: segundo mensaje seguido', athenaTo(CW2));
+const CW3 = `${B}_573002220031`;
+write(CW3, 'hola en la otra línea');
+await push(CW3, B);
+await wait(1200);
+check('un aviso de otra página por la dirección de esta línea se ignora', athenaTo(CW3).length === 0, athenaTo(CW3));
+check('la línea muestra que Pancake le está avisando', Boolean((await call('GET', '/api/athena/lines', adm)).json.lines.find((l) => l.id === LA).webhookAt));
+// La página de Hermes es la misma de esta línea: un aviso que llega por la dirección de Hermes también le sirve a Athena.
+const hermesHook = new URL((await call('GET', '/api/hermes/channel', adm)).json.webhookUrl).pathname;
+const CW4 = `${A}_573001110024`;
+write(CW4, 'hola por la dirección de Hermes');
+await call('POST', hermesHook, null, { page_id: A, event_type: 'messaging', data: { conversation: { id: CW4, type: 'INBOX' }, message: { id: 'y', conversation_id: CW4, page_id: A, type: 'INBOX', from: { id: 'cliente' } } } });
+check('si la página ya le avisa a Hermes, Athena se entera por ahí sin otra configuración', await until(() => athenaTo(CW4).length === 1), athenaTo(CW4));
+
 // ── Quitar una línea ──
 r = await call('DELETE', `/api/athena/lines/${LB}`, adm);
 write(CB2, 'hola?');

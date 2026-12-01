@@ -9,6 +9,7 @@ import { publicUrl } from '../argos/extension.routes.ts';
 import * as bot from './bot.ts';
 import * as pancake from './pancake.ts';
 import { ingestConversation, pollCompany } from './inbound.ts';
+import { onPushForPage } from '../athena/shadow.ts';
 
 const KNOWN = new Set(bot.TEMPLATES.map((t) => t.key));
 const REQUIRED = bot.TEMPLATES.filter((t) => t.required);
@@ -150,6 +151,8 @@ export function channelRoutes(app: FastifyInstance): void {
     const conv = event?.data?.conversation;
     if (String(event.page_id ?? msg?.page_id ?? '') !== company.pancake_page_id) return;
     if ((msg?.type ?? conv?.type ?? 'INBOX') !== 'INBOX') return;
+    // La página de despachos puede ser también una línea de Athena: le llega el mismo aviso.
+    void onPushForPage(company.company_id, company.pancake_page_id, String(msg?.conversation_id ?? conv?.id ?? '')).catch(() => undefined);
     const phone = pancake.phoneOf(String(msg?.conversation_id ?? conv?.id ?? ''));
     if (!phone) return;
     const ch = await bot.channelOf(company.company_id);

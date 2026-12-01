@@ -34,7 +34,7 @@ const admB = await login('admin@b.test', passB), venB = await login('vende@b.tes
 check('P0', 'las seis sesiones de prueba abren', [adm, sup, v1, v2, admB, venB].every(Boolean), [adm, sup, v1, v2, admB, venB].map(Boolean));
 
 // ── A. Sin sesión ──
-const PUBLIC = new Set(['/api/auth/login', '/api/health', '/api/hermes/webhook/pancake/:key', '/api/hermes/webhook/hoko/:key', '/g/:token']);
+const PUBLIC = new Set(['/api/auth/login', '/api/health', '/api/hermes/webhook/pancake/:key', '/api/hermes/webhook/hoko/:key', '/api/athena/webhook/pancake/:key', '/g/:token']);
 const open = [];
 for (const r of routes) {
   if (PUBLIC.has(r.path)) continue;
@@ -44,7 +44,7 @@ for (const r of routes) {
 check('P2', 'el inventario encontró las rutas del servidor', routes.length > 140 && routes.filter((r) => r.guard === '[SIN GUARDA]').every((r) => PUBLIC.has(r.path)), [routes.length, routes.filter((r) => r.guard === '[SIN GUARDA]' && !PUBLIC.has(r.path))]);
 check('A1', `las ${routes.length - PUBLIC.size} rutas privadas rechazan a quien no tiene sesión (401)`, open.length === 0, open);
 check('A2', 'un token de sesión inventado no sirve', (await call('GET', '/api/auth/me', 'olympo_session=' + 'x'.repeat(43))).status === 401 && (await call('GET', '/api/auth/me', null, null, { authorization: 'Bearer ' + 'x'.repeat(43) })).status === 401);
-const wh = [await call('POST', '/api/hermes/webhook/hoko/' + 'A'.repeat(43), null, { order_id: 1, last_state: 2 }), await call('POST', '/api/hermes/webhook/pancake/' + 'A'.repeat(43), null, {}), await call('GET', '/g/' + 'A'.repeat(16))];
+const wh = [await call('POST', '/api/hermes/webhook/hoko/' + 'A'.repeat(43), null, { order_id: 1, last_state: 2 }), await call('POST', '/api/hermes/webhook/pancake/' + 'A'.repeat(43), null, {}), await call('POST', '/api/athena/webhook/pancake/' + 'A'.repeat(43), null, {}), await call('GET', '/g/' + 'A'.repeat(16))];
 check('A3', 'webhooks y enlace público con clave inventada responden 404, sin dar pistas', wh.every((r) => r.status === 404), wh.map((r) => r.status));
 
 // ── B. Permisos por rol ──
