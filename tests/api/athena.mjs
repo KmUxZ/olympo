@@ -103,6 +103,15 @@ if (!AI) {
   const img = seen.at(-1).body.messages[0].content;
   check('una foto adjunta en la prueba le llega a la IA como imagen, con el texto', ph.status === 200 && Array.isArray(img) && img[0].type === 'image' && img[0].source.type === 'base64' && img[0].source.media_type === 'image/png' && img[0].source.data === PIXEL && img[1].text === 'esta la tienen?', img);
   const photoId = pd.messages[0].meta.photoIds?.[0];
+  // Con fotos en el catálogo, la foto del cliente va acompañada de las de referencia.
+  const prodWithPhoto = (await call('GET', '/api/athena/products', sup)).json.products.find((x) => x.active);
+  await call('POST', `/api/athena/products/${prodWithPhoto.id}/images`, sup, { mime: 'image/png', data: PIXEL });
+  const ph2 = await call('POST', '/api/athena/simulate', sup, { text: 'y esta?', photo: { mime: 'image/png', data: PIXEL } });
+  const lastMsg = seen.at(-1).body.messages.at(-1).content;
+  check('cuando el cliente manda una foto, la IA recibe fotos del catálogo para comparar', ph2.status === 200 && Array.isArray(lastMsg) && lastMsg[0].text.includes('Fotos de referencia') && lastMsg[1].text === `Producto: ${prodWithPhoto.name}` && lastMsg[2].type === 'image' && lastMsg.at(-1).text.startsWith('<estado>'), lastMsg);
+  await call('POST', '/api/athena/simulate', sup, { conversationId: ph2.json.conversationId, text: 'catalogo' });
+  const sys = seen.at(-1).body.system[0].text;
+  check('un mensaje sin foto no lleva referencias, y las reglas piden mandar fotos cuando piden el catálogo', typeof seen.at(-1).body.messages.at(-1).content === 'string' && sys.includes('Si pide «catálogo»') && sys.includes('Nunca le digas que eso no es parte del catálogo'), seen.at(-1).body.messages.at(-1));
   const got = await fetch(`${BASE}/api/athena/chat-images/${photoId}`, { headers: { cookie: sup } });
   check('la foto queda en el mensaje del cliente y el equipo la puede ver', pd.messages[0].role === 'cliente' && Boolean(photoId) && got.status === 200 && got.headers.get('content-type') === 'image/png' && (await fetch(`${BASE}/api/athena/chat-images/${photoId}`, { headers: { cookie: v1 } })).status === 403, pd.messages[0]);
   ph = await call('POST', '/api/athena/simulate', sup, { conversationId: ph.json.conversationId, photo: { mime: 'image/png', data: PIXEL } });

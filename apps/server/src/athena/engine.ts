@@ -6,7 +6,7 @@ import { checkAddress, composeAddress } from '../hermes/address.ts';
 import { createOrder, inspectOrder, parseOrder } from '../hermes/routes.ts';
 import { aiReady, replyWithAI, replyWithScript } from './brain.ts';
 import { MAX_SEEN_PHOTOS } from './brain.ts';
-import type { Knowledge, Tools, Turn } from './brain.ts';
+import type { CatalogPhoto, Knowledge, Tools, Turn } from './brain.ts';
 import { categoriesOf, missingForForm, sendSale } from './form-orders.ts';
 import type { FormConfig } from './form-orders.ts';
 import { FormError } from './gforms.ts';
@@ -94,6 +94,23 @@ export async function adProductOf(companyId: string, adLink: string): Promise<st
 async function adState(c: Conversation): Promise<string> {
   const product = await adProductOf(c.company_id, c.ad_link);
   return product ? `\nProducto del anuncio por el que llegó el cliente: ${product}` : '';
+}
+
+/**
+ * Fotos del catálogo para comparar, solo cuando el último mensaje del cliente trae una foto: hasta dos por producto y seis en total,
+ * para que el costo y la demora no se disparen.
+ */
+async function catalogRefs(companyId: string, history: Turn[]): Promise<CatalogPhoto[]> {
+  const last = history.at(-1);
+  if (!last || last.role !== 'cliente' || !last.photos?.length) return [];
+  const { rows } = await db.query<CatalogPhoto>(
+    `SELECT name, mime, data FROM (
+       SELECT p.name, p.created_at AS product_at, i.mime, i.data, row_number() OVER (PARTITION BY p.id ORDER BY i.created_at) AS n
+         FROM athena_products p JOIN athena_images i ON i.product_id = p.id WHERE p.company_id = $1 AND p.active) x
+      WHERE n <= 2 ORDER BY product_at, n LIMIT 6`,
+    [companyId],
+  );
+  return rows;
 }
 
 export async function addMessage(c: { id: string; company_id: string }, role: 'cliente' | 'athena' | 'persona' | 'sistema', body: string, sender = '', meta: Record<string, unknown> = {}): Promise<void> {
@@ -298,7 +315,7 @@ export function handleInbound(companyId: string, conversationId: string, text: s
           for (const t of history) if (t.photoIds?.length) t.photos = t.photoIds.flatMap((id) => stored.rows.filter((r) => r.id === id).map((r) => ({ mime: r.mime, data: r.data })));
         }
         const state = `Teléfono del cliente: ${c.phone}\nDatos guardados: ${JSON.stringify(c.draft)}\n${c.order_code ? `Pedido ya creado: ${c.order_code}` : 'Aún no hay pedido creado.'}${await adState(c)}`;
-        out = await replyWithAI(k, model, history, state, tools);
+        out = await replyWithAI(k, model, history, state, tools, await catalogRefs(companyId, history));
       } else {
         out = await replyWithScript(k, text, first, tools);
       }
@@ -330,7 +347,7 @@ export function shadowReply(companyId: string, conversationId: string, at: Date)
     const history = (await db.query(`SELECT role, body, meta->'photos' AS photos FROM athena_messages WHERE conversation_id = $1 AND role IN ('cliente', 'persona') AND created_at <= $2 ORDER BY created_at, id`, [c.id, at])).rows as Turn[];
     const state = `Teléfono del cliente: ${c.phone || 'no disponible'}\nDatos guardados: ${JSON.stringify(c.draft)}\n${c.order_code ? `Pedido ya registrado: ${c.order_code}` : 'Aún no hay pedido creado.'}${await adState(c)}`;
     try {
-      const out = await replyWithAI(k, model, history, state, tools);
+      const out = await replyWithAI(k, model, history, state, tools, await catalogRefs(companyId, history));
       if (!out.reply) return false;
       await addMessage(c, 'athena', out.reply, k.assistantName, { mode: 'ia', shadow: true, turn, ...(out.usage ? { usage: out.usage } : {}) });
       return true;
