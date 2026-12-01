@@ -14,7 +14,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const A = 'waba_boxer', B = 'waba_gadgets';
 const TOKENS = { [A]: 'tok-linea-a-1234567890', [B]: 'tok-linea-b-1234567890' };
 const stamp = (d = new Date()) => d.toISOString().replace('Z', '000');
-const convs = {}; const updated = {}; const sent = []; let seq = 0;
+const convs = {}; const updated = {}; const sent = []; const broken = {}; let seq = 0;
 createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
   const chunks = [];
@@ -27,6 +27,7 @@ createServer((req, res) => {
     if (m[3] === 'users') return reply(200, { success: true, users: [] });
     if (m[3] === 'upload_contents') return reply(200, { success: true, id: 'content_1' });
     if (m[3] === 'conversations') {
+      if (broken[m[2]]) return reply(500, { success: false });
       const since = Number(url.searchParams.get('since')) * 1000;
       return reply(200, { success: true, conversations: Object.entries(updated).filter(([id, at]) => id.startsWith(`${m[2]}_`) && at.getTime() >= since).map(([id, at]) => ({ id, type: 'INBOX', updated_at: stamp(at) })) });
     }
@@ -57,7 +58,7 @@ createServer((req, res) => {
     seen.push(b);
     const said = b.messages.filter((x) => x.role === 'user' && typeof x.content === 'string' && !x.content.startsWith('<estado>')).at(-1)?.content ?? '';
     res.setHeader('content-type', 'application/json');
-    res.end(JSON.stringify({ id: 'msg_test', type: 'message', role: 'assistant', model: 'claude-haiku-5-5', content: [{ type: 'text', text: `RESPUESTA a: ${said}` }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 100, output_tokens: 20 } }));
+    res.end(JSON.stringify({ id: 'msg_test', type: 'message', role: 'assistant', model: 'claude-haiku-5-5', content: [{ type: 'text', text: `RESPUESTA a: ${said}` }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: /cara/.test(said) ? 200_000_000 : 100, output_tokens: 20 } }));
   });
 }).listen(4200, '127.0.0.1');
 const promptFor = (text) => seen.filter((b) => b.messages.some((m) => m.content === text)).at(-1)?.system[0].text ?? '';
@@ -135,6 +136,46 @@ write(CN, 'hola, info');
 await poll(); await poll();
 check('Athena no le responde al cliente que Hermes está atendiendo, aunque atienda todos los chats de la línea', athenaTo(CH).length === 0 && !(await inbox(`?line=${LA}`)).some((c) => c.phone.endsWith('3004445566')), [athenaTo(CH), sent.filter((s) => s.conv === CH)]);
 check('pero sí a un cliente nuevo de esa misma línea', athenaTo(CN).length === 1, athenaTo(CN));
+
+// ── Límite de gasto de la IA ──
+const SETTINGS = { enabled: false, assistantName: 'Camila', businessAbout: 'Tienda.', tone: '', shippingPolicy: 'Todo el país.', paymentPolicy: 'Contraentrega.', extraRules: '', model: 'claude-haiku-5-5', createOrders: true };
+const health = async () => (await call('GET', '/api/athena/health', sup)).json;
+const bell = async () => (await call('GET', '/api/argos/notifications', sup)).json;
+let h = await health();
+check('lleva la cuenta del gasto de hoy y, sin límite, no avisa nada', h.spendTodayUsd >= 0 && h.spendTodayUsd < 1 && h.budgetUsd === 0 && !h.overBudget && h.warnings.length === 0 && (await bell()).athenaWarnings === 0 && (await call('GET', '/api/athena/health', v1)).status === 403, h);
+await call('POST', '/api/athena/simulate', sup, { text: 'una respuesta cara' });
+h = await health();
+check('cada respuesta suma su costo estimado según el modelo', Math.abs(h.spendTodayUsd - 20) < 0.5, h);
+await call('PUT', '/api/athena/settings', adm, { ...SETTINGS, dailyBudgetUsd: 24 });
+h = await health();
+check('al pasar del 80 % del límite, avisa', h.budgetUsd === 24 && !h.overBudget && h.warnings.length === 1 && h.warnings[0].includes('US$24.00') && (await bell()).athenaWarnings === 1, h);
+await call('PUT', '/api/athena/settings', adm, { ...SETTINGS, dailyBudgetUsd: 10 });
+h = await health();
+check('al llegar al límite lo dice claro', h.overBudget && h.warnings[0].startsWith('Se alcanzó el límite de gasto'), h);
+const CG = `${A}_573001110005`;
+write(CG, 'hola, cuánto vale?');
+await poll();
+const cg = (await inbox('?view=espera')).find((c) => c.phone.endsWith('3001110005'));
+check('con el límite alcanzado Athena no responde: el chat pasa a una persona', athenaTo(CG).length === 0 && Boolean(cg) && cg.handoffReason.includes('límite de gasto'), [athenaTo(CG), cg]);
+check('guardar otros ajustes no borra el límite', (await call('PUT', '/api/athena/settings', adm, SETTINGS)).status === 200 && (await health()).budgetUsd === 10);
+await call('PUT', '/api/athena/settings', adm, { ...SETTINGS, dailyBudgetUsd: 0 });
+const CG2 = `${A}_573001110006`;
+write(CG2, 'hola, info');
+await poll();
+check('al quitar el límite vuelve a responder', athenaTo(CG2).length === 1 && (await health()).warnings.length === 0, athenaTo(CG2));
+
+// ── Línea caída ──
+broken[A] = true;
+await poll();
+await wait(2600);
+await poll();
+h = await health();
+const la = (await call('GET', '/api/athena/lines', sup)).json.lines.find((l) => l.id === LA);
+check('si una línea deja de leerse, avisa cuál y que Athena no está respondiendo ahí', h.lines.length === 1 && h.lines[0].id === LA && h.warnings[0].includes('«Bóxer»') && h.warnings[0].includes('no está respondiendo') && (await bell()).athenaWarnings === 1 && la.status.includes('Pancake no entregó'), [h, la]);
+broken[A] = false;
+await poll();
+h = await health();
+check('cuando la línea vuelve a leerse, el aviso se quita solo', h.lines.length === 0 && h.warnings.length === 0, h);
 
 // ── Quitar una línea ──
 r = await call('DELETE', `/api/athena/lines/${LB}`, adm);

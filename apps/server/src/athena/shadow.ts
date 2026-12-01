@@ -84,7 +84,8 @@ export function forgetSkipped(companyId: string): void {
 }
 
 const setStatus = (lineId: string, status: string, cursor?: Date) =>
-  db.query(`UPDATE athena_lines SET shadow_status = $2, shadow_checked_at = now()${cursor ? ', shadow_cursor = $3' : ''} WHERE id = $1`, cursor ? [lineId, status.slice(0, 200), cursor] : [lineId, status.slice(0, 200)]);
+  // Con cursor = la lectura salió bien. Sin él, algo falló: se anota desde cuándo, para avisar si no se arregla sola.
+  db.query(`UPDATE athena_lines SET shadow_status = $2, ${cursor ? 'shadow_checked_at = now(), shadow_cursor = $3, shadow_error_since = NULL' : 'shadow_error_since = coalesce(shadow_error_since, now())'} WHERE id = $1`, cursor ? [lineId, status.slice(0, 200), cursor] : [lineId, status.slice(0, 200)]);
 
 type PollResult = { conversations: number; suggestions: number; status: string };
 

@@ -45,7 +45,7 @@ export const SUITES = [
   { name: 'athena-formulario', kind: 'api', file: 'athena-form.mjs', what: 'Athena registra la venta en el formulario de Google', env: { ANTHROPIC_API_KEY: 'sk-ant-prueba-local', ANTHROPIC_BASE_URL: 'http://127.0.0.1:4200' } },
   { name: 'athena-sombra', kind: 'api', file: 'athena-sombra.mjs', what: 'Modo sombra: lee Pancake y prepara respuestas sin enviar nada', env: { ANTHROPIC_API_KEY: 'sk-ant-prueba-local', ANTHROPIC_BASE_URL: 'http://127.0.0.1:4200' } },
   { name: 'athena-vivo', kind: 'api', file: 'athena-vivo.mjs', what: 'Athena en vivo: responde por Pancake, envía fotos, registra la venta y se aparta si entra una persona', env: { ANTHROPIC_API_KEY: 'sk-ant-prueba-local', ANTHROPIC_BASE_URL: 'http://127.0.0.1:4200' } },
-  { name: 'athena-lineas', kind: 'api', file: 'athena-lineas.mjs', what: 'Athena con varias líneas: cada una con su página, productos y bienvenida, sin tocar a los clientes de Hermes', env: { ANTHROPIC_API_KEY: 'sk-ant-prueba-local', ANTHROPIC_BASE_URL: 'http://127.0.0.1:4200' } },
+  { name: 'athena-lineas', kind: 'api', file: 'athena-lineas.mjs', what: 'Athena con varias líneas: cada una con su página, productos y bienvenida, sin tocar a los clientes de Hermes', env: { ANTHROPIC_API_KEY: 'sk-ant-prueba-local', ANTHROPIC_BASE_URL: 'http://127.0.0.1:4200', ATHENA_STALE_SECONDS: '2' } },
   { name: 'catalogo', kind: 'api', file: 'products.mjs', what: 'Productos contratados por empresa', platform: true },
   { name: 'ciudades', kind: 'directo', file: 'ciudades.ts', what: 'Ciudad del cliente → opción exacta del Excel de ventas' },
   { name: 'formularios', kind: 'directo', file: 'gforms.ts', what: 'Formularios de Google y separación de direcciones' },

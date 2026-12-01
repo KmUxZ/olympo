@@ -5,7 +5,7 @@ import { useAuth } from '../../auth';
 import { api, useApi } from '../../lib/api';
 import { Badge, ErrorNote, Field, Loading, PageHero } from '../../components/ui';
 
-interface S { enabled: boolean; assistantName: string; businessAbout: string; tone: string; shippingPolicy: string; paymentPolicy: string; extraRules: string; dataRequest: string; welcomeMessage: string; shippingCost: number; model: string; createOrders: boolean; orderDestination: 'hermes' | 'formulario'; formHomeUrl: string; formOfficeUrl: string; formSeller: string; formPage: string }
+interface S { enabled: boolean; assistantName: string; businessAbout: string; tone: string; shippingPolicy: string; paymentPolicy: string; extraRules: string; dataRequest: string; welcomeMessage: string; dailyBudgetUsd: number; shippingCost: number; model: string; createOrders: boolean; orderDestination: 'hermes' | 'formulario'; formHomeUrl: string; formOfficeUrl: string; formSeller: string; formPage: string }
 interface FormsCheck { forms: { kind: 'domicilio' | 'oficina'; ok: boolean; title: string; problems: string[] }[]; categories: string[]; pages: string[] }
 const MODEL_LABEL: Record<string, string> = {
   'claude-opus-5-5': 'Claude Opus 5.5 · el más capaz (recomendado)',
@@ -19,6 +19,7 @@ export function AthenaSettings() {
   const data = useApi<{ settings: S; aiReady: boolean; hermesActive: boolean; models: string[] }>('/api/athena/settings');
   const forms = useApi<FormsCheck>('/api/athena/forms');
   const lineList = useApi<{ lines: Line[] }>('/api/athena/lines', 60_000);
+  const health = useApi<Health>('/api/athena/health', 60_000);
   const liveLines = lineList.data?.lines.filter((l) => l.liveEnabled).length ?? 0;
   const readLines = lineList.data?.lines.filter((l) => l.enabled).length ?? 0;
   const [tab, setTab] = useState<'operacion' | 'voz' | 'ventas'>('operacion');
@@ -50,6 +51,7 @@ export function AthenaSettings() {
   return (
     <>
       <PageHero tone="athena" title="Ajustes de Athena" subtitle="Cómo se presenta, qué sabe de tu operación y hasta dónde puede llegar sola." />
+      {health.data?.warnings.map((w) => <div key={w} className="alert danger" role="alert"><strong>Atención.</strong> {w}</div>)}
       <div className="chips settings-tabs" role="tablist" aria-label="Secciones de los ajustes">
         {([['operacion', 'En vivo y conexión'], ['voz', 'Qué dice Athena'], ['ventas', 'Ventas y pedidos']] as const).map(([v, label]) => (
           <button key={v} type="button" role="tab" aria-selected={tab === v} onClick={() => setTab(v)}>{label}</button>
@@ -119,6 +121,11 @@ export function AthenaSettings() {
           </Field>
           </div>
           <div hidden={tab !== 'ventas'} className="stack">
+          <h3 style={{ margin: 0 }}>Gasto de la IA</h3>
+          <Field label="Límite de gasto diario de la IA (en dólares)" hint="Cuando el gasto estimado del día llega a este valor, Athena deja de responder y pasa los chats a una persona hasta el otro día. Te avisa al llegar al 80 %. Pon 0 para no tener límite.">
+            <input type="number" min={0} max={100000} step={1} style={{ maxWidth: 200 }} value={f.dailyBudgetUsd ?? 0} onChange={(e) => set('dailyBudgetUsd', Math.max(0, Number(e.target.value) || 0))} />
+          </Field>
+          {health.data && <p className="small" style={{ margin: 0 }}>Hoy va en <strong>US${health.data.spendTodayUsd.toFixed(2)}</strong>{health.data.budgetUsd > 0 ? ` de US$${health.data.budgetUsd.toFixed(2)}` : ' (sin límite)'}. <span className="muted">Es un estimado según lo que consumió cada respuesta; la cifra exacta es la de tu cuenta de Anthropic.</span></p>}
           <div className="card card-pad stack">
             <h3>A dónde van los pedidos</h3>
             <Field label="Cuando Athena cierra una venta" hint={f.orderDestination === 'formulario' ? 'Llena el formulario de ventas del equipo, igual que una vendedora. El pedido sigue el camino de siempre desde la hoja.' : 'Crea el pedido directamente en Hermes.'}>
@@ -175,11 +182,13 @@ export function AthenaSettings() {
   );
 }
 
+interface Health { spendTodayUsd: number; budgetUsd: number; overBudget: boolean; lines: { id: string; name: string; problem: string }[]; warnings: string[] }
 interface Line { id: string; name: string; pageId: string; hasToken: boolean; enabled: boolean; since: string | null; checkedAt: string | null; status: string; dailyLimit: number; today: number; total: number; liveEnabled: boolean; liveOverStaff: boolean; liveSince: string | null; liveFrom: string; liveTo: string; liveToday: number; liveTotal: number; welcomeMessage: string; formPage: string }
 
 /** Las líneas de WhatsApp que atiende Athena: cada una con su conexión, su modo y su mensaje de bienvenida. */
 function LinesSection({ canEdit, pages }: { canEdit: boolean; pages: string[] }) {
   const state = useApi<{ lines: Line[] }>('/api/athena/lines', 60_000);
+  const problems = useApi<Health>('/api/athena/health', 60_000).data?.lines ?? [];
   const [adding, setAdding] = useState(false);
   if (!state.data) return state.error ? <ErrorNote error={state.error} /> : <Loading />;
   const lines = state.data.lines;
@@ -196,13 +205,13 @@ function LinesSection({ canEdit, pages }: { canEdit: boolean; pages: string[] })
         </p>
         {!lines.length && !adding && <div className="alert info" role="status">Aún no hay líneas conectadas. Pulsa «Agregar línea» y pega el identificador y el token de la página de Pancake.</div>}
       </div>
-      {lines.map((l) => <LineCard key={l.id} line={l} canEdit={canEdit} pages={pages} open={lines.length === 1} onChanged={async () => { await state.reload(); }} />)}
+      {lines.map((l) => <LineCard key={l.id} line={l} problem={problems.find((p) => p.id === l.id)?.problem} canEdit={canEdit} pages={pages} open={lines.length === 1 || problems.some((p) => p.id === l.id)} onChanged={async () => { await state.reload(); }} />)}
       {adding && <LineCard line={null} canEdit={canEdit} pages={pages} open onChanged={async () => { setAdding(false); await state.reload(); }} onCancel={() => setAdding(false)} />}
     </div>
   );
 }
 
-function LineCard({ line, canEdit, pages, open, onChanged, onCancel }: { line: Line | null; canEdit: boolean; pages: string[]; open: boolean; onChanged: () => Promise<void>; onCancel?: () => void }) {
+function LineCard({ line, problem, canEdit, pages, open, onChanged, onCancel }: { problem?: string; line: Line | null; canEdit: boolean; pages: string[]; open: boolean; onChanged: () => Promise<void>; onCancel?: () => void }) {
   const [f, setF] = useState({
     name: line?.name ?? '', pageId: line?.pageId ?? '', token: '', dailyLimit: line?.dailyLimit ?? 50, enabled: line?.enabled ?? true, liveEnabled: line?.liveEnabled ?? false,
     from: line?.liveFrom ?? '', to: line?.liveTo ?? '', overStaff: line?.liveOverStaff ?? false, welcomeMessage: line?.welcomeMessage ?? '', formPage: line?.formPage ?? '',
@@ -236,7 +245,7 @@ function LineCard({ line, canEdit, pages, open, onChanged, onCancel }: { line: L
     if (!line || !window.confirm(`¿Quitar la línea «${line.name || line.pageId}»? Athena deja de leerla y de responder ahí. Sus conversaciones se conservan.`)) return;
     void run(() => api('DELETE', `/api/athena/lines/${line.id}`), 'Línea quitada.');
   }
-  const badge = line?.liveEnabled ? <Badge tone="ok">En vivo</Badge> : line?.enabled ? <Badge tone="info">Sombra</Badge> : line ? <Badge tone="plain">Apagada</Badge> : <Badge tone="warn">Nueva</Badge>;
+  const badge = problem ? <Badge tone="danger">Caída</Badge> : line?.liveEnabled ? <Badge tone="ok">En vivo</Badge> : line?.enabled ? <Badge tone="info">Sombra</Badge> : line ? <Badge tone="plain">Apagada</Badge> : <Badge tone="warn">Nueva</Badge>;
 
   return (
     <details className="card line-card" open={open}>
@@ -247,6 +256,7 @@ function LineCard({ line, canEdit, pages, open, onChanged, onCancel }: { line: L
         {badge}
       </summary>
       <div className="card-pad stack">
+        {problem && <div className="alert danger" role="alert"><strong>Esta línea no se está leyendo.</strong> {problem} Revisa que el token de Pancake siga vigente (pégalo de nuevo y guarda) o pulsa «Consultar ahora».</div>}
         <ErrorNote error={error} />
         {notice && <div className="alert ok" role="status">{notice}</div>}
         <fieldset disabled={!canEdit || busy} className="stack" style={{ border: 0, padding: 0, margin: 0 }}>

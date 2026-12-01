@@ -42,6 +42,8 @@ export function AthenaChats() {
   const [search, setSearch] = useState('');
   const [line, setLine] = useState('');
   const lines = useApi<{ lines: { id: string; name: string; pageId: string }[] }>('/api/athena/lines').data?.lines ?? [];
+  // Avisos que no dan espera: se alcanzó el límite de gasto o una línea dejó de leerse.
+  const warnings = useApi<{ warnings: string[] }>('/api/athena/health', 60_000).data?.warnings ?? [];
   const [selected, setSelected] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -125,6 +127,7 @@ export function AthenaChats() {
           ))}
         </div>
       </div>
+      {warnings.map((w) => <div key={w} className="alert danger" role="alert"><strong>Atención.</strong> {w}</div>)}
       {list.data && !list.data.aiReady && (
         <div className="alert warn" role="status">
           <strong>La IA aún no está conectada.</strong> Athena funciona en modo básico: solo repite lo que está escrito en el catálogo y las políticas, y pasa todo lo demás a una persona. No toma pedidos sola. Se conecta al final, con las credenciales.

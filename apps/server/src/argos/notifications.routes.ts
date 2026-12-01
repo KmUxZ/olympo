@@ -1,4 +1,5 @@
 // Contadores para el menú: alertas abiertas, mensajes sin leer y tareas pendientes de hoy.
+import { healthOf } from '../athena/health.ts';
 import type { FastifyInstance } from 'fastify';
 import { db } from '../db/db.ts';
 import { guard, scopeSql } from '../core/http.ts';
@@ -51,6 +52,8 @@ export function notificationRoutes(app: FastifyInstance): void {
     const hermes = await db.query(`SELECT count(*)::int AS n FROM hermes_orders WHERE company_id = $1 AND ${ctx.role === 'seller' ? 'correction_requested_at IS NOT NULL' : 'attention'} ${hScope}`, hParams);
 
     const athena = ctx.role === 'seller' ? 0 : (await db.query(`SELECT count(*)::int AS n FROM athena_conversations WHERE company_id = $1 AND attention AND NOT is_test`, [ctx.companyId])).rows[0].n;
+    // Avisos de Athena: se alcanzó el límite de gasto o una línea dejó de leerse.
+    const athenaWarnings = ctx.role === 'seller' || !ctx.company.products.includes('athena') ? 0 : (await healthOf(ctx.companyId).catch(() => ({ warnings: [] as string[] }))).warnings.length;
 
     // Zeus: seguimientos que vencen hoy o ya vencieron. La vendedora solo cuenta los suyos.
     const zParams: unknown[] = [ctx.companyId, ctx.company.timezone];
@@ -60,6 +63,6 @@ export function notificationRoutes(app: FastifyInstance): void {
       zParams,
     );
 
-    return { zeusAttention: zeus.rows[0].n, athenaAttention: athena, hermesAttention: hermes.rows[0].n, openAlerts, recentAlerts, unreadMessages: unread.rows[0].n, pendingToday: tasks.rows[0].n };
+    return { zeusAttention: zeus.rows[0].n, athenaAttention: athena, athenaWarnings, hermesAttention: hermes.rows[0].n, openAlerts, recentAlerts, unreadMessages: unread.rows[0].n, pendingToday: tasks.rows[0].n };
   });
 }

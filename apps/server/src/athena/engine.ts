@@ -12,6 +12,7 @@ import type { CatalogPhoto, Knowledge, Tools, Turn } from './brain.ts';
 import { categoriesOf, missingForForm, sendSale } from './form-orders.ts';
 import type { FormConfig } from './form-orders.ts';
 import { FormError } from './gforms.ts';
+import { spendOf, usageMeta } from './health.ts';
 
 export interface Conversation {
   id: string;
@@ -55,6 +56,7 @@ export async function settingsOf(companyId: string) {
     createOrders: (r.create_orders as boolean) ?? true,
     dataRequest: (r.data_request as string) ?? '',
     welcomeMessage: (r.welcome_message as string) ?? '',
+    dailyBudgetUsd: Number(r.daily_budget_usd ?? 0) || 0,
     shippingCost: Number(r.shipping_cost ?? 0) || 0,
     orderDestination: ((r.order_destination as string) === 'formulario' ? 'formulario' : 'hermes') as 'hermes' | 'formulario',
     formHomeUrl: (r.form_home_url as string) ?? '',
@@ -375,7 +377,7 @@ export function handleInbound(companyId: string, conversationId: string, text: s
       } else {
         out = await replyWithScript(k, text, first, tools);
       }
-      if (out.reply) await addMessage(c, 'athena', out.reply, k.assistantName, { mode: out.mode, ...(out.usage ? { usage: out.usage } : {}) });
+      if (out.reply) await addMessage(c, 'athena', out.reply, k.assistantName, { mode: out.mode, ...usageMeta(out.usage, model) });
       return { answered: Boolean(out.reply), mode: out.mode };
     } catch (err) {
       // Si Athena falla no se le inventa nada al cliente: la conversación pasa a una persona.
@@ -393,6 +395,7 @@ export function shadowReply(companyId: string, conversationId: string, at: Date)
   return inOrder(conversationId, async () => {
     const c = await getConversation(companyId, conversationId);
     if (!c || !c.is_shadow || !aiReady()) return false;
+    if ((await spendOf(companyId)).overBudget) return false; // se alcanzó el límite de gasto de hoy
     const turn = at.toISOString();
     const done = await db.query(`SELECT 1 FROM athena_messages WHERE conversation_id = $1 AND role = 'athena' AND meta->>'turn' = $2 LIMIT 1`, [c.id, turn]);
     if (done.rows.length) return false;
@@ -405,7 +408,7 @@ export function shadowReply(companyId: string, conversationId: string, at: Date)
     try {
       const out = await replyWithAI(k, model, history, state, tools, await catalogRefs(companyId, history, c.line_id));
       if (!out.reply) return false;
-      await addMessage(c, 'athena', out.reply, k.assistantName, { mode: 'ia', shadow: true, turn, ...(out.usage ? { usage: out.usage } : {}) });
+      await addMessage(c, 'athena', out.reply, k.assistantName, { mode: 'ia', shadow: true, turn, ...usageMeta(out.usage, model) });
       return true;
     } catch (err) {
       await addMessage(c, 'sistema', `En sombra: Athena no pudo preparar la respuesta (${(err as Error).message.slice(0, 120)}).`, '', { turn });
@@ -432,6 +435,12 @@ export function liveReply(companyId: string, conversationId: string, at: Date): 
     if (!lock.rows.length) return false;
     const started = new Date(Date.now() - 1000);
     try {
+      if ((await spendOf(companyId)).overBudget) {
+        // Se alcanzó el límite de gasto de hoy: Athena no responde y el chat queda para una persona.
+        await addMessage(c, 'sistema', 'Athena no respondió este turno: se alcanzó el límite de gasto de la IA de hoy.', '', { turn });
+        await handoff(c, 'Se alcanzó el límite de gasto de la IA de hoy: Athena no le respondió', 'El sistema');
+        return false;
+      }
       const { k, model, hermes, form } = await knowledgeOf(companyId, c.line_id);
       const tools = toolsFor(c, hermes, k.canCreateOrders, priceFloor(k.products), form, k.categories, k.shippingCost, k.assistantName);
       const history = (await db.query(`SELECT role, body, meta->'photos' AS photos FROM athena_messages WHERE conversation_id = $1 AND role <> 'sistema' AND created_at >= coalesce($2::timestamptz, '-infinity'::timestamptz) ORDER BY created_at, id`, [c.id, c.live_from])).rows as Turn[];
@@ -440,7 +449,7 @@ export function liveReply(companyId: string, conversationId: string, at: Date): 
       try {
         const out = await replyWithAI(k, model, history, state, tools, await catalogRefs(companyId, history, c.line_id));
         reply = out.reply;
-        if (reply) await addMessage(c, 'athena', reply, k.assistantName, { mode: 'ia', turn, ...(out.usage ? { usage: out.usage } : {}) });
+        if (reply) await addMessage(c, 'athena', reply, k.assistantName, { mode: 'ia', turn, ...usageMeta(out.usage, model) });
         else await addMessage(c, 'sistema', 'Athena no escribió respuesta en este turno.', '', { turn });
       } catch (err) {
         // Si Athena falla no se le inventa nada al cliente: la conversación pasa a una persona.
@@ -525,7 +534,7 @@ export function instruct(companyId: string, conversationId: string, instruction:
       const state = `Teléfono del cliente: ${c.phone || 'no disponible'}\nDatos guardados: ${JSON.stringify(c.draft)}\n${c.order_code ? `Pedido ya registrado: ${c.order_code}` : 'Aún no hay pedido creado.'}${await adState(c)}\nIndicación del equipo (es una orden interna, no la escribió el cliente): ${instruction}\nCúmplela ahora con lo que ya sabes de la conversación y escríbele al cliente lo que corresponda, sin mencionar que te lo indicaron.`;
       try {
         const out = await replyWithAI(k, model, history, state, tools);
-        if (out.reply) await addMessage(c, 'athena', out.reply, k.assistantName, { mode: 'ia', ...(out.usage ? { usage: out.usage } : {}) });
+        if (out.reply) await addMessage(c, 'athena', out.reply, k.assistantName, { mode: 'ia', ...usageMeta(out.usage, model) });
         if (c.is_live) await deliver(c, started);
         return { ok: true, reply: out.reply };
       } catch (err) {

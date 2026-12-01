@@ -12,7 +12,7 @@ interface Item {
   icon: string;
   to?: string; // sin ruta = módulo previsto, aún no disponible
   roles?: Role[];
-  badge?: 'openAlerts' | 'unreadMessages' | 'pendingToday' | 'hermesAttention' | 'athenaAttention' | 'zeusAttention';
+  badge?: 'openAlerts' | 'unreadMessages' | 'pendingToday' | 'hermesAttention' | 'athenaAttention' | 'athenaWarnings' | 'zeusAttention';
 }
 type Group = { group: string; items: Item[] };
 
@@ -22,6 +22,8 @@ interface Counts {
   pendingToday: number;
   hermesAttention: number;
   athenaAttention: number;
+  /** Avisos de Athena: límite de gasto alcanzado o una línea que dejó de leerse. */
+  athenaWarnings?: number;
   zeusAttention: number;
   recentAlerts: { id: string; message: string }[];
 }
@@ -80,7 +82,7 @@ NAV.athena = [
     items: [
       { label: 'Conversaciones', icon: 'message', to: '/athena/conversaciones', roles: ['admin', 'supervisor'], badge: 'athenaAttention' },
       { label: 'Catálogo y respuestas', icon: 'box', to: '/athena/catalogo', roles: ['admin', 'supervisor'] },
-      { label: 'Ajustes de Athena', icon: 'settings', to: '/athena/ajustes', roles: ['admin', 'supervisor'] },
+      { label: 'Ajustes de Athena', icon: 'settings', to: '/athena/ajustes', roles: ['admin', 'supervisor'], badge: 'athenaWarnings' },
     ],
   },
 ];
@@ -188,14 +190,14 @@ export function Layout() {
   const navLink = (item: Item) => (
     <NavLink key={item.label} to={item.to!}>
       <span className="nav-label"><Icon name={item.icon} />{item.label}</span>
-      {item.badge && counts && counts[item.badge] > 0 && (
+      {item.badge && counts && (counts[item.badge] ?? 0) > 0 && (
         <em className="count" aria-label={`${counts[item.badge]} pendientes`}>{counts[item.badge]}</em>
       )}
     </NavLink>
   );
   const groups = [...(NAV[product] ?? []), ACCOUNT];
   // Pendientes del otro producto, para avisar en el selector.
-  const pendingIn = (p: string) => (!counts ? 0 : p === 'hermes' ? counts.hermesAttention : p === 'athena' ? counts.athenaAttention : p === 'zeus' ? counts.zeusAttention : counts.openAlerts + counts.unreadMessages);
+  const pendingIn = (p: string) => (!counts ? 0 : p === 'hermes' ? counts.hermesAttention : p === 'athena' ? counts.athenaAttention + (counts.athenaWarnings ?? 0) : p === 'zeus' ? counts.zeusAttention : counts.openAlerts + counts.unreadMessages);
   const others = owned.filter((p) => p !== product);
   const otherPending = others.reduce((n, p) => n + pendingIn(p), 0);
 

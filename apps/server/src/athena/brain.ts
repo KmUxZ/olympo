@@ -40,7 +40,7 @@ export interface Tools {
   pasar_a_humano(reason: string): Promise<string>;
   enviar_fotos(product: string, again?: boolean): Promise<string>;
 }
-export interface BrainOutput { reply: string; mode: 'ia' | 'guion'; usage?: { input: number; output: number; cached: number } }
+export interface BrainOutput { reply: string; mode: 'ia' | 'guion'; usage?: { input: number; output: number; cached: number; write?: number } }
 
 /** La IA está disponible cuando el servidor tiene credenciales de Anthropic. */
 // Un valor provisional (por ejemplo "pendiente") no cuenta: las claves reales de Anthropic empiezan por "sk-ant-".
@@ -255,7 +255,7 @@ export async function replyWithAI(k: Knowledge, model: string, history: Turn[], 
   let withPhotos = seen.size > 0;
   let messages = build(withPhotos);
 
-  const usage = { input: 0, output: 0, cached: 0 };
+  const usage = { input: 0, output: 0, cached: 0, write: 0 };
   const said: string[] = [];
   for (let step = 0; step < 6; step++) {
     const ask = () => client!.beta.messages.create({
@@ -280,6 +280,7 @@ export async function replyWithAI(k: Knowledge, model: string, history: Turn[], 
     usage.input += response.usage.input_tokens;
     usage.output += response.usage.output_tokens;
     usage.cached += response.usage.cache_read_input_tokens ?? 0;
+    usage.write += response.usage.cache_creation_input_tokens ?? 0;
 
     if (response.stop_reason === 'refusal') throw new Error('El modelo declinó responder.');
     if (response.stop_reason === 'max_tokens') throw new Error('La respuesta quedó cortada.');
