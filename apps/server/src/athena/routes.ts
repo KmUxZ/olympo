@@ -295,9 +295,13 @@ export function athenaRoutes(app: FastifyInstance): void {
     }
     if (!prev) throw badRequest('Primero conecta la página de Pancake.', 'sin_pagina');
     await db.query(
-      `UPDATE athena_settings SET live_enabled = $2, live_from = $3, live_to = $4, live_since = CASE WHEN $2 AND NOT live_enabled THEN now() ELSE live_since END WHERE company_id = $1`,
-      [req.ctx.companyId, b.enabled, b.from, b.to],
+      // Al encender, la lectura retrocede dos horas para recoger los chats que estaban esperando respuesta.
+      `UPDATE athena_settings SET live_enabled = $2, live_from = $3, live_to = $4,
+         shadow_cursor = CASE WHEN $2 AND NOT live_enabled THEN now() - ($5 || ' milliseconds')::interval ELSE shadow_cursor END,
+         live_since = CASE WHEN $2 AND NOT live_enabled THEN now() ELSE live_since END WHERE company_id = $1`,
+      [req.ctx.companyId, b.enabled, b.from, b.to, String(shadow.LIVE_BACKLOG_MS)],
     );
+    if (b.enabled && !prev.live_enabled) shadow.forgetSkipped(req.ctx.companyId);
     if (b.enabled !== prev.live_enabled) await auditBy(req.ctx, { action: 'athena.en_vivo', entityType: 'empresa', entityId: req.ctx.companyId, summary: b.enabled ? `Encendió Athena en vivo${b.from ? ` (de ${b.from} a ${b.to})` : ''}: responde a los clientes por WhatsApp` : 'Apagó Athena en vivo' });
     return shadowState(req.ctx.companyId);
   });

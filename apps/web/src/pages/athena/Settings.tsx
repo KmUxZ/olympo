@@ -182,7 +182,7 @@ function ShadowCard({ canEdit }: { canEdit: boolean }) {
   const save = (enabled: boolean) => run(() => api('PUT', '/api/athena/shadow', { pageId: pageId.trim(), ...(token.trim() ? { token: token.trim() } : {}), enabled, dailyLimit: limit }), enabled ? 'Modo sombra encendido. Las conversaciones nuevas de esa página aparecerán en Conversaciones → Sombra.' : 'Modo sombra apagado.');
 
   const setLive = (enabled: boolean) => {
-    if (enabled && !s.liveEnabled && !window.confirm('Athena va a responderles de verdad a los clientes por WhatsApp y a registrar las ventas en el formulario. Solo toma conversaciones que empiecen desde ahora. ¿La enciendes?')) return;
+    if (enabled && !s.liveEnabled && !window.confirm('Athena va a responderles de verdad a los clientes por WhatsApp y a registrar las ventas en el formulario. Toma los chats nuevos desde ahora y los de las últimas 2 horas que nadie ha respondido. ¿La enciendes?')) return;
     void run(() => api('PUT', '/api/athena/live', { enabled, from: liveFrom, to: liveTo }), enabled ? (s.liveEnabled ? 'Horario guardado.' : 'Athena en vivo encendida. Las conversaciones nuevas aparecen en Conversaciones.') : 'Athena en vivo apagada: ya no responde.');
   };
 
@@ -217,7 +217,7 @@ function ShadowCard({ canEdit }: { canEdit: boolean }) {
     <div className="card card-pad stack">
       <div className="row"><h3 className="grow">Athena en vivo</h3>{s.liveEnabled ? <Badge tone="ok">Respondiendo</Badge> : <Badge tone="plain">Apagada</Badge>}</div>
       <p className="small muted" style={{ margin: 0 }}>
-        Athena <strong>les responde de verdad a los clientes</strong> por WhatsApp en la página conectada arriba, manda las fotos y registra las ventas. Solo toma conversaciones que empiecen después de encenderla.
+        Athena <strong>les responde de verdad a los clientes</strong> por WhatsApp en la página conectada arriba, manda las fotos y registra las ventas. Toma las conversaciones que empiecen después de encenderla y las de las últimas 2 horas que nadie del equipo haya respondido.
         Si alguien del equipo responde un chat desde Pancake, Athena se aparta de ese chat. Cuando pasa uno a una persona, lo deja como no leído en Pancake y en «Te esperan».
       </p>
       {!s.enabled && <div className="alert info" role="status">Primero conecta la página y enciende el modo sombra: de ahí lee Athena las conversaciones.</div>}

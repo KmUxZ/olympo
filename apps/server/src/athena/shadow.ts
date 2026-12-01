@@ -8,7 +8,9 @@ import { aiReady } from './brain.ts';
 import * as engine from './engine.ts';
 import { localParts } from '../core/time.ts';
 
-const MAX_CONVERSATIONS_PER_RUN = 40;
+const MAX_CONVERSATIONS_PER_RUN = 120;
+/** Al encender Athena en vivo también toma los chats de este rato hacia atrás que nadie del equipo ha respondido. */
+export const LIVE_BACKLOG_MS = 2 * 60 * 60_000;
 /** En una sola pasada se preparan como mucho estas respuestas por conversación (la primera lectura puede traer varios turnos). */
 const MAX_TURNS_PER_RUN = 3;
 
@@ -29,6 +31,10 @@ const running = new Set<string>();
 
 /** Conversaciones que ya se revisaron y no entran en la sombra (venían de antes de activarla). Se olvida al reiniciar. */
 const skipped = new Set<string>();
+/** Al encender el modo en vivo se vuelven a mirar: algunas de las descartadas ahora sí entran. */
+export function forgetSkipped(companyId: string): void {
+  for (const key of skipped) if (key.startsWith(`${companyId}|`)) skipped.delete(key);
+}
 
 const setStatus = (companyId: string, status: string, cursor?: Date) =>
   db.query(`UPDATE athena_settings SET shadow_status = $2, shadow_checked_at = now()${cursor ? ', shadow_cursor = $3' : ''} WHERE company_id = $1`, cursor ? [companyId, status.slice(0, 200), cursor] : [companyId, status.slice(0, 200)]);
@@ -92,15 +98,28 @@ async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string): Pr
     i = j;
   }
   let conv = (await db.query<engine.Conversation>(`SELECT * FROM athena_conversations WHERE company_id = $1 AND external_id = $2`, [s.company_id, externalId])).rows[0];
+  const first = dated[0]?.at;
+  // ¿La atiende Athena en vivo? Las que empezaron con el modo en vivo encendido y dentro del horario; y las que estaban
+  // esperando desde hace poco sin que nadie del equipo hubiera respondido.
+  const untouched = !dated.some((m) => m.sender === 'equipo' && m.human);
+  const live = Boolean(first) && s.live_enabled && Boolean(s.live_since) && (first!.getTime() >= s.live_since!.getTime()
+    ? inLiveWindow(s.live_from, s.live_to, s.timezone, first!)
+    : untouched && first!.getTime() >= s.live_since!.getTime() - LIVE_BACKLOG_MS);
+  if (conv?.is_shadow && live && untouched) {
+    // Estaba en sombra esperando respuesta: pasa a en vivo. Lo que Athena «habría dicho» nunca se envió, así que se quita.
+    const today = (await db.query(`SELECT count(*)::int AS n FROM athena_conversations WHERE company_id = $1 AND is_live AND created_at >= date_trunc('day', now())`, [s.company_id])).rows[0].n;
+    if (today < s.shadow_daily_limit) {
+      await db.query(`DELETE FROM athena_messages WHERE conversation_id = $1 AND ((role = 'athena' AND meta->>'shadow' = 'true') OR (role = 'sistema' AND body LIKE 'En sombra%'))`, [conv.id]);
+      conv = (await db.query<engine.Conversation>(`UPDATE athena_conversations SET is_shadow = false, is_live = true, status = 'bot', draft = '{}'::jsonb, order_code = '' WHERE id = $1 RETURNING *`, [conv.id])).rows[0];
+      await engine.addMessage(conv, 'sistema', 'Estaba esperando respuesta: Athena la toma en vivo.');
+    }
+  }
   if (!conv) {
-    // Solo conversaciones que empezaron con la sombra ya activa: en una a medias, Athena no tendría el contexto.
-    const first = dated[0]?.at;
-    if (!first || first.getTime() < s.shadow_since.getTime()) {
+    // En sombra, solo conversaciones que empezaron con la sombra ya activa: en una a medias, Athena no tendría el contexto.
+    if (!first || (!live && first.getTime() < s.shadow_since.getTime())) {
       skipped.add(`${s.company_id}|${externalId}`);
       return null;
     }
-    // En vivo solo entran las que empezaron con el modo en vivo ya encendido y dentro de su horario; las demás siguen en sombra.
-    const live = s.live_enabled && Boolean(s.live_since) && first.getTime() >= s.live_since!.getTime() && inLiveWindow(s.live_from, s.live_to, s.timezone, first);
     const today = (await db.query(`SELECT count(*)::int AS n FROM athena_conversations WHERE company_id = $1 AND ${live ? 'is_live' : 'is_shadow'} AND created_at >= date_trunc('day', now())`, [s.company_id])).rows[0].n;
     if (today >= s.shadow_daily_limit) return null; // se reintenta mañana si sigue con actividad
     conv = (await db.query<engine.Conversation>(
@@ -206,7 +225,7 @@ async function ingestLive(s: ShadowRow, conv: engine.Conversation, dated: pancak
   }
   // Solo se responde si el cliente fue el último en escribir, hace poco, y el modo en vivo sigue encendido.
   if (!s.live_enabled || conv.status !== 'bot' || lastRole !== 'cliente' || !lastCustomerAt) return 0;
-  if (Date.now() - lastCustomerAt.getTime() > 60 * 60_000) return 0;
+  if (Date.now() - lastCustomerAt.getTime() > LIVE_BACKLOG_MS + 30 * 60_000) return 0;
   return (await engine.liveReply(s.company_id, conv.id, lastCustomerAt)) ? 1 : 0;
 }
 

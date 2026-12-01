@@ -104,14 +104,24 @@ check('sin la página conectada no se puede encender en vivo', r.json.error?.cod
 await call('PUT', '/api/athena/shadow', adm, { pageId: PAGE, token: TOKEN, enabled: true, dailyLimit: 50 });
 check('la supervisora y la vendedora no pueden encender Athena en vivo', (await call('PUT', '/api/athena/live', sup, { enabled: true })).status === 403 && (await call('PUT', '/api/athena/live', v1, { enabled: true })).status === 403);
 await wait(1100);
-const C0 = `${PAGE}_573001110000`;
+const C0 = `${PAGE}_573001110000`, CX = `${PAGE}_573001110001`, CY = `${PAGE}_573001110002`;
 write(C0, 'Hola, info', null);
+write(CX, 'Hola, precio?', null); await wait(20); write(CX, 'Son $39.900', 'Carolina');
+write(CY, 'Hola', null, new Date(Date.now() - 3 * 3600_000));
 await poll();
 check('con solo la sombra encendida no se le escribe a nadie', sent.length === 0 && Boolean(await byPhone('3001110000', 'sombra')), sent);
 check('un horario a medias no se acepta', (await call('PUT', '/api/athena/live', adm, { enabled: true, from: '22:00' })).json.error?.code === 'horario_incompleto');
 r = await call('PUT', '/api/athena/live', adm, { enabled: true });
 check('el administrador enciende Athena en vivo', r.status === 200 && r.json.liveEnabled === true && Boolean(r.json.liveSince), r.json);
 await wait(1100);
+
+// ── Los que estaban esperando ──
+await poll();
+const c0 = await byPhone('3001110000', 'bot');
+let d0 = await conv(c0?.id);
+check('al encender, toma el chat que llevaba poco esperando sin respuesta del equipo', sentTo(C0).length === 1 && sentTo(C0)[0].message === 'RESPUESTA a: Hola, info' && c0?.isLive === true && !c0.isShadow, [sentTo(C0), c0]);
+check('y la sugerencia de la sombra, que nunca se envió, ya no está en la conversación', !d0.messages.some((m) => m.meta.shadow) && d0.messages.filter((m) => m.role === 'athena').length === 1, d0.messages);
+check('no toma el que ya tenía respuesta de una persona ni el que lleva más de dos horas', sentTo(CX).length === 0 && sentTo(CY).length === 0 && Boolean(await byPhone('3001110001', 'sombra')), [sentTo(CX), sentTo(CY)]);
 
 // ── Responde de verdad ──
 const C1 = `${PAGE}_573001112233`;
@@ -124,9 +134,9 @@ check('la respuesta queda en la conversación marcada como enviada', d.messages.
 await poll(); await poll();
 d = await conv(c1.id);
 check('lo que Athena envió vuelve en la lectura y no se toma por una persona ni se repite', sentTo(C1).length === 1 && d.conversation.status === 'bot' && d.messages.length === 2, [sentTo(C1), d.messages]);
-write(C0, 'sigo aquí', null);
+write(CX, 'sigo aquí', null);
 await poll();
-check('una conversación que empezó antes de encender sigue en sombra: no se le escribe', sentTo(C0).length === 0, sentTo(C0));
+check('una conversación que ya llevaba el equipo sigue en sombra: no se le escribe', sentTo(CX).length === 0, sentTo(CX));
 
 // ── Fotos ──
 write(C1, 'mándame fotos', null);
