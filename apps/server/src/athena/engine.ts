@@ -1,6 +1,8 @@
 // Athena · motor de conversación: recibe el mensaje del cliente, consulta al cerebro y ejecuta lo que pida
 // (guardar datos, crear el pedido en Hermes, pasar a una persona). Todo queda escrito en la conversación.
 import { db } from '../db/db.ts';
+import { decryptSecret } from '../core/secrets.ts';
+import * as pancake from '../hermes/pancake.ts';
 import { normalizePhone } from '../hermes/bot.ts';
 import { checkAddress, composeAddress } from '../hermes/address.ts';
 import { createOrder, inspectOrder, parseOrder } from '../hermes/routes.ts';
@@ -26,6 +28,10 @@ export interface Conversation {
   order_code: string;
   /** Enlace del anuncio desde el que escribió el cliente («fb.me/abc»), si llegó por uno. */
   ad_link: string;
+  /** Conversación real que Athena atiende por WhatsApp: lo que responde se le envía al cliente. */
+  is_live: boolean;
+  /** Identificador de la conversación en Pancake. */
+  external_id: string | null;
 }
 interface Draft { nombre?: string; direccion?: string; barrio?: string; ciudad?: string; departamento?: string; productos?: string; total?: number; indicaciones?: string; entrega?: 'domicilio' | 'oficina'; oficina?: string; categoria?: string; celular?: string; celular2?: string }
 
@@ -149,6 +155,28 @@ export async function handoff(c: Conversation, reason: string, by = 'Athena'): P
   c.status = 'humano';
   c.attention = true;
   await addMessage(c, 'sistema', `${by} pasó la conversación a una persona: ${reason}`);
+  // En vivo, además queda como no leída en Pancake para que el equipo la vea resaltada.
+  if (c.is_live) void flagUnread(c);
+}
+
+/** La página de Pancake conectada a Athena, o nada si no hay. */
+export async function athenaChannel(companyId: string): Promise<pancake.Channel | null> {
+  const r = (await db.query<{ pancake_page_id: string; pancake_token: string | null }>(`SELECT pancake_page_id, pancake_token FROM athena_settings WHERE company_id = $1`, [companyId])).rows[0];
+  if (!r?.pancake_page_id || !r.pancake_token) return null;
+  try {
+    return { pageId: r.pancake_page_id, token: decryptSecret(r.pancake_token) };
+  } catch {
+    return null; // la clave de cifrado cambió: hay que volver a pegar el token
+  }
+}
+
+async function flagUnread(c: Conversation): Promise<void> {
+  try {
+    const ch = await athenaChannel(c.company_id);
+    if (ch && c.external_id) await pancake.markUnreadId(ch, c.external_id);
+  } catch {
+    // sin red: la bandeja de Athena ya la muestra
+  }
 }
 
 /** Qué falta para poder crear el pedido, en palabras que entienda el cerebro. */
@@ -192,7 +220,12 @@ const plainName = (s: string) => s.toLowerCase().normalize('NFD').replace(/[\u03
 
 function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: number, form: FormConfig | null, categories: string[], shipping: number, assistantName: string): Tools {
   // Qué falta depende de a dónde va la venta: el formulario pide otros datos que Hermes.
-  const pending = (d: Draft) => (form ? missingForForm(d, categories) : missing(d));
+  const pending = (d: Draft) => {
+    const left = form ? missingForForm(d, categories) : missing(d);
+    // Hay conversaciones de WhatsApp que llegan sin número visible: ahí el celular hay que pedirlo sí o sí.
+    if (!c.phone && contactPhone(c, d) === '') left.push('celular de contacto');
+    return left;
+  };
   return {
     async guardar_datos(input) {
       const d: Draft = { ...c.draft };
@@ -365,4 +398,92 @@ export function shadowReply(companyId: string, conversationId: string, at: Date)
       return false;
     }
   });
+}
+
+/** Cuántas fotos de un producto se le envían de verdad al cliente: en WhatsApp cada foto es un mensaje. */
+const LIVE_PHOTOS = 8;
+
+/**
+ * En vivo: responde el turno del cliente que terminó en `at` y le envía la respuesta por WhatsApp (a través de Pancake).
+ * Un turno se responde una sola vez aunque haya dos servidores a la vez.
+ */
+export function liveReply(companyId: string, conversationId: string, at: Date): Promise<boolean> {
+  return inOrder(conversationId, async () => {
+    const c = await getConversation(companyId, conversationId);
+    if (!c || !c.is_live || c.status !== 'bot' || !aiReady()) return false;
+    const turn = at.toISOString();
+    const done = await db.query(`SELECT 1 FROM athena_messages WHERE conversation_id = $1 AND meta->>'turn' = $2 LIMIT 1`, [c.id, turn]);
+    if (done.rows.length) return false;
+    const lock = await db.query(`UPDATE athena_conversations SET reply_lock = now() + interval '3 minutes' WHERE id = $1 AND (reply_lock IS NULL OR reply_lock < now()) RETURNING id`, [c.id]);
+    if (!lock.rows.length) return false;
+    const started = new Date(Date.now() - 1000);
+    try {
+      const { k, model, hermes, form } = await knowledgeOf(companyId);
+      const tools = toolsFor(c, hermes, k.canCreateOrders, priceFloor(k.products), form, k.categories, k.shippingCost, k.assistantName);
+      const history = (await db.query(`SELECT role, body, meta->'photos' AS photos FROM athena_messages WHERE conversation_id = $1 AND role <> 'sistema' ORDER BY created_at, id`, [c.id])).rows as Turn[];
+      const state = `Teléfono del cliente: ${c.phone || 'no disponible'}\nDatos guardados: ${JSON.stringify(c.draft)}\n${c.order_code ? `Pedido ya registrado: ${c.order_code}` : 'Aún no hay pedido creado.'}${await adState(c)}`;
+      let reply = '';
+      try {
+        const out = await replyWithAI(k, model, history, state, tools, await catalogRefs(companyId, history));
+        reply = out.reply;
+        if (reply) await addMessage(c, 'athena', reply, k.assistantName, { mode: 'ia', turn, ...(out.usage ? { usage: out.usage } : {}) });
+        else await addMessage(c, 'sistema', 'Athena no escribió respuesta en este turno.', '', { turn });
+      } catch (err) {
+        // Si Athena falla no se le inventa nada al cliente: la conversación pasa a una persona.
+        await addMessage(c, 'sistema', 'Athena no pudo preparar la respuesta de este turno.', '', { turn });
+        await handoff(c, `Athena no pudo responder (${(err as Error).message.slice(0, 120)})`, 'El sistema');
+      }
+      await deliver(c, started);
+      return Boolean(reply);
+    } finally {
+      await db.query(`UPDATE athena_conversations SET reply_lock = NULL WHERE id = $1`, [c.id]);
+    }
+  });
+}
+
+/** Envía por Pancake lo que Athena dejó escrito desde `since` y aún no ha salido, en orden. */
+async function deliver(c: Conversation, since: Date): Promise<void> {
+  const ch = await athenaChannel(c.company_id);
+  const pending = (await db.query<{ id: string; body: string; meta: { images?: string[] } }>(
+    `SELECT id, body, meta FROM athena_messages WHERE conversation_id = $1 AND role = 'athena' AND created_at >= $2 AND meta->>'sent' IS NULL ORDER BY created_at, id`,
+    [c.id, since],
+  )).rows;
+  for (const m of pending) {
+    let res: pancake.SendResult = { ok: false, error: 'La página de Pancake no está conectada' };
+    const isPhotos = Boolean(m.meta.images?.length);
+    if (ch && c.external_id) {
+      if (isPhotos) {
+        const ids = m.meta.images!.slice(0, LIVE_PHOTOS);
+        const stored = (await db.query<{ id: string; mime: string; data: string }>(`SELECT id, mime, data FROM athena_images WHERE company_id = $1 AND id = ANY($2::uuid[])`, [c.company_id, ids])).rows;
+        let sent = 0;
+        let last: pancake.SendResult = { ok: false, error: 'El producto ya no tiene esas fotos' };
+        for (const id of ids) {
+          const img = stored.find((x) => x.id === id);
+          if (!img) continue;
+          last = await pancake.replyPhoto(ch, c.external_id, img.mime, img.data);
+          if (last.ok) sent++;
+        }
+        res = sent ? { ok: true } : last;
+      } else {
+        res = await pancake.replyText(ch, c.external_id, m.body);
+      }
+    }
+    await db.query(`UPDATE athena_messages SET meta = meta || $2::jsonb WHERE id = $1`, [m.id, JSON.stringify(res.ok ? { sent: true } : { sent: false, sendError: res.error ?? '' })]);
+    if (res.ok && res.id) await db.query(`UPDATE athena_messages SET external_id = $2 WHERE id = $1`, [m.id, res.id]).catch(() => undefined);
+    if (res.ok) continue;
+    if (isPhotos) {
+      // Sin fotos la venta puede seguir: queda anotado para que el equipo lo vea.
+      await addMessage(c, 'sistema', `No se pudieron enviar las fotos por WhatsApp (${res.error ?? 'error'}).`);
+      continue;
+    }
+    await handoff(c, `No se pudo enviar la respuesta por WhatsApp: ${res.error ?? 'error'}`, 'El sistema');
+    break;
+  }
+}
+
+/** Una persona del equipo escribe desde OLYMPO en una conversación en vivo: el mensaje sale por WhatsApp. */
+export async function sendHuman(c: Conversation, body: string): Promise<pancake.SendResult> {
+  const ch = await athenaChannel(c.company_id);
+  if (!ch || !c.external_id) return { ok: false, error: 'La página de Pancake no está conectada' };
+  return pancake.replyText(ch, c.external_id, body);
 }

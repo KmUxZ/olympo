@@ -64,6 +64,34 @@ export const sendText = (ch: Channel, phone: string, message: string) => post(ch
 export const sendTemplate = (ch: Channel, phone: string, templateId: string, params: Record<string, string>) =>
   post(ch, conversationId(ch.pageId, phone), { action: 'reply_inbox', template_id: templateId, template_params: { BODY_PARAMS: params } });
 
+/** Responde con texto en una conversación, por su identificador de Pancake. */
+export const replyText = (ch: Channel, conversation: string, message: string) => post(ch, conversation, { action: 'reply_inbox', message });
+
+/** Responde con una foto: primero se sube a Pancake y después se envía (en WhatsApp, una foto por mensaje). */
+export async function replyPhoto(ch: Channel, conversation: string, mime: string, base64: string): Promise<SendResult> {
+  try {
+    const form = new FormData();
+    form.append('file', new Blob([Buffer.from(base64, 'base64')], { type: mime }), `foto.${mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : 'jpg'}`);
+    const url = `${base()}/pages/${encodeURIComponent(ch.pageId)}/upload_contents?page_access_token=${encodeURIComponent(ch.token)}`;
+    const res = await inLane(ch.pageId, () => fetch(url, { method: 'POST', body: form, signal: AbortSignal.timeout(30_000) }));
+    const json: any = await res.json().catch(() => ({}));
+    if (res.status !== 200 || !json?.id || json.success === false) return { ok: false, error: `Pancake no recibió la foto (respuesta ${res.status})` };
+    return post(ch, conversation, { action: 'reply_inbox', content_ids: [String(json.id)] });
+  } catch {
+    return { ok: false, retry: true, error: 'No se pudo subir la foto a Pancake' };
+  }
+}
+
+/** Deja como no leída una conversación, por su identificador de Pancake. */
+export async function markUnreadId(ch: Channel, conversation: string): Promise<boolean> {
+  try {
+    const { status, json } = await request(ch, 'POST', `/conversations/${encodeURIComponent(conversation)}/unread`);
+    return status === 200 && json?.success !== false;
+  } catch {
+    return false;
+  }
+}
+
 /** Deja la conversación como no leída en Pancake, para que el equipo la vea resaltada en su bandeja. `false` si no se pudo. */
 export async function markUnread(ch: Channel, phone: string): Promise<boolean> {
   try {
@@ -85,7 +113,7 @@ export async function checkConnection(ch: Channel): Promise<{ ok: boolean; error
   }
 }
 
-export interface RemoteMessage { id: string; text: string; at: Date | null; sender: 'cliente' | 'equipo'; staffName?: string; hasAttachment: boolean; /** El mensaje trae una nota de voz o un audio. */ audio?: boolean; /** Enlaces de las fotos que mandó el cliente en este mensaje. */ photos?: string[]; /** Enlace del anuncio desde el que escribió el cliente («fb.me/abc»), si el mensaje llegó por un anuncio. */ adLink?: string }
+export interface RemoteMessage { id: string; text: string; at: Date | null; sender: 'cliente' | 'equipo'; staffName?: string; /** Lo escribió una persona del equipo (no una automatización ni un envío por la API). */ human?: boolean; hasAttachment: boolean; /** El mensaje trae una nota de voz o un audio. */ audio?: boolean; /** Enlaces de las fotos que mandó el cliente en este mensaje. */ photos?: string[]; /** Enlace del anuncio desde el que escribió el cliente («fb.me/abc»), si el mensaje llegó por un anuncio. */ adLink?: string }
 
 /** Deja un enlace de anuncio en su forma corta y comparable: «https://fb.me/abc?x=1» → «fb.me/abc». Vacío si no es un enlace. */
 export function adLinkOf(raw: unknown): string {
@@ -139,6 +167,7 @@ export async function listMessages(ch: Channel, conversation: string): Promise<R
         at: parseDate(m.inserted_at),
         sender: staff ? 'equipo' : 'cliente',
         staffName: from.admin_name ? String(from.admin_name).slice(0, 80) : undefined,
+        human: staff && Boolean(from.admin_id || from.uid || from.admin_name) && !from.is_automated && !from.ai_generated && !/^public api$/i.test(String(from.admin_name ?? '').trim()),
         hasAttachment: Array.isArray(m.attachments) && m.attachments.length > 0,
         ...(staff ? {} : { adLink: adLinkIn(m.attachments) || undefined, photos: photosIn(m.attachments) }),
         audio: Array.isArray(m.attachments) && m.attachments.some((a: any) => /audio|voice/i.test(String(a?.type ?? a?.mime_type ?? ''))),

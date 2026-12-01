@@ -200,7 +200,7 @@ export function athenaRoutes(app: FastifyInstance): void {
     }
     const [list, counts] = await Promise.all([
       db.query(
-        `SELECT c.id, c.phone, c.customer_name AS "customerName", c.is_test AS "isTest", c.is_shadow AS "isShadow", c.status, c.attention, c.handoff_reason AS "handoffReason", c.taken_by AS "takenBy",
+        `SELECT c.id, c.phone, c.customer_name AS "customerName", c.is_test AS "isTest", c.is_shadow AS "isShadow", c.is_live AS "isLive", c.status, c.attention, c.handoff_reason AS "handoffReason", c.taken_by AS "takenBy",
                 c.order_code AS "orderCode", c.last_message_at AS "lastMessageAt",
                 m.body AS "lastBody", m.role AS "lastRole"
            FROM athena_conversations c
@@ -233,7 +233,7 @@ export function athenaRoutes(app: FastifyInstance): void {
     const raw = c as unknown as Record<string, unknown>;
     return {
       conversation: {
-        id: c.id, phone: c.phone, customerName: c.customer_name, isTest: c.is_test, isShadow: c.is_shadow, status: c.status, attention: c.attention, handoffReason: raw.handoff_reason, takenBy: raw.taken_by,
+        id: c.id, phone: c.phone, customerName: c.customer_name, isTest: c.is_test, isShadow: c.is_shadow, isLive: c.is_live, status: c.status, attention: c.attention, handoffReason: raw.handoff_reason, takenBy: raw.taken_by,
         draft: c.draft, orderId: c.order_id, orderCode: c.order_code,
       },
       messages: messages.rows,
@@ -244,13 +244,15 @@ export function athenaRoutes(app: FastifyInstance): void {
   const shadowState = async (companyId: string) => {
     const { rows } = await db.query(
       `SELECT pancake_page_id AS "pageId", (pancake_token IS NOT NULL) AS "hasToken", shadow_enabled AS enabled, shadow_since AS since, shadow_checked_at AS "checkedAt",
-              shadow_status AS status, shadow_daily_limit AS "dailyLimit",
+              shadow_status AS status, shadow_daily_limit AS "dailyLimit", live_enabled AS "liveEnabled", live_since AS "liveSince", live_from AS "liveFrom", live_to AS "liveTo",
+              (SELECT count(*)::int FROM athena_conversations c WHERE c.company_id = s.company_id AND c.is_live AND c.created_at >= date_trunc('day', now())) AS "liveToday",
+              (SELECT count(*)::int FROM athena_conversations c WHERE c.company_id = s.company_id AND c.is_live) AS "liveTotal",
               (SELECT count(*)::int FROM athena_conversations c WHERE c.company_id = s.company_id AND c.is_shadow AND c.created_at >= date_trunc('day', now())) AS today,
               (SELECT count(*)::int FROM athena_conversations c WHERE c.company_id = s.company_id AND c.is_shadow) AS total
          FROM athena_settings s WHERE s.company_id = $1`,
       [companyId],
     );
-    return rows[0] ?? { pageId: '', hasToken: false, enabled: false, since: null, checkedAt: null, status: '', dailyLimit: 50, today: 0, total: 0 };
+    return rows[0] ?? { pageId: '', hasToken: false, enabled: false, since: null, checkedAt: null, status: '', dailyLimit: 50, today: 0, total: 0, liveEnabled: false, liveSince: null, liveFrom: '', liveTo: '', liveToday: 0, liveTotal: 0 };
   };
   app.get('/api/athena/shadow', guard('admin', 'supervisor'), async (req) => ({ ...(await shadowState(req.ctx.companyId)), aiReady: aiReady() }));
 
@@ -278,6 +280,28 @@ export function athenaRoutes(app: FastifyInstance): void {
     return shadowState(req.ctx.companyId);
   });
 
+  /**
+   * Athena en vivo: responde de verdad por WhatsApp las conversaciones nuevas de la página conectada.
+   * Necesita la lectura de la página encendida. Al apagarlo deja de responder de inmediato.
+   */
+  app.put('/api/athena/live', guard('admin'), async (req) => {
+    const hhmm = z.string().trim().regex(/^$|^([01]?\d|2[0-3]):[0-5]\d$/, 'usa el formato 22:00');
+    const b = parse(z.object({ enabled: z.boolean(), from: hhmm.default(''), to: hhmm.default('') }), req.body);
+    const prev = (await db.query<{ shadow_enabled: boolean; has_token: boolean; live_enabled: boolean }>(`SELECT shadow_enabled, (pancake_token IS NOT NULL AND pancake_page_id <> '') AS has_token, live_enabled FROM athena_settings WHERE company_id = $1`, [req.ctx.companyId])).rows[0];
+    if (b.enabled) {
+      if (!prev?.has_token || !prev.shadow_enabled) throw badRequest('Primero conecta la página de Pancake y enciende el modo sombra: de ahí lee Athena las conversaciones.', 'sin_pagina');
+      if (!aiReady()) throw badRequest('La IA no está conectada: sin ella Athena no puede responder.', 'sin_ia');
+      if (Boolean(b.from) !== Boolean(b.to)) throw badRequest('Pon las dos horas del horario, o deja las dos vacías para todo el día.', 'horario_incompleto');
+    }
+    if (!prev) throw badRequest('Primero conecta la página de Pancake.', 'sin_pagina');
+    await db.query(
+      `UPDATE athena_settings SET live_enabled = $2, live_from = $3, live_to = $4, live_since = CASE WHEN $2 AND NOT live_enabled THEN now() ELSE live_since END WHERE company_id = $1`,
+      [req.ctx.companyId, b.enabled, b.from, b.to],
+    );
+    if (b.enabled !== prev.live_enabled) await auditBy(req.ctx, { action: 'athena.en_vivo', entityType: 'empresa', entityId: req.ctx.companyId, summary: b.enabled ? `Encendió Athena en vivo${b.from ? ` (de ${b.from} a ${b.to})` : ''}: responde a los clientes por WhatsApp` : 'Apagó Athena en vivo' });
+    return shadowState(req.ctx.companyId);
+  });
+
   /** Lee la página ahora, sin esperar a la consulta de cada minuto. */
   app.post('/api/athena/shadow/poll', guard('admin', 'supervisor'), async (req) => ({ ...(await shadow.pollCompany(req.ctx.companyId)), state: await shadowState(req.ctx.companyId) }));
 
@@ -289,6 +313,12 @@ export function athenaRoutes(app: FastifyInstance): void {
     if (!c) throw notFound('Conversación no encontrada.');
     if (c.is_shadow) throw badRequest('Esta conversación es de solo lectura: la atiende el equipo en Pancake.', 'solo_lectura');
     const { driver } = await engine.settingsOf(req.ctx.companyId);
+    if (c.is_live) {
+      // Conversación real: lo que escribe la persona sale por WhatsApp.
+      const res = await engine.sendHuman(c, b.body);
+      if (!res.ok) throw badRequest(`No se pudo enviar por WhatsApp: ${res.error ?? 'error'}. Respóndele desde Pancake.`, 'envio_fallido');
+      await engine.addMessage(c, 'persona', b.body, req.ctx.name, { sent: true });
+    } else
     // El envío real se conecta cuando se configure el número; hasta entonces queda registrado como simulado.
     await engine.addMessage(c, 'persona', b.body, req.ctx.name, { status: c.is_test || driver === 'simulado' ? 'simulado' : 'pendiente_de_canal' });
     await db.query(`UPDATE athena_conversations SET status = 'humano', attention = false, taken_by = $2 WHERE id = $1`, [id, req.ctx.name]);

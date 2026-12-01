@@ -44,6 +44,7 @@ export const SUITES = [
   { name: 'athena-ia', kind: 'api', file: 'athena.mjs', what: 'Venta completa con una IA simulada', env: { ANTHROPIC_API_KEY: 'sk-ant-prueba-local', ANTHROPIC_BASE_URL: 'http://127.0.0.1:4200' }, args: ['{credenciales}', 'ia'] },
   { name: 'athena-formulario', kind: 'api', file: 'athena-form.mjs', what: 'Athena registra la venta en el formulario de Google', env: { ANTHROPIC_API_KEY: 'sk-ant-prueba-local', ANTHROPIC_BASE_URL: 'http://127.0.0.1:4200' } },
   { name: 'athena-sombra', kind: 'api', file: 'athena-sombra.mjs', what: 'Modo sombra: lee Pancake y prepara respuestas sin enviar nada', env: { ANTHROPIC_API_KEY: 'sk-ant-prueba-local', ANTHROPIC_BASE_URL: 'http://127.0.0.1:4200' } },
+  { name: 'athena-vivo', kind: 'api', file: 'athena-vivo.mjs', what: 'Athena en vivo: responde por Pancake, envía fotos, registra la venta y se aparta si entra una persona', env: { ANTHROPIC_API_KEY: 'sk-ant-prueba-local', ANTHROPIC_BASE_URL: 'http://127.0.0.1:4200' } },
   { name: 'catalogo', kind: 'api', file: 'products.mjs', what: 'Productos contratados por empresa', platform: true },
   { name: 'ciudades', kind: 'directo', file: 'ciudades.ts', what: 'Ciudad del cliente → opción exacta del Excel de ventas' },
   { name: 'formularios', kind: 'directo', file: 'gforms.ts', what: 'Formularios de Google y separación de direcciones' },
