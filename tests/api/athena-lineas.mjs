@@ -118,11 +118,30 @@ const CB2 = `${B}_573002220003`;
 write(CB2, 'quiero audífonos');
 await poll();
 check('ahora la segunda línea también responde, por su página y con su bienvenida', athenaTo(CB2).length === 1 && athenaTo(CB2)[0].page === B && promptFor('quiero audífonos').includes('BIENVENIDA DE GADGETS'), athenaTo(CB2));
+// ── Una línea atiende varias páginas del formulario, y eso define qué productos ofrece ──
+r = await call('PUT', `/api/athena/lines/${LB}`, adm, { formPages: ['King Boxer', 'Elite underwear', 'King Boxer'] });
+check('una línea guarda varias páginas, sin repetir', r.status === 200 && JSON.stringify(r.json.formPages) === '["King Boxer","Elite underwear"]', r.json.formPages);
+write(CB2, 'qué más tienen?');
+await poll();
+let pp = promptFor('qué más tienen?');
+check('mientras ningún producto tenga una de esas páginas, la línea sigue ofreciendo lo de siempre', pp.includes('Audífonos inalámbricos') && pp.includes('Bolsa de regalo'), pp.slice(0, 300));
+await call('POST', '/api/athena/products', sup, { name: 'Bóxer Elite', price: 45000, formPage: 'Elite underwear' });
+await call('POST', '/api/athena/products', sup, { name: 'Tenis Código', price: 120000, formPage: 'Codigo Tenis' });
+write(CB2, 'y qué otros modelos?');
+write(CA, 'qué venden aquí?');
+await poll();
+pp = promptFor('y qué otros modelos?');
+check('con productos de sus páginas, la línea ofrece esos y los que tiene marcados, y nada más', pp.includes('Bóxer Elite') && pp.includes('Audífonos inalámbricos') && !pp.includes('Tenis Código') && !pp.includes('Bolsa de regalo') && !pp.includes('Combo de bóxers'), pp.slice(0, 400));
+const pOther = promptFor('qué venden aquí?');
+check('la otra línea, que no usa páginas, no ofrece el producto que es de una página ajena… salvo los que no tienen línea', pOther.includes('Combo de bóxers') && !pOther.includes('Audífonos'), pOther.slice(0, 400));
+await call('PUT', `/api/athena/lines/${LB}`, adm, { formPages: [] });
+
+const nA = athenaTo(CA).length, nB2 = athenaTo(CB2).length;
 r = await call('PUT', `/api/athena/lines/${LA}`, adm, { liveEnabled: false });
 write(CA, 'siguen ahí?');
 write(CB2, 'y el precio?');
 await poll();
-check('apagar una línea no apaga la otra', r.json.liveEnabled === false && athenaTo(CA).length === 1 && athenaTo(CB2).length === 2, [athenaTo(CA), athenaTo(CB2)]);
+check('apagar una línea no apaga la otra', r.json.liveEnabled === false && athenaTo(CA).length === nA && athenaTo(CB2).length === nB2 + 1, [athenaTo(CA), athenaTo(CB2)]);
 check('no se puede encender en vivo una línea que no se está leyendo', (await call('PUT', `/api/athena/lines/${LA}`, adm, { enabled: false, liveEnabled: true })).json.error?.code === 'sin_pagina');
 
 // ── Los clientes de Hermes no son de Athena ──
@@ -284,7 +303,7 @@ check('la línea dice cuántos chats ha recolectado', (await call('GET', '/api/a
 r = await call('DELETE', `/api/athena/lines/${LB}`, adm);
 write(CB2, 'hola?');
 await poll();
-check('al quitar una línea Athena deja de atenderla, y sus conversaciones se conservan', r.status === 200 && (await call('GET', '/api/athena/lines', sup)).json.lines.length === 1 && athenaTo(CB2).length === 2 && (await inbox()).some((c) => c.phone.endsWith('2220003')), athenaTo(CB2));
+check('al quitar una línea Athena deja de atenderla, y sus conversaciones se conservan', r.status === 200 && (await call('GET', '/api/athena/lines', sup)).json.lines.length === 1 && athenaTo(CB2).length === nB2 + 1 && (await inbox()).some((c) => c.phone.endsWith('2220003')), athenaTo(CB2));
 
 console.log(f ? `\n${f} FALLARON` : '\nTODO OK');
 process.exit(f ? 1 : 0);

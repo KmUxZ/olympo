@@ -185,7 +185,7 @@ function ProductModal({ product, lines, onClose, onSaved, onChanged }: { lines: 
           </select>
         ) : <input maxLength={80} value={f.category} onChange={(e) => setF({ ...f, category: e.target.value })} placeholder="Ej.: Camisetas Basicas" />}
       </Field>
-      <Field label="Página en el formulario de ventas (opcional)" hint="La opción de «Página» con la que se registran las ventas de este producto. Úsalo cuando en una misma línea se venden productos de páginas distintas. Vacío = la página de la línea.">
+      <Field label="Página en el formulario de ventas (opcional)" hint="La opción de «Página» con la que se registran las ventas de este producto. Además define en qué línea se ofrece: el producto sale en las líneas que tengan marcada esta página (Ajustes → Líneas). Vacío = se guía por las líneas marcadas abajo.">
         {pages.length ? (
           <select value={f.formPage} onChange={(e) => setF({ ...f, formPage: e.target.value })}>
             <option value="">La de la línea</option>

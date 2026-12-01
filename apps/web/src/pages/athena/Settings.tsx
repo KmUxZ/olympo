@@ -184,7 +184,7 @@ export function AthenaSettings() {
 }
 
 interface Health { spendTodayUsd: number; budgetUsd: number; overBudget: boolean; lines: { id: string; name: string; problem: string }[]; warnings: string[] }
-interface Line { id: string; name: string; pageId: string; hasToken: boolean; enabled: boolean; since: string | null; checkedAt: string | null; status: string; dailyLimit: number; today: number; total: number; liveEnabled: boolean; liveOverStaff: boolean; liveSince: string | null; liveFrom: string; liveTo: string; liveToday: number; liveTotal: number; welcomeMessage: string; formPage: string; skipHermes: boolean; adsOnly: boolean; adChats: number; webhookUrl: string | null; webhookAt: string | null }
+interface Line { id: string; name: string; pageId: string; hasToken: boolean; enabled: boolean; since: string | null; checkedAt: string | null; status: string; dailyLimit: number; today: number; total: number; liveEnabled: boolean; liveOverStaff: boolean; liveSince: string | null; liveFrom: string; liveTo: string; liveToday: number; liveTotal: number; welcomeMessage: string; formPage: string; formPages: string[]; skipHermes: boolean; adsOnly: boolean; adChats: number; webhookUrl: string | null; webhookAt: string | null }
 
 /** Las líneas de WhatsApp que atiende Athena: cada una con su conexión, su modo y su mensaje de bienvenida. */
 function LinesSection({ canEdit, pages }: { canEdit: boolean; pages: string[] }) {
@@ -215,11 +215,12 @@ function LinesSection({ canEdit, pages }: { canEdit: boolean; pages: string[] })
 function LineCard({ line, problem, canEdit, pages, open, onChanged, onCancel }: { problem?: string; line: Line | null; canEdit: boolean; pages: string[]; open: boolean; onChanged: () => Promise<void>; onCancel?: () => void }) {
   const [f, setF] = useState({
     name: line?.name ?? '', pageId: line?.pageId ?? '', token: '', dailyLimit: line?.dailyLimit ?? 50, enabled: line?.enabled ?? true, liveEnabled: line?.liveEnabled ?? false,
-    from: line?.liveFrom ?? '', to: line?.liveTo ?? '', overStaff: line?.liveOverStaff ?? false, welcomeMessage: line?.welcomeMessage ?? '', formPage: line?.formPage ?? '', skipHermes: line?.skipHermes ?? false, adsOnly: line?.adsOnly ?? false,
+    from: line?.liveFrom ?? '', to: line?.liveTo ?? '', overStaff: line?.liveOverStaff ?? false, welcomeMessage: line?.welcomeMessage ?? '', formPage: line?.formPage ?? '', formPages: line?.formPages ?? [] as string[], skipHermes: line?.skipHermes ?? false, adsOnly: line?.adsOnly ?? false,
   });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [pageFilter, setPageFilter] = useState('');
   const set = <K extends keyof typeof f>(k: K, v: (typeof f)[K]) => { setF({ ...f, [k]: v }); setNotice(null); };
 
   async function run(action: () => Promise<unknown>, done: string) {
@@ -239,7 +240,7 @@ function LineCard({ line, problem, canEdit, pages, open, onChanged, onCancel }: 
   }
   function save() {
     if (f.liveEnabled && !line?.liveEnabled && !window.confirm(`Athena va a responderles de verdad a los clientes de «${f.name || f.pageId}» por WhatsApp y a registrar las ventas. Toma los chats nuevos desde ahora y los de las últimas 2 horas que nadie ha respondido. ¿La enciendes?`)) return;
-    const body = { name: f.name.trim(), pageId: f.pageId.trim(), ...(f.token.trim() ? { token: f.token.trim() } : {}), dailyLimit: f.dailyLimit, enabled: f.enabled || f.liveEnabled, liveEnabled: f.liveEnabled, from: f.from, to: f.to, overStaff: f.overStaff, welcomeMessage: f.welcomeMessage, formPage: f.formPage, skipHermes: f.skipHermes, adsOnly: f.adsOnly };
+    const body = { name: f.name.trim(), pageId: f.pageId.trim(), ...(f.token.trim() ? { token: f.token.trim() } : {}), dailyLimit: f.dailyLimit, enabled: f.enabled || f.liveEnabled, liveEnabled: f.liveEnabled, from: f.from, to: f.to, overStaff: f.overStaff, welcomeMessage: f.welcomeMessage, formPages: f.formPages, skipHermes: f.skipHermes, adsOnly: f.adsOnly };
     void run(() => (line ? api('PUT', `/api/athena/lines/${line.id}`, body) : api('POST', '/api/athena/lines', body)), line ? 'Cambios guardados.' : 'Línea conectada.');
   }
   function remove() {
@@ -292,16 +293,25 @@ function LineCard({ line, problem, canEdit, pages, open, onChanged, onCancel }: 
             <Field label="Toma chats nuevos desde" hint="Opcional. Ej.: 22:00"><input type="time" value={f.from} onChange={(e) => set('from', e.target.value)} /></Field>
             <Field label="Hasta" hint="Vacío = todo el día."><input type="time" value={f.to} onChange={(e) => set('to', e.target.value)} /></Field>
             <Field label="Chats nuevos por día" hint="Tope para controlar el gasto."><input type="number" min={1} max={500} style={{ width: 120 }} value={f.dailyLimit} onChange={(e) => set('dailyLimit', Math.max(1, Math.min(500, Math.round(Number(e.target.value) || 1))))} /></Field>
-            <div className="grow">
-              <Field label="Página por defecto de la línea" hint="Con cuál «Página» registra sus ventas. Si un producto tiene su propia página en el catálogo, se usa la del producto. Vacío = la general.">
-                {pages.length ? (
-                  <select value={f.formPage} onChange={(e) => set('formPage', e.target.value)}>
-                    <option value="">La general de los ajustes</option>
-                    {[...new Set([f.formPage, ...pages].filter(Boolean))].map((p) => <option key={p} value={p}>{p}</option>)}
-                  </select>
-                ) : <input maxLength={80} value={f.formPage} onChange={(e) => set('formPage', e.target.value)} placeholder="Configura primero los formularios" />}
-              </Field>
-            </div>
+          </div>
+          <div className="field" role="group" aria-label="Páginas que atiende esta línea">
+            <span>Páginas que atiende esta línea{f.formPages.length ? ` · ${f.formPages.length} marcada${f.formPages.length === 1 ? '' : 's'}` : ''}</span>
+            {pages.length ? (
+              <>
+                {pages.length > 12 && <input value={pageFilter} onChange={(e) => setPageFilter(e.target.value)} placeholder="Buscar una página…" aria-label="Buscar una página" style={{ maxWidth: 320 }} />}
+                <div className="page-picker">
+                  {[...new Set([...f.formPages, ...pages])].filter((p) => f.formPages.includes(p) || p.toLowerCase().includes(pageFilter.trim().toLowerCase())).map((p) => (
+                    <label key={p} className={`page-chip${f.formPages.includes(p) ? ' on' : ''}`}>
+                      <input type="checkbox" checked={f.formPages.includes(p)} onChange={(e) => set('formPages', e.target.checked ? [...f.formPages, p] : f.formPages.filter((x) => x !== p))} /> {p}
+                    </label>
+                  ))}
+                </div>
+              </>
+            ) : <input value={f.formPages.join(', ')} onChange={(e) => set('formPages', e.target.value.split(',').map((x) => x.trim()).filter(Boolean))} placeholder="Configura primero los formularios en «Ventas y pedidos»" />}
+            <span className="xs muted">
+              Marca todas las páginas del formulario que se venden por este WhatsApp. Athena ofrece en esta línea <strong>solo los productos del catálogo que tengan una de esas páginas</strong>, y registra cada venta con la página de su producto.
+              En el catálogo, a cada producto se le pone su página en «Página en el formulario de ventas».
+            </span>
           </div>
           <Field label="Mensaje de bienvenida de esta línea" hint="Lo primero que Athena le manda a cada cliente de esta línea, tal cual. Vacío = el mensaje general de «Qué dice Athena».">
             <textarea rows={5} maxLength={1500} value={f.welcomeMessage} onChange={(e) => set('welcomeMessage', e.target.value)} />

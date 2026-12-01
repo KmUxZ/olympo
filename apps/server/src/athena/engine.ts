@@ -75,7 +75,14 @@ async function companyInfo(companyId: string): Promise<{ name: string; products:
 }
 
 /** Lo que una línea puede ofrecer: los productos sin línea asignada se ofrecen en todas. Sin línea (pruebas), todo el catálogo. */
-const IN_LINE = `($2::text IS NULL OR p.line_ids = '[]'::jsonb OR p.line_ids ? $2)`;
+const IN_LINE = `($2::text IS NULL
+  OR p.line_ids ? $2
+  -- Por página: el producto es de una de las páginas que atiende la línea.
+  OR (p.form_page <> '' AND EXISTS (SELECT 1 FROM athena_lines l WHERE l.id = $2::uuid AND l.form_pages ? p.form_page))
+  -- Sin línea marcada se ofrece en todas, salvo en las líneas que ya definen lo suyo por páginas (hay productos con esas páginas).
+  OR (p.line_ids = '[]'::jsonb AND NOT EXISTS (
+        SELECT 1 FROM athena_lines l JOIN athena_products x ON x.company_id = l.company_id AND x.active AND x.form_page <> '' AND l.form_pages ? x.form_page
+         WHERE l.id = $2::uuid)))`;
 
 async function knowledgeOf(companyId: string, lineId: string | null = null): Promise<{ k: Knowledge; model: string; hermes: boolean; form: FormConfig | null }> {
   // Cada línea puede tener su propia bienvenida y su propia «Página» en el formulario de ventas.
