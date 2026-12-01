@@ -130,6 +130,17 @@ async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string, ado
   const live = Boolean(first) && s.live_enabled && Boolean(s.live_since) && (first!.getTime() >= s.live_since!.getTime()
     ? inLiveWindow(s.live_from, s.live_to, s.timezone, first!)
     : untouched && first!.getTime() >= s.live_since!.getTime() - LIVE_BACKLOG_MS);
+  // Opción «atender todos los chats de la línea»: si el cliente fue el último en escribir, hace poco, Athena toma el chat
+  // aunque hubiera empezado antes de encenderla o lo llevara una vendedora. Lee lo hablado en los últimos dos días.
+  const lastMessage = dated.at(-1);
+  const waiting = Boolean(lastMessage) && lastMessage!.sender === 'cliente' && Date.now() - lastMessage!.at!.getTime() <= LIVE_BACKLOG_MS + 30 * 60_000;
+  if (!adopting && s.live_enabled && s.live_over_staff && waiting && (!conv || conv.is_shadow) && inLiveWindow(s.live_from, s.live_to, s.timezone, lastMessage!.at!)) {
+    conv = await makeLive(s.company_id, externalId, conv);
+    await engine.addMessage(conv, 'sistema', 'El cliente estaba esperando respuesta: Athena toma este chat (está encendido que atienda todos los chats de la línea).');
+    skipped.delete(`${s.company_id}|${externalId}`);
+    const from = new Date(conv.live_from!).getTime();
+    return ingestLive(s, conv, dated.filter((m) => m.at!.getTime() >= from), true);
+  }
   if (conv?.is_shadow && live && untouched) {
     // Estaba en sombra esperando respuesta: pasa a en vivo. Lo que Athena «habría dicho» nunca se envió, así que se quita.
     const today = (await db.query(`SELECT count(*)::int AS n FROM athena_conversations WHERE company_id = $1 AND is_live AND created_at >= date_trunc('day', now())`, [s.company_id])).rows[0].n;
@@ -275,6 +286,27 @@ async function ingestLive(s: ShadowRow, conv: engine.Conversation, dated: pancak
   return (await engine.liveReply(s.company_id, conv.id, lastCustomerAt)) ? 1 : 0;
 }
 
+/** Cuánto de lo ya hablado lee Athena cuando recibe un chat que venía de antes. */
+const TAKEN_CONTEXT_MS = 48 * 60 * 60_000;
+
+/** Deja una conversación en manos de Athena en vivo: si estaba en sombra o no existía, pasa a en vivo con lo hablado en los últimos dos días. */
+async function makeLive(companyId: string, externalId: string, conv: engine.Conversation | undefined): Promise<engine.Conversation> {
+  const since = new Date(Date.now() - TAKEN_CONTEXT_MS);
+  if (conv) {
+    await db.query(`DELETE FROM athena_messages WHERE conversation_id = $1 AND ((role = 'athena' AND meta->>'shadow' = 'true') OR (role = 'sistema' AND body LIKE 'En sombra%'))`, [conv.id]);
+    return (await db.query<engine.Conversation>(
+      `UPDATE athena_conversations SET is_live = true, status = 'bot', attention = false, handoff_reason = '', taken_by = '', live_from = $2,
+              draft = CASE WHEN is_shadow THEN '{}'::jsonb ELSE draft END, order_code = CASE WHEN is_shadow THEN '' ELSE order_code END, is_shadow = false WHERE id = $1 RETURNING *`,
+      [conv.id, since],
+    )).rows[0];
+  }
+  return (await db.query<engine.Conversation>(
+    `INSERT INTO athena_conversations (company_id, phone, customer_name, is_shadow, is_live, external_id, status, live_from) VALUES ($1, $2, '', false, true, $3, 'bot', $4)
+     ON CONFLICT (company_id, external_id) WHERE external_id IS NOT NULL DO UPDATE SET is_live = true, is_shadow = false, status = 'bot', live_from = EXCLUDED.live_from RETURNING *`,
+    [companyId, pancake.phoneOf(externalId), externalId, since],
+  )).rows[0];
+}
+
 /**
  * Pasarle a Athena un chat a mano, por el número del cliente (o el identificador de la conversación en Pancake):
  * lo toma en vivo aunque lo viniera atendiendo una vendedora, lee lo hablado en los dos últimos días para seguir el hilo
@@ -292,21 +324,8 @@ export async function adopt(companyId: string, chat: string, by: string): Promis
   const ch: pancake.Channel = { pageId: s.pancake_page_id, token: decryptSecret(s.pancake_token) };
   const messages = await pancake.listMessages(ch, externalId);
   if (!messages?.length) return { ok: false, error: 'No encontré un chat con ese número en la página conectada. Revisa el número.' };
-  const since = new Date(Date.now() - 48 * 60 * 60_000);
-  let conv = (await db.query<engine.Conversation>(`SELECT * FROM athena_conversations WHERE company_id = $1 AND external_id = $2`, [companyId, externalId])).rows[0];
-  if (conv) {
-    await db.query(`DELETE FROM athena_messages WHERE conversation_id = $1 AND ((role = 'athena' AND meta->>'shadow' = 'true') OR (role = 'sistema' AND body LIKE 'En sombra%'))`, [conv.id]);
-    conv = (await db.query<engine.Conversation>(
-      `UPDATE athena_conversations SET is_live = true, status = 'bot', attention = false, handoff_reason = '', taken_by = '', live_from = $2,
-              draft = CASE WHEN is_shadow THEN '{}'::jsonb ELSE draft END, order_code = CASE WHEN is_shadow THEN '' ELSE order_code END, is_shadow = false WHERE id = $1 RETURNING *`,
-      [conv.id, since],
-    )).rows[0];
-  } else {
-    conv = (await db.query<engine.Conversation>(
-      `INSERT INTO athena_conversations (company_id, phone, customer_name, is_shadow, is_live, external_id, status, live_from) VALUES ($1, $2, '', false, true, $3, 'bot', $4) RETURNING *`,
-      [companyId, pancake.phoneOf(externalId), externalId, since],
-    )).rows[0];
-  }
+  const found = (await db.query<engine.Conversation>(`SELECT * FROM athena_conversations WHERE company_id = $1 AND external_id = $2`, [companyId, externalId])).rows[0];
+  const conv = await makeLive(companyId, externalId, found);
   await engine.addMessage(conv, 'sistema', `${by} le pasó este chat a Athena.`);
   skipped.delete(`${companyId}|${externalId}`);
   const replied = (await ingest(s, ch, externalId, true)) ?? 0;

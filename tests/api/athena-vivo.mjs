@@ -170,10 +170,19 @@ check('si alguien del equipo responde desde Pancake, Athena se aparta de ese cha
 check('y avisa que el cliente volvió a escribir', d.conversation.attention === true, d.conversation);
 
 // ── Opción: atender también los chats que ya respondió el equipo ──
+// Un chat de ayer que llevaba una vendedora (sin número visible) y donde el cliente acaba de escribir.
+const CO = `${PAGE}_CO.1154963920779513`;
+write(CO, 'Hola, info', null, new Date(Date.now() - 12 * 3600_000));
+write(CO, 'Hola, bienvenido. ¿En qué ciudad te ubicas?', 'Karol', new Date(Date.now() - 11 * 3600_000));
+write(CO, 'Me gustaría en algodón', null);
+await poll();
+check('con la opción apagada, un chat de ayer que lleva una vendedora no lo toca', sentTo(CO).length === 0, sentTo(CO));
 r = await call('PUT', '/api/athena/live', adm, { enabled: true, overStaff: true });
 check('se enciende la opción de atender chats que ya respondió el equipo', r.json.liveOverStaff === true && r.json.liveEnabled === true, r.json);
 await poll();
 d = await conv(c1.id);
+const coCtx = seen.find((b) => b.messages.some((m) => m.content === 'Me gustaría en algodón'))?.messages.filter((m) => typeof m.content === 'string' && !m.content.startsWith('<estado>')) ?? [];
+check('con la opción encendida toma también el chat de ayer donde el cliente estaba esperando, siguiendo el hilo', sentTo(CO).length === 1 && sentTo(CO)[0].message === 'RESPUESTA a: Me gustaría en algodón' && coCtx.some((m) => m.role === 'assistant' && m.content.startsWith('Hola, bienvenido')) && (await inbox('bot')).some((c) => c.phone === '' && c.isLive), [sentTo(CO), coCtx]);
 check('con la opción encendida, Athena retoma el chat del que se había apartado y le responde al cliente', d.conversation.status === 'bot' && sentTo(C1).length === before + 1 && sentTo(C1).at(-1).message === 'RESPUESTA a: gracias', [d.conversation.status, sentTo(C1).slice(before)]);
 write(C1, 'Listo, quedo atenta', 'Carolina');
 await wait(20);
