@@ -245,7 +245,7 @@ export function athenaRoutes(app: FastifyInstance): void {
   const shadowState = async (companyId: string) => {
     const { rows } = await db.query(
       `SELECT pancake_page_id AS "pageId", (pancake_token IS NOT NULL) AS "hasToken", shadow_enabled AS enabled, shadow_since AS since, shadow_checked_at AS "checkedAt",
-              shadow_status AS status, shadow_daily_limit AS "dailyLimit", live_enabled AS "liveEnabled", live_since AS "liveSince", live_from AS "liveFrom", live_to AS "liveTo",
+              shadow_status AS status, shadow_daily_limit AS "dailyLimit", live_enabled AS "liveEnabled", live_over_staff AS "liveOverStaff", live_since AS "liveSince", live_from AS "liveFrom", live_to AS "liveTo",
               (SELECT count(*)::int FROM athena_conversations c WHERE c.company_id = s.company_id AND c.is_live AND c.created_at >= date_trunc('day', now())) AS "liveToday",
               (SELECT count(*)::int FROM athena_conversations c WHERE c.company_id = s.company_id AND c.is_live) AS "liveTotal",
               (SELECT count(*)::int FROM athena_conversations c WHERE c.company_id = s.company_id AND c.is_shadow AND c.created_at >= date_trunc('day', now())) AS today,
@@ -253,7 +253,7 @@ export function athenaRoutes(app: FastifyInstance): void {
          FROM athena_settings s WHERE s.company_id = $1`,
       [companyId],
     );
-    return rows[0] ?? { pageId: '', hasToken: false, enabled: false, since: null, checkedAt: null, status: '', dailyLimit: 50, today: 0, total: 0, liveEnabled: false, liveSince: null, liveFrom: '', liveTo: '', liveToday: 0, liveTotal: 0 };
+    return rows[0] ?? { pageId: '', hasToken: false, enabled: false, since: null, checkedAt: null, status: '', dailyLimit: 50, today: 0, total: 0, liveEnabled: false, liveOverStaff: false, liveSince: null, liveFrom: '', liveTo: '', liveToday: 0, liveTotal: 0 };
   };
   app.get('/api/athena/shadow', guard('admin', 'supervisor'), async (req) => ({ ...(await shadowState(req.ctx.companyId)), aiReady: aiReady() }));
 
@@ -287,7 +287,7 @@ export function athenaRoutes(app: FastifyInstance): void {
    */
   app.put('/api/athena/live', guard('admin'), async (req) => {
     const hhmm = z.string().trim().regex(/^$|^([01]?\d|2[0-3]):[0-5]\d$/, 'usa el formato 22:00');
-    const b = parse(z.object({ enabled: z.boolean(), from: hhmm.default(''), to: hhmm.default('') }), req.body);
+    const b = parse(z.object({ enabled: z.boolean(), from: hhmm.default(''), to: hhmm.default(''), overStaff: z.boolean().optional() }), req.body);
     const prev = (await db.query<{ shadow_enabled: boolean; has_token: boolean; live_enabled: boolean }>(`SELECT shadow_enabled, (pancake_token IS NOT NULL AND pancake_page_id <> '') AS has_token, live_enabled FROM athena_settings WHERE company_id = $1`, [req.ctx.companyId])).rows[0];
     if (b.enabled) {
       if (!prev?.has_token || !prev.shadow_enabled) throw badRequest('Primero conecta la página de Pancake y enciende el modo sombra: de ahí lee Athena las conversaciones.', 'sin_pagina');
@@ -297,11 +297,16 @@ export function athenaRoutes(app: FastifyInstance): void {
     if (!prev) throw badRequest('Primero conecta la página de Pancake.', 'sin_pagina');
     await db.query(
       // Al encender, la lectura retrocede dos horas para recoger los chats que estaban esperando respuesta.
-      `UPDATE athena_settings SET live_enabled = $2, live_from = $3, live_to = $4,
+      `UPDATE athena_settings SET live_enabled = $2, live_from = $3, live_to = $4, live_over_staff = coalesce($6, live_over_staff),
          shadow_cursor = CASE WHEN $2 AND NOT live_enabled THEN now() - ($5 || ' milliseconds')::interval ELSE shadow_cursor END,
          live_since = CASE WHEN $2 AND NOT live_enabled THEN now() ELSE live_since END WHERE company_id = $1`,
-      [req.ctx.companyId, b.enabled, b.from, b.to, String(shadow.LIVE_BACKLOG_MS)],
+      [req.ctx.companyId, b.enabled, b.from, b.to, String(shadow.LIVE_BACKLOG_MS), b.overStaff ?? null],
     );
+    // Al encender la opción, se repasan las últimas horas para retomar los chats de los que Athena se había apartado.
+    if (b.enabled && b.overStaff) {
+      await db.query(`UPDATE athena_settings SET shadow_cursor = LEAST(shadow_cursor, now() - ($2 || ' milliseconds')::interval) WHERE company_id = $1`, [req.ctx.companyId, String(shadow.LIVE_BACKLOG_MS)]);
+      shadow.forgetSkipped(req.ctx.companyId);
+    }
     if (b.enabled && !prev.live_enabled) shadow.forgetSkipped(req.ctx.companyId);
     if (b.enabled !== prev.live_enabled) await auditBy(req.ctx, { action: 'athena.en_vivo', entityType: 'empresa', entityId: req.ctx.companyId, summary: b.enabled ? `Encendió Athena en vivo${b.from ? ` (de ${b.from} a ${b.to})` : ''}: responde a los clientes por WhatsApp` : 'Apagó Athena en vivo' });
     return shadowState(req.ctx.companyId);

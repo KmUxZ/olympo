@@ -166,6 +166,27 @@ d = await conv(c1.id);
 check('si alguien del equipo responde desde Pancake, Athena se aparta de ese chat', d.conversation.status === 'humano' && d.conversation.takenBy === 'Carolina' && sentTo(C1).length === before && d.messages.some((m) => m.role === 'sistema' && m.body.includes('respondió desde Pancake')), [d.conversation, sentTo(C1).length, before]);
 check('y avisa que el cliente volvió a escribir', d.conversation.attention === true, d.conversation);
 
+// ── Opción: atender también los chats que ya respondió el equipo ──
+r = await call('PUT', '/api/athena/live', adm, { enabled: true, overStaff: true });
+check('se enciende la opción de atender chats que ya respondió el equipo', r.json.liveOverStaff === true && r.json.liveEnabled === true, r.json);
+await poll();
+d = await conv(c1.id);
+check('con la opción encendida, Athena retoma el chat del que se había apartado y le responde al cliente', d.conversation.status === 'bot' && sentTo(C1).length === before + 1 && sentTo(C1).at(-1).message === 'RESPUESTA a: gracias', [d.conversation.status, sentTo(C1).slice(before)]);
+write(C1, 'Listo, quedo atenta', 'Carolina');
+await wait(20);
+write(C1, 'y cuánto demora?', null);
+await poll();
+d = await conv(c1.id);
+check('y no se aparta aunque la vendedora vuelva a escribir', d.conversation.status === 'bot' && sentTo(C1).at(-1).message === 'RESPUESTA a: y cuánto demora?' && seen.at(-1).messages.some((m) => m.role === 'assistant' && m.content === 'Listo, quedo atenta'), [d.conversation.status, sentTo(C1).at(-1)]);
+r = await call('PUT', '/api/athena/live', adm, { enabled: true, overStaff: false });
+write(C1, 'Te confirmo en un momento', 'Carolina');
+await wait(20);
+write(C1, 'bueno', null);
+await poll();
+d = await conv(c1.id);
+check('al apagar la opción vuelve lo normal: si la vendedora responde, Athena se aparta', r.json.liveOverStaff === false && d.conversation.status === 'humano' && sentTo(C1).at(-1).message === 'RESPUESTA a: y cuánto demora?', [d.conversation.status, sentTo(C1).at(-1)]);
+check('guardar el horario no cambia esa opción', (await call('PUT', '/api/athena/live', adm, { enabled: true })).json.liveOverStaff === false);
+
 // ── Pasa a una persona ──
 const C2 = `${PAGE}_573001113344`;
 write(C2, 'quiero hablar con un asesor', null);

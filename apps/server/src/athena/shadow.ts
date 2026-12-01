@@ -16,7 +16,7 @@ export const NEW_SESSION_MS = 24 * 60 * 60_000;
 /** En una sola pasada se preparan como mucho estas respuestas por conversación (la primera lectura puede traer varios turnos). */
 const MAX_TURNS_PER_RUN = 3;
 
-interface ShadowRow { company_id: string; pancake_page_id: string; pancake_token: string; shadow_since: Date; shadow_cursor: Date | null; shadow_daily_limit: number; live_enabled: boolean; live_since: Date | null; live_from: string; live_to: string; timezone: string }
+interface ShadowRow { company_id: string; pancake_page_id: string; pancake_token: string; shadow_since: Date; shadow_cursor: Date | null; shadow_daily_limit: number; live_enabled: boolean; live_since: Date | null; live_from: string; live_to: string; timezone: string; /** Atiende también los chats que ya respondió alguien del equipo desde Pancake. */ live_over_staff: boolean }
 
 /** ¿Está la hora local dentro del horario en que Athena toma conversaciones nuevas? Vacío = todo el día; «22:00 a 06:00» cruza la medianoche. */
 export function inLiveWindow(from: string, to: string, timezone: string, at = new Date()): boolean {
@@ -54,7 +54,7 @@ export async function pollCompany(companyId: string): Promise<{ conversations: n
 
 async function pollOnce(companyId: string): Promise<{ conversations: number; suggestions: number; status: string }> {
   const { rows } = await db.query<ShadowRow>(
-    `SELECT s.company_id, s.pancake_page_id, s.pancake_token, s.shadow_since, s.shadow_cursor, s.shadow_daily_limit, s.live_enabled, s.live_since, s.live_from, s.live_to, c.timezone
+    `SELECT s.company_id, s.pancake_page_id, s.pancake_token, s.shadow_since, s.shadow_cursor, s.shadow_daily_limit, s.live_enabled, s.live_since, s.live_from, s.live_to, s.live_over_staff, c.timezone
        FROM athena_settings s JOIN core_companies c ON c.id = s.company_id
       WHERE s.company_id = $1 AND s.shadow_enabled AND s.pancake_token IS NOT NULL AND s.pancake_page_id <> '' AND c.status = 'active' AND c.products ? 'athena'`,
     [companyId],
@@ -110,7 +110,8 @@ async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string): Pr
   const first = session[0]?.at;
   // ¿La atiende Athena en vivo? Las que empezaron con el modo en vivo encendido y dentro del horario; y las que estaban
   // esperando desde hace poco sin que nadie del equipo hubiera respondido.
-  const untouched = !session.some((m) => m.sender === 'equipo' && m.human);
+  // Con la opción encendida, que alguien del equipo ya haya respondido no impide que Athena la atienda.
+  const untouched = s.live_over_staff || !session.some((m) => m.sender === 'equipo' && m.human);
   const live = Boolean(first) && s.live_enabled && Boolean(s.live_since) && (first!.getTime() >= s.live_since!.getTime()
     ? inLiveWindow(s.live_from, s.live_to, s.timezone, first!)
     : untouched && first!.getTime() >= s.live_since!.getTime() - LIVE_BACKLOG_MS);
@@ -208,6 +209,15 @@ async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string): Pr
 async function ingestLive(s: ShadowRow, conv: engine.Conversation, dated: pancake.RemoteMessage[]): Promise<number> {
   // Lo que Athena ya envió vuelve en la lectura como mensaje de la página: no es una persona ni un mensaje nuevo.
   const own = new Set((await db.query<{ body: string }>(`SELECT body FROM athena_messages WHERE conversation_id = $1 AND (role = 'athena' OR (role = 'persona' AND external_id IS NULL))`, [conv.id])).rows.map((r) => r.body.trim()));
+  // Si antes se apartó porque alguien respondió desde Pancake y ahora la opción está encendida, la retoma.
+  if (s.live_enabled && s.live_over_staff && conv.status === 'humano') {
+    const last = (await db.query<{ body: string }>(`SELECT body FROM athena_messages WHERE conversation_id = $1 AND role = 'sistema' ORDER BY created_at DESC, id DESC LIMIT 1`, [conv.id])).rows[0];
+    if (last?.body.includes('respondió desde Pancake')) {
+      await db.query(`UPDATE athena_conversations SET status = 'bot', attention = false, taken_by = '' WHERE id = $1 AND status = 'humano'`, [conv.id]);
+      conv.status = 'bot';
+      await engine.addMessage(conv, 'sistema', 'Athena retoma esta conversación: está encendido que atienda también los chats que ya respondió el equipo.');
+    }
+  }
   let clock = 0;
   let lastRole = '';
   let lastCustomerAt: Date | null = null;
@@ -232,7 +242,7 @@ async function ingestLive(s: ShadowRow, conv: engine.Conversation, dated: pancak
     if (role === 'cliente') {
       lastCustomerAt = at;
       if (fresh.rows.length) freshCustomer = true;
-    } else if (fresh.rows.length && m.human && conv.status === 'bot') {
+    } else if (fresh.rows.length && m.human && conv.status === 'bot' && !s.live_over_staff) {
       // Una persona respondió desde Pancake: Athena se aparta en esta conversación.
       await db.query(`UPDATE athena_conversations SET status = 'humano', taken_by = $2 WHERE id = $1 AND status = 'bot'`, [conv.id, m.staffName ?? 'Equipo']);
       conv.status = 'humano';

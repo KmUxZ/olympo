@@ -148,7 +148,7 @@ export function AthenaSettings() {
   );
 }
 
-interface Shadow { pageId: string; hasToken: boolean; enabled: boolean; since: string | null; checkedAt: string | null; status: string; dailyLimit: number; today: number; total: number; aiReady?: boolean; liveEnabled: boolean; liveSince: string | null; liveFrom: string; liveTo: string; liveToday: number; liveTotal: number }
+interface Shadow { pageId: string; hasToken: boolean; enabled: boolean; since: string | null; checkedAt: string | null; status: string; dailyLimit: number; today: number; total: number; aiReady?: boolean; liveEnabled: boolean; liveOverStaff: boolean; liveSince: string | null; liveFrom: string; liveTo: string; liveToday: number; liveTotal: number }
 
 /** Modo sombra: Athena lee las conversaciones reales de una página y prepara lo que respondería, sin enviar nada. */
 function ShadowCard({ canEdit }: { canEdit: boolean }) {
@@ -158,12 +158,13 @@ function ShadowCard({ canEdit }: { canEdit: boolean }) {
   const [limit, setLimit] = useState(50);
   const [liveFrom, setLiveFrom] = useState('');
   const [liveTo, setLiveTo] = useState('');
+  const [overStaff, setOverStaff] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const s = state.data;
   useEffect(() => {
-    if (s) { setPageId((v) => v || s.pageId); setLimit(s.dailyLimit); setLiveFrom((v) => v || s.liveFrom); setLiveTo((v) => v || s.liveTo); }
+    if (s) { setPageId((v) => v || s.pageId); setLimit(s.dailyLimit); setLiveFrom((v) => v || s.liveFrom); setLiveTo((v) => v || s.liveTo); setOverStaff(s.liveOverStaff); }
   }, [s]);
   if (!s) return state.error ? <ErrorNote error={state.error} /> : null;
 
@@ -186,7 +187,7 @@ function ShadowCard({ canEdit }: { canEdit: boolean }) {
 
   const setLive = (enabled: boolean) => {
     if (enabled && !s.liveEnabled && !window.confirm('Athena va a responderles de verdad a los clientes por WhatsApp y a registrar las ventas en el formulario. Toma los chats nuevos desde ahora y los de las últimas 2 horas que nadie ha respondido. ¿La enciendes?')) return;
-    void run(() => api('PUT', '/api/athena/live', { enabled, from: liveFrom, to: liveTo }), enabled ? (s.liveEnabled ? 'Horario guardado.' : 'Athena en vivo encendida. Las conversaciones nuevas aparecen en Conversaciones.') : 'Athena en vivo apagada: ya no responde.');
+    void run(() => api('PUT', '/api/athena/live', { enabled, from: liveFrom, to: liveTo, overStaff }), enabled ? (s.liveEnabled ? 'Cambios guardados.' : 'Athena en vivo encendida. Las conversaciones nuevas aparecen en Conversaciones.') : 'Athena en vivo apagada: ya no responde.');
   };
 
   return (
@@ -230,12 +231,17 @@ function ShadowCard({ canEdit }: { canEdit: boolean }) {
           <Field label="Hasta" hint="Ej.: 06:00. Vacío = todo el día."><input type="time" value={liveTo} onChange={(e) => setLiveTo(e.target.value)} /></Field>
         </div>
       </fieldset>
+      <label className="switch" style={{ alignItems: 'flex-start' }}>
+        <input type="checkbox" role="switch" checked={overStaff} disabled={!canEdit || busy || !s.enabled} onChange={(e) => setOverStaff(e.target.checked)} />
+        <span className="switch-track" aria-hidden="true" />
+        <span className="small"><strong>Atender también los chats que ya respondió alguien del equipo</strong><br /><span className="muted">Apagado (lo normal): si una vendedora responde un chat desde Pancake, Athena se aparta de ese chat. Encendido: Athena sigue respondiendo aunque una vendedora haya escrito, y retoma los chats de los que se había apartado. Úsalo para pruebas: si una vendedora y Athena atienden el mismo chat, el cliente puede recibir dos respuestas. Guarda para aplicar.</span></span>
+      </label>
       <p className="small muted" style={{ margin: 0 }}>Fuera de ese horario los chats nuevos siguen en sombra (Athena no les escribe); los que ya venía atendiendo los sigue atendiendo. El tope diario es el mismo de arriba.</p>
       {s.liveEnabled && <p className="small" style={{ margin: 0 }}>Hoy: <strong>{s.liveToday}</strong> de {s.dailyLimit} conversaciones en vivo · {s.liveTotal} en total.</p>}
       {canEdit ? (
         <div className="actions">
           {s.liveEnabled
-            ? <><button type="button" className="btn" disabled={busy} onClick={() => setLive(true)}>Guardar horario</button><button type="button" className="btn danger" disabled={busy} onClick={() => setLive(false)}>Apagar Athena en vivo</button></>
+            ? <><button type="button" className="btn" disabled={busy} onClick={() => setLive(true)}>Guardar cambios</button><button type="button" className="btn danger" disabled={busy} onClick={() => setLive(false)}>Apagar Athena en vivo</button></>
             : <button type="button" className="btn primary" disabled={busy || !s.enabled} onClick={() => setLive(true)}>Encender Athena en vivo</button>}
         </div>
       ) : <div className="alert info" role="status">Solo el administrador puede encender o apagar Athena en vivo.</div>}
