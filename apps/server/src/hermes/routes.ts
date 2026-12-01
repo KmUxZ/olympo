@@ -590,7 +590,7 @@ export function hermesRoutes(app: FastifyInstance): void {
 
   app.get('/api/hermes/chats', guard('admin', 'supervisor'), async (req, reply) => {
     const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional();
-    const q = parse(z.object({ format: z.enum(['xlsx']).optional(), from: day, to: day, ball: z.enum(['persona', 'cliente', 'proceso', 'cerrado', 'cancelado', 'devolucion', 'rectificada']).optional(), stage: z.enum(['activa', 'transito', 'bodega', 'reparto', 'finalizada', 'novedad', 'oficina', 'devolucion']).optional(), q: z.string().trim().max(80).optional() }), req.query);
+    const q = parse(z.object({ format: z.enum(['xlsx']).optional(), from: day, to: day, ball: z.enum(['persona', 'cliente', 'proceso', 'cerrado', 'cancelado', 'devolucion', 'rectificada', 'novedad']).optional(), stage: z.enum(['activa', 'transito', 'bodega', 'reparto', 'finalizada', 'novedad', 'oficina', 'devolucion']).optional(), q: z.string().trim().max(80).optional() }), req.query);
     const FINAL = `('entregado', 'devuelto', 'cancelado')`;
     const BALL = `CASE WHEN o.attention THEN 'persona' WHEN o.status IN ${FINAL} THEN 'cerrado' WHEN o.awaiting IS NOT NULL THEN 'cliente' ELSE 'proceso' END`;
     // Etapa de la guía según el último estado que informó el operador (Hoko). Solo aplica a pedidos enlazados a una orden suya.
@@ -605,6 +605,7 @@ export function hermesRoutes(app: FastifyInstance): void {
                         WHEN o.operator_state IN ('11', '19', '20') THEN 'devolucion' END`;
     // En devolución: lo dice el pedido o lo dice la guía en Hoko. «Rectificada» = el paquete ya llegó y se pistoleó su guía.
     const RETURN = `(o.status = 'devuelto' OR (o.operator_ref <> '' AND o.operator_state IN ('11', '19', '20')))`;
+    const NOVELTY = `(o.status = 'novedad' OR (o.operator_ref <> '' AND o.operator_state = '6'))`;
     // Rango de días por fecha del pedido, en la hora local de la empresa. Aplica a la lista y a todos los contadores.
     const dayStart = (d: string, plus = 0) => { const [y, m, dd] = d.split('-').map(Number); return localToUtc(req.ctx.company.timezone, y, m, dd + plus).toISOString(); };
     const base: unknown[] = [req.ctx.companyId];
@@ -621,6 +622,8 @@ export function hermesRoutes(app: FastifyInstance): void {
     if (q.ball === 'cancelado') where += ` AND o.status = 'cancelado'`;
     else if (q.ball === 'devolucion') where += ` AND ${RETURN} AND o.return_received_at IS NULL`;
     else if (q.ball === 'rectificada') where += ` AND o.return_received_at IS NOT NULL`;
+    // Novedades: lo dice el pedido o lo dice la guía en Hoko. Es lo que baja el botón «Descargar novedades».
+    else if (q.ball === 'novedad') where += ` AND ${NOVELTY}`;
     else if (q.ball) {
       params.push(q.ball);
       where += ` AND ${BALL} = $${params.length}`;
@@ -687,7 +690,8 @@ export function hermesRoutes(app: FastifyInstance): void {
       db.query(`SELECT ${BALL} AS ball, count(*)::int AS n FROM hermes_orders o WHERE o.company_id = $1 ${dates} GROUP BY 1
                 UNION ALL SELECT 'cancelado', count(*)::int FROM hermes_orders o WHERE o.company_id = $1 ${dates} AND o.status = 'cancelado'
                 UNION ALL SELECT 'devolucion', count(*)::int FROM hermes_orders o WHERE o.company_id = $1 ${dates} AND ${RETURN} AND o.return_received_at IS NULL
-                UNION ALL SELECT 'rectificada', count(*)::int FROM hermes_orders o WHERE o.company_id = $1 ${dates} AND o.return_received_at IS NOT NULL`, base),
+                UNION ALL SELECT 'rectificada', count(*)::int FROM hermes_orders o WHERE o.company_id = $1 ${dates} AND o.return_received_at IS NOT NULL
+                UNION ALL SELECT 'novedad', count(*)::int FROM hermes_orders o WHERE o.company_id = $1 ${dates} AND ${NOVELTY}`, base),
       db.query(`SELECT ${STAGE} AS stage, count(*)::int AS n FROM hermes_orders o WHERE o.company_id = $1 ${dates} AND o.operator_ref <> '' GROUP BY 1`, base),
     ]);
     return { serverTime: new Date(), chats: rows.rows, counts: Object.fromEntries(counts.rows.map((c) => [c.ball, c.n])), stages: Object.fromEntries(stages.rows.filter((c) => c.stage).map((c) => [c.stage, c.n])) };

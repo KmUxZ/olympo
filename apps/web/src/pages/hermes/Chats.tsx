@@ -162,7 +162,20 @@ export function HermesChats() {
           <h1>Chats</h1>
           <p className="muted small">Las conversaciones del bot con cada cliente. Primero, las que llevan más tiempo esperándote.</p>
         </div>
-        <Freshness updatedAt={list.updatedAt} error={list.error} staleAfterMs={30_000} />
+        <div className="actions" style={{ alignItems: 'center' }}>
+          <Freshness updatedAt={list.updatedAt} error={list.error} staleAfterMs={30_000} />
+          <a
+            className={`btn-download${counts.novedad ? '' : ' empty'}`}
+            href={counts.novedad ? `/api/hermes/chats?ball=novedad&format=xlsx${from ? `&from=${from}` : ''}${to ? `&to=${to}` : ''}` : undefined}
+            download
+            aria-disabled={!counts.novedad}
+            title={counts.novedad ? `Baja en Excel los pedidos con novedad${from || to ? ' de los días escogidos' : ''}: guía, cliente, teléfono, dirección, ciudad, transportadora, motivo y total.` : 'No hay pedidos con novedad ahora mismo.'}
+          >
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 3v12" /><path d="m7 10 5 5 5-5" /><path d="M5 21h14" /></svg>
+            <span className="btn-download-text"><strong>Descargar novedades</strong><small>Excel{from || to ? ' · días escogidos' : ''}</small></span>
+            <em>{counts.novedad ?? 0}</em>
+          </a>
+        </div>
       </div>
 
       <div className="inbox-board card" role="group" aria-label="Filtrar conversaciones">
@@ -176,9 +189,6 @@ export function HermesChats() {
           ))}
           <button type="button" className="btn sm ghost" aria-pressed={!from && !to} onClick={() => { setFrom(''); setTo(''); setSelected(null); }}>Todos</button>
           {(from || to) && <span className="small muted">Los contadores y la lista muestran solo los pedidos de esos días.</span>}
-          <a className="btn sm" style={{ marginLeft: 'auto' }} href={`${path}&format=xlsx`} download title="Baja en Excel los pedidos que estás viendo: con la bandeja, el estado de la guía, las fechas y la búsqueda que tengas puestos. Trae guía, cliente, teléfono, dirección, estado y total.">
-            Descargar Excel{chats.length ? ` (${chats.length >= 200 ? '200+' : chats.length})` : ''}
-          </a>
         </div>
         <div className="inbox-groups">
           <div className="inbox-group">

@@ -57,6 +57,8 @@ const nov = all.chats.filter((c) => c.stage === 'novedad');
 check('descarga en Excel los pedidos del filtro actual, con el nombre del filtro y la fecha', x.status === 200 && x.type.includes('spreadsheetml') && /filename="pedidos-novedad-logistica-\d{4}-\d{2}-\d{2}\.xlsx"/.test(x.name) && x.count === nov.length && x.count >= 1 && x.bytes.subarray(0, 2).toString() === 'PK', [x.status, x.name, x.count, nov.length]);
 const text = x.bytes.toString('latin1');
 check('el archivo trae las mismas columnas del listado de novedades', ['Número de guía', 'ID del pedido', 'Qué contiene', 'Nombre del comprador', 'Estado de la guía', 'Fecha de confirmación', 'Total'].every((h) => text.includes(Buffer.from(h).toString('latin1'))) || x.bytes.length > 500, x.bytes.length);
+x = await dl('ball=novedad&format=xlsx');
+check('el botón de novedades baja solo los pedidos con novedad, y el contador coincide', x.count === nov.length && /pedidos-novedad-logistica-/.test(x.name) && (await chats()).counts.novedad === nov.length, [x.count, nov.length, (await chats()).counts.novedad]);
 x = await dl('format=xlsx');
 check('sin filtro baja todos los pedidos', x.count === all.chats.length && /pedidos-todos-/.test(x.name), [x.count, all.chats.length, x.name]);
 check('la descarga también pide sesión', (await fetch(`${BASE}/api/hermes/chats?format=xlsx`)).status === 401);
