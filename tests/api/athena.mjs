@@ -93,6 +93,8 @@ if (!AI) {
   check('las pruebas van aparte', r.json.conversations.length === 2 && r.json.counts.tests === 2 && r.json.counts.total === 0 && (await call('GET', '/api/athena/conversations', sup)).json.conversations.length === 0, r.json.counts);
   check('las pruebas no crean pedidos en Hermes', (await call('GET', '/api/hermes/orders', sup)).json.orders.length === 0);
   check('cerrar conversación', (await call('POST', `/api/athena/conversations/${id}/close`, sup)).status === 200 && (await conv(id)).conversation.status === 'cerrada');
+  const sw = (await call('GET', '/api/athena/products', sup)).json.products[0];
+  check('el interruptor apaga y enciende un producto sin tocar lo demás', (await call('PATCH', `/api/athena/products/${sw.id}`, sup, { active: false })).json.active === false && (await call('GET', '/api/athena/products', sup)).json.products.find((x) => x.id === sw.id).active === false && (await call('GET', '/api/athena/products', sup)).json.products.find((x) => x.id === sw.id).price === sw.price && (await call('PATCH', `/api/athena/products/${sw.id}`, sup, { active: true })).status === 200 && (await call('PATCH', `/api/athena/products/${sw.id}`, v1, { active: false })).status === 403);
   check('quitar del catálogo', (await call('DELETE', `/api/athena/products/${pid}`, sup)).status === 200 && (await call('GET', '/api/athena/products', sup)).json.products.length === 1);
 } else {
   // ── Modo IA contra la API imitada: herramientas, pedido en Hermes y fallos ──

@@ -139,6 +139,15 @@ export function athenaRoutes(app: FastifyInstance): void {
     await auditBy(req.ctx, { action: 'athena.producto_editado', entityType: 'producto', entityId: id, summary: `Editó «${b.name}» en el catálogo de Athena (precio ${b.price})` });
     return { ok: true };
   });
+  /** Encender o apagar un producto sin tocar el resto: apagado, Athena no lo ofrece ni lo menciona. */
+  app.patch('/api/athena/products/:id', guard('admin', 'supervisor'), async (req) => {
+    const { id } = parse(idParam, req.params);
+    const b = parse(z.object({ active: z.boolean() }), req.body);
+    const r = await db.query(`UPDATE athena_products SET active = $3 WHERE id = $1 AND company_id = $2 RETURNING name`, [id, req.ctx.companyId, b.active]);
+    if (!r.rows.length) throw notFound('Producto no encontrado.');
+    await auditBy(req.ctx, { action: 'athena.producto_estado', entityType: 'producto', entityId: id, summary: `${b.active ? 'Encendió' : 'Apagó'} el producto «${r.rows[0].name}» en Athena` });
+    return { ok: true, active: b.active };
+  });
   app.delete('/api/athena/products/:id', guard('admin', 'supervisor'), async (req) => {
     const { id } = parse(idParam, req.params);
     const r = await db.query(`DELETE FROM athena_products WHERE id = $1 AND company_id = $2 RETURNING name`, [id, req.ctx.companyId]);

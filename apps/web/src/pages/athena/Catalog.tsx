@@ -16,6 +16,20 @@ export function AthenaCatalog() {
   const list = products.data?.products ?? [];
   const items = faqs.data?.items ?? [];
 
+  const [toggling, setToggling] = useState<string | null>(null);
+  async function toggle(p: Product, active: boolean) {
+    setToggling(p.id);
+    setError(null);
+    try {
+      await api('PATCH', `/api/athena/products/${p.id}`, { active });
+      await products.reload();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setToggling(null);
+    }
+  }
+
   async function remove(path: string, label: string, reload: () => Promise<unknown>) {
     if (!window.confirm(`¿Quitar ${label}? Athena dejará de usarlo.`)) return;
     setError(null);
@@ -49,7 +63,13 @@ export function AthenaCatalog() {
                     <td style={{ maxWidth: 380 }}><strong>{p.name}</strong><span className="sub">{p.description || 'Sin descripción'}</span><span className="sub">{p.images.length ? `${p.images.length} foto${p.images.length === 1 ? '' : 's'}` : 'Sin fotos'}{p.adLinks?.length ? ` · ${p.adLinks.length} anuncio${p.adLinks.length === 1 ? '' : 's'}` : ''}</span></td>
                     <td className="nowrap">{money(p.price)}</td>
                     <td style={{ maxWidth: 260 }}>{p.offers || <span className="muted">—</span>}</td>
-                    <td>{p.active ? <Badge tone="ok">Athena lo ofrece</Badge> : <Badge>Oculto</Badge>}</td>
+                    <td>
+                      <label className="switch" title={p.active ? 'Encendido: Athena lo ofrece. Toca para apagarlo.' : 'Apagado: Athena no lo ofrece ni lo menciona. Toca para encenderlo.'}>
+                        <input type="checkbox" role="switch" checked={p.active} disabled={toggling === p.id} onChange={(e) => void toggle(p, e.target.checked)} aria-label={`Athena ofrece ${p.name}`} />
+                        <span className="switch-track" aria-hidden="true" />
+                        <span className="switch-label">{p.active ? 'Encendido' : 'Apagado'}</span>
+                      </label>
+                    </td>
                     <td className="nowrap"><button className="btn sm" onClick={() => setProduct(p)}>Editar</button> <button className="btn sm ghost" onClick={() => void remove(`/api/athena/products/${p.id}`, `«${p.name}»`, products.reload)}>Quitar</button></td>
                   </tr>
                 ))}
