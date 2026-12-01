@@ -35,6 +35,7 @@ createServer((req, res) => {
     if (m[5] === 'unread') return reply(200, { success: true });
     if (req.method === 'GET') return reply(200, { success: true, messages: convs[conv] ?? [] });
     const body = JSON.parse(Buffer.concat(chunks).toString() || '{}');
+    if (conv.endsWith('573008887766') && body.message) return reply(200, { success: false, message_code: 'outside_24h_window' });
     const id = `out_${++seq}`;
     sent.push({ page: m[2], conv, id, ...body });
     (convs[conv] ??= []).unshift({ id: `eco_${seq}`, message: body.message ?? '(plantilla)', inserted_at: stamp(), from: { id: m[2], admin_name: 'Public API' } });
@@ -179,6 +180,34 @@ broken[A] = false;
 await poll();
 h = await health();
 check('cuando la línea vuelve a leerse, el aviso se quita solo', h.lines.length === 0 && h.warnings.length === 0, h);
+
+// ── Avisos por WhatsApp ──
+const toPhone = (digits) => sent.filter((x) => x.conv.endsWith(digits));
+// En esta prueba una línea cuenta como caída a los 2 segundos sin leerse: se lee justo antes de revisar los avisos.
+const checkAlerts = async () => { await poll(); return call('POST', '/api/athena/alerts/check', adm, {}); };
+check('solo el administrador configura los avisos, y sin números no hay prueba que enviar', (await call('PUT', '/api/athena/alerts', sup, { phones: ['3009998877'] })).status === 403 && (await call('POST', '/api/athena/alerts/test', adm, {})).json.error?.code === 'sin_numeros');
+r = await call('PUT', '/api/athena/alerts', adm, { phones: ['300 999 8877', '3008887766', '300 999 8877'], lineId: LA, templateId: '' });
+check('guarda los números de aviso sin repetir', r.status === 200 && r.json.phones.length === 2 && r.json.lineId === LA, r.json);
+r = await call('POST', '/api/athena/alerts/test', adm, {});
+check('la prueba llega al número que tiene la ventana de 24 horas abierta y dice a cuál no', r.status === 200 && r.json.sent === 1 && r.json.failed === 1 && toPhone('573009998877').length === 1 && toPhone('573009998877')[0].message.startsWith('OLYMPO · Athena') && toPhone('573008887766').length === 0, [r.json, sent.slice(-3)]);
+await call('PUT', '/api/athena/alerts', adm, { phones: ['3009998877', '3008887766'], lineId: LA, templateId: 'tpl_alerta' });
+check('sin nada que avisar, no escribe', (await checkAlerts()).json.sent === 0 && toPhone('573009998877').length === 1);
+await call('PUT', '/api/athena/settings', adm, { ...SETTINGS, dailyBudgetUsd: 10 });
+r = await checkAlerts();
+const tpl = toPhone('573008887766');
+check('al alcanzarse el límite de gasto avisa por WhatsApp: con texto si se puede y, si no, con la plantilla', r.json.sent === 1 && toPhone('573009998877').at(-1).message.includes('Se alcanzó el límite de gasto') && tpl.length === 1 && tpl[0].template_id === 'tpl_alerta' && tpl[0].template_params.BODY_PARAMS.mensaje.includes('Se alcanzó el límite de gasto'), [r.json, tpl]);
+const afterAlert = sent.length;
+r = await checkAlerts();
+check('no repite el mismo aviso mientras siga igual', r.json.sent === 0 && sent.length === afterAlert, [r.json, afterAlert, sent.slice(afterAlert - 2)]);
+write(`${A}_573009998877`, 'ok, ya lo reviso');
+await poll();
+check('si el dueño responde al aviso por esa línea, Athena no lo atiende como cliente', athenaTo(`${A}_573009998877`).length === 0 && !(await inbox()).some((c) => c.phone.endsWith('3009998877')), [athenaTo(`${A}_573009998877`), (await inbox()).filter((c) => c.phone.endsWith('3009998877')), (await inbox('?view=sombra')).filter((c) => c.phone.endsWith('3009998877'))]);
+await call('PUT', '/api/athena/settings', adm, { ...SETTINGS, dailyBudgetUsd: 0 });
+await checkAlerts();
+await call('PUT', '/api/athena/settings', adm, { ...SETTINGS, dailyBudgetUsd: 10 });
+check('si el problema se resuelve y vuelve a pasar, avisa otra vez', (await checkAlerts()).json.sent === 1 && sent.length === afterAlert + 2);
+await call('PUT', '/api/athena/settings', adm, { ...SETTINGS, dailyBudgetUsd: 0 });
+await call('PUT', '/api/athena/alerts', adm, { phones: [], lineId: null, templateId: '' });
 
 // ── Varios chats a la vez en la misma línea ──
 const many = [11, 12, 13, 14, 15, 16].map((n) => `${A}_5730011100${n}`);

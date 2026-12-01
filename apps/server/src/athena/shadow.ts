@@ -7,6 +7,7 @@ import * as pancake from '../hermes/pancake.ts';
 import { aiReady } from './brain.ts';
 import * as engine from './engine.ts';
 import { localParts } from '../core/time.ts';
+import { alertConfig } from './alerts.ts';
 
 const MAX_CONVERSATIONS_PER_RUN = 120;
 /** Al encender Athena en vivo también toma los chats de este rato hacia atrás que nadie del equipo ha respondido. */
@@ -157,8 +158,25 @@ async function pollOnce(s: ShadowRow): Promise<PollResult> {
   return { conversations, suggestions, status: 'ok' };
 }
 
+/** Números a los que se les mandan los avisos: son del equipo, así que sus chats no se atienden como clientes. Se recuerda un minuto. */
+const teamPhones = new Map<string, { at: number; phones: Set<string> }>();
+/** Al cambiar los números de aviso se olvida lo recordado, para que apliquen de inmediato. */
+export function forgetTeamPhones(companyId: string): void {
+  teamPhones.delete(companyId);
+}
+async function isTeamPhone(companyId: string, externalId: string): Promise<boolean> {
+  let known = teamPhones.get(companyId);
+  if (!known || Date.now() - known.at > 60_000) {
+    const cfg = await alertConfig(companyId).catch(() => ({ phones: [] as string[] }));
+    known = { at: Date.now(), phones: new Set(cfg.phones.map((p) => { const d = p.replace(/\D/g, ''); return d.length === 10 ? `57${d}` : d; })) };
+    teamPhones.set(companyId, known);
+  }
+  return known.phones.has(pancake.phoneOf(externalId));
+}
+
 /** Trae los mensajes nuevos de una conversación y prepara las respuestas. `null` = la conversación no entra en la sombra. */
 async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string, adopting = false): Promise<number | null> {
+  if (!adopting && (await isTeamPhone(s.company_id, externalId))) return null;
   const messages = await pancake.listMessages(ch, externalId);
   if (!messages?.length) return null;
   // Pancake entrega primero lo más reciente; al ordenar por hora, los mensajes del mismo instante (una ráfaga de fotos)

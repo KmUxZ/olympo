@@ -11,6 +11,7 @@ import { FormError, isFormUrl, resolveFormId } from './gforms.ts';
 import * as engine from './engine.ts';
 import * as shadow from './shadow.ts';
 import { healthOf } from './health.ts';
+import * as alerts from './alerts.ts';
 import * as pancake from '../hermes/pancake.ts';
 import { encryptSecret } from '../core/secrets.ts';
 
@@ -258,6 +259,37 @@ export function athenaRoutes(app: FastifyInstance): void {
 
   // ───────── Salud: gasto de la IA y líneas caídas ─────────
   app.get('/api/athena/health', guard('admin', 'supervisor'), async (req) => healthOf(req.ctx.companyId));
+
+  // ───────── Avisos por WhatsApp ─────────
+  const alertsState = async (companyId: string) => { const c = await alerts.alertConfig(companyId); return { phones: c.phones, lineId: c.lineId, templateId: c.templateId, status: c.status }; };
+  app.get('/api/athena/alerts', guard('admin', 'supervisor'), async (req) => alertsState(req.ctx.companyId));
+  app.put('/api/athena/alerts', guard('admin'), async (req) => {
+    const b = parse(z.object({
+      phones: z.array(z.string().trim().regex(/^\+?[\d\s-]{10,18}$/, 'escribe el celular con 10 dígitos')).max(5),
+      lineId: z.uuid().nullable().default(null),
+      templateId: z.string().trim().max(120).default(''),
+    }), req.body);
+    const phones = [...new Set(b.phones.map((p) => p.replace(/\D/g, '')).filter((p) => p.length >= 10))];
+    if (b.lineId && !(await db.query(`SELECT 1 FROM athena_lines WHERE id = $1 AND company_id = $2`, [b.lineId, req.ctx.companyId])).rows.length) throw badRequest('Esa línea ya no existe.', 'linea_no_existe');
+    await db.query(
+      `INSERT INTO athena_settings (company_id, alert_phones, alert_line_id, alert_template_id) VALUES ($1, $2::jsonb, $3, $4)
+       ON CONFLICT (company_id) DO UPDATE SET alert_phones = $2::jsonb, alert_line_id = $3, alert_template_id = $4, alert_state = '{}'::jsonb`,
+      [req.ctx.companyId, JSON.stringify(phones), b.lineId, b.templateId],
+    );
+    shadow.forgetTeamPhones(req.ctx.companyId);
+    await auditBy(req.ctx, { action: 'athena.avisos', entityType: 'empresa', entityId: req.ctx.companyId, summary: phones.length ? `Dejó ${phones.length} número(s) para los avisos de Athena por WhatsApp` : 'Quitó los avisos de Athena por WhatsApp' });
+    return alertsState(req.ctx.companyId);
+  });
+  /** Manda un mensaje de prueba a los números de aviso, para confirmar que llega. */
+  app.post('/api/athena/alerts/test', guard('admin'), async (req) => {
+    const cfg = await alerts.alertConfig(req.ctx.companyId);
+    if (!cfg.phones.length) throw badRequest('Primero guarda al menos un número.', 'sin_numeros');
+    const res = await alerts.notify(req.ctx.companyId, 'Mensaje de prueba: así te van a llegar los avisos cuando una línea se caiga o se alcance el límite de gasto.', cfg);
+    if (!res.sent) throw badRequest(`No llegó a ningún número. ${res.error} Si nadie le ha escrito a esa línea en las últimas 24 horas, WhatsApp solo deja enviar con una plantilla aprobada.`, 'no_llego');
+    return res;
+  });
+  /** Revisa ahora si hay algo que avisar, sin esperar al minuto. */
+  app.post('/api/athena/alerts/check', guard('admin'), async (req) => ({ sent: await alerts.checkCompany(req.ctx.companyId), ...(await alertsState(req.ctx.companyId)) }));
 
   // ───────── Líneas de WhatsApp ─────────
   // Cada línea es una página de Pancake con su conexión, su modo (sombra o en vivo) y lo que vende.

@@ -6,6 +6,7 @@ import { evaluateAlarms } from './alarms.ts';
 import { deliverQueued, runReminders } from '../hermes/bot.ts';
 import { dispatchLinkedGuides } from '../hermes/hoko.ts';
 import { LIVE_BACKLOG_MS, pollLive, pollShadow } from '../athena/shadow.ts';
+import { sendAlerts } from '../athena/alerts.ts';
 import { pollInbound } from '../hermes/inbound.ts';
 
 /**
@@ -79,6 +80,7 @@ export function startJobs(log: { error: (o: unknown, msg?: string) => void }): (
     setInterval(safe('guías pendientes de Hermes', dispatchLinkedGuides), 60_000),
     setInterval(safe('sombra de Athena', pollShadow), 60_000),
     setInterval(safe('Athena en vivo', pollLive), 15_000),
+    setInterval(safe('avisos de Athena', sendAlerts), 60_000),
     setInterval(safe('cola de envíos de Hermes', deliverQueued), 5_000),
     setInterval(safe('consulta de mensajes de Hermes', pollInbound), 60_000),
   ];

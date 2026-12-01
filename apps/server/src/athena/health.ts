@@ -29,6 +29,8 @@ export interface Health {
   overBudget: boolean;
   lines: { id: string; name: string; problem: string }[];
   warnings: string[];
+  /** Los mismos avisos con una clave fija cada uno, para saber cuáles ya se enviaron. */
+  alerts: { key: string; text: string }[];
 }
 
 export async function spendOf(companyId: string): Promise<{ spendTodayUsd: number; budgetUsd: number; overBudget: boolean }> {
@@ -61,8 +63,11 @@ export async function healthOf(companyId: string): Promise<Health> {
     else if (l.unread_for !== null && l.unread_for >= limit) lines.push({ id: l.id, name: label, problem: `La línea «${label}» lleva ${mins(l.unread_for)} sin leerse${l.live ? ': Athena no está respondiendo ahí' : ''}.` });
   }
   const warnings = lines.map((l) => l.problem);
+  const alerts = lines.map((l) => ({ key: `linea:${l.id}`, text: l.problem }));
   const money = (n: number) => `US$${n.toFixed(2)}`;
+  const before = warnings.length;
   if (spend.overBudget) warnings.unshift(`Se alcanzó el límite de gasto de la IA de hoy (${money(spend.spendTodayUsd)} de ${money(spend.budgetUsd)}): Athena dejó de responder y pasa los chats a una persona hasta mañana. Puedes subir el límite en Ajustes de Athena → Ventas y pedidos.`);
   else if (spend.budgetUsd > 0 && spend.spendTodayUsd >= spend.budgetUsd * 0.8) warnings.unshift(`La IA va en ${money(spend.spendTodayUsd)} de los ${money(spend.budgetUsd)} del límite de hoy. Al llegar al límite Athena deja de responder.`);
-  return { ...spend, lines, warnings };
+  if (warnings.length > before) alerts.unshift({ key: spend.overBudget ? 'gasto:limite' : 'gasto:80', text: warnings[0] });
+  return { ...spend, lines, warnings, alerts };
 }

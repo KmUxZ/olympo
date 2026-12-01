@@ -81,6 +81,7 @@ export function AthenaSettings() {
       </div>
 
       <LinesSection canEdit={canEdit} pages={forms.data?.pages ?? []} />
+      <AlertsCard canEdit={canEdit} lines={lineList.data?.lines ?? []} />
       </div>
 
       <form className="card card-pad stack" onSubmit={save} noValidate hidden={tab === 'operacion'}>
@@ -309,5 +310,74 @@ function LineCard({ line, problem, canEdit, pages, open, onChanged, onCancel }: 
         ) : <div className="alert info" role="status">Solo el administrador puede cambiar las líneas.</div>}
       </div>
     </details>
+  );
+}
+
+/** Avisos por WhatsApp: a quién se le escribe cuando una línea se cae o se alcanza el límite de gasto. */
+function AlertsCard({ canEdit, lines }: { canEdit: boolean; lines: Line[] }) {
+  const state = useApi<{ phones: string[]; lineId: string | null; templateId: string; status: string }>('/api/athena/alerts');
+  const [phones, setPhones] = useState('');
+  const [lineId, setLineId] = useState('');
+  const [templateId, setTemplateId] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const s = state.data;
+  useEffect(() => {
+    if (s) { setPhones(s.phones.join(', ')); setLineId(s.lineId ?? ''); setTemplateId(s.templateId); }
+  }, [s]);
+  if (!s) return state.error ? <ErrorNote error={state.error} /> : null;
+
+  async function run(action: () => Promise<unknown>, done: string) {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await action();
+      setNotice(done);
+      await state.reload();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  const body = () => ({ phones: phones.split(/[,;\n]+/).map((p) => p.trim()).filter(Boolean), lineId: lineId || null, templateId: templateId.trim() });
+
+  return (
+    <div className="card card-pad stack">
+      <div className="row"><h3 className="grow">Avisos por WhatsApp</h3>{s.phones.length ? <Badge tone="ok">{s.phones.length} número{s.phones.length === 1 ? '' : 's'}</Badge> : <Badge tone="plain">Sin configurar</Badge>}</div>
+      <p className="small muted" style={{ margin: 0 }}>
+        Athena te escribe cuando <strong>una línea deja de leerse</strong> o cuando se llega al <strong>límite de gasto</strong> de la IA (aviso al 80 % y al 100 %). Mientras el problema siga, lo repite cada 3 horas.
+        Los números que pongas aquí son del equipo: si escriben a una línea, Athena no les responde como a un cliente.
+      </p>
+      <ErrorNote error={error} />
+      {notice && <div className="alert ok" role="status">{notice}</div>}
+      <fieldset disabled={!canEdit || busy} className="stack" style={{ border: 0, padding: 0, margin: 0 }}>
+        <div className="row" style={{ flexWrap: 'wrap', alignItems: 'flex-start' }}>
+          <div className="grow"><Field label="Celulares que reciben los avisos" hint="Hasta 5, separados por coma. Ej.: 3001234567, 3109876543"><input value={phones} onChange={(e) => setPhones(e.target.value)} placeholder="3001234567" /></Field></div>
+          <div className="grow">
+            <Field label="Línea desde la que se envían" hint="Si esa línea es la que se cayó, Athena lo intenta por otra.">
+              <select value={lineId} onChange={(e) => setLineId(e.target.value)}>
+                <option value="">La primera que funcione</option>
+                {lines.map((l) => <option key={l.id} value={l.id}>{l.name || l.pageId}</option>)}
+              </select>
+            </Field>
+          </div>
+          <div className="grow"><Field label="Plantilla aprobada (opcional)" hint="El identificador de una plantilla de esa línea con una variable llamada «mensaje»."><input maxLength={120} value={templateId} onChange={(e) => setTemplateId(e.target.value)} /></Field></div>
+        </div>
+      </fieldset>
+      <div className="alert info" role="status">
+        <strong>Regla de WhatsApp:</strong> una línea de empresa solo puede mandarte texto libre si tú le escribiste en las últimas 24 horas. Para que el aviso llegue siempre, hay dos caminos:
+        crear en Pancake una plantilla aprobada con una variable <code>mensaje</code> y pegar aquí su identificador (lo seguro), o escribirle un «hola» a esa línea una vez al día desde tu celular.
+      </div>
+      {s.status && <p className="small" style={{ margin: 0 }}>{s.status}</p>}
+      {canEdit ? (
+        <div className="actions">
+          <button type="button" className="btn primary" disabled={busy} onClick={() => void run(() => api('PUT', '/api/athena/alerts', body()), 'Avisos guardados.')}>Guardar avisos</button>
+          <button type="button" className="btn" disabled={busy || !s.phones.length} onClick={() => void run(() => api('POST', '/api/athena/alerts/test', {}), 'Mensaje de prueba enviado. Revisa tu WhatsApp.')}>Enviar una prueba</button>
+        </div>
+      ) : <div className="alert info" role="status">Solo el administrador puede cambiar los avisos.</div>}
+    </div>
   );
 }
