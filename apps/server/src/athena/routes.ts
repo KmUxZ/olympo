@@ -344,6 +344,15 @@ export function athenaRoutes(app: FastifyInstance): void {
     return { ok: true };
   });
 
+  /** Darle una indicación a Athena en una conversación: la cumple ya y le escribe al cliente. */
+  app.post('/api/athena/conversations/:id/instruct', guard('admin', 'supervisor'), async (req) => {
+    const { id } = parse(idParam, req.params);
+    const b = parse(z.object({ text: z.string().trim().min(5).max(600) }), req.body);
+    const res = await engine.instruct(req.ctx.companyId, id, b.text, req.ctx.name);
+    if (!res.ok) throw badRequest(res.error ?? 'No se pudo.', 'indicacion_fallida');
+    return res;
+  });
+
   /** Tomar la conversación (Athena se calla) o devolvérsela a Athena. */
   app.post('/api/athena/conversations/:id/takeover', guard('admin', 'supervisor'), async (req) => {
     const { id } = parse(idParam, req.params);

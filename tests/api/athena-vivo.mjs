@@ -76,6 +76,7 @@ createServer((req, res) => {
     res.setHeader('content-type', 'application/json');
     if (Array.isArray(last.content) && last.content[0]?.type === 'tool_result') return res.end(JSON.stringify(msg([{ type: 'text', text: `RESULTADO: ${last.content[0].content}` }], 'end_turn')));
     const said = b.messages.filter((x) => x.role === 'user' && typeof x.content === 'string' && !x.content.startsWith('<estado>')).at(-1)?.content ?? '';
+    if (typeof last.content === 'string' && last.content.includes('Indicación del equipo') && /registra la venta/i.test(last.content)) return res.end(JSON.stringify(tool('crear_pedido', {})));
     if (/despacio/i.test(said)) await wait(1500);
     const out = /^s[ií]$/i.test(said.trim()) ? tool('crear_pedido', {})
       : /nota interna/i.test(said) ? msg([{ type: 'text', text: 'Hola, bienvenido 😊\n¿En qué ciudad te ubicas? 📍\n\n---\n\nNota para el equipo: por error llamé a pasar_a_humano con un motivo inválido, así que la conversación quedó transferida.' }], 'end_turn')
@@ -272,6 +273,15 @@ check('fuera del horario, un chat nuevo queda en sombra y no se le escribe', sen
 write(C3, 'y el envío?', null);
 await poll();
 check('pero los chats que ya venía atendiendo los sigue atendiendo', sentTo(C3).length === 2, sentTo(C3));
+
+// ── Indicación del equipo ──
+const c3 = await byPhone('3001114455');
+const sentC3b = sentTo(C3).length;
+check('la vendedora no puede darle indicaciones a Athena', (await call('POST', `/api/athena/conversations/${c3.id}/instruct`, v1, { text: 'Registra la venta ya' })).status === 403);
+r = await call('POST', `/api/athena/conversations/${c3.id}/instruct`, sup, { text: 'Registra la venta ya con los datos que tienes' });
+d = await conv(c3.id);
+check('con una indicación del equipo, Athena actúa de una vez y le escribe al cliente sin esperar a que él escriba', r.status === 200 && sentTo(C3).length === sentC3b + 1 && sentTo(C3).at(-1).message.startsWith('RESULTADO: No se puede crear todavía') && d.messages.some((m) => m.role === 'sistema' && m.body.includes('le indicó a Athena: Registra la venta ya')), [r.json, sentTo(C3).slice(sentC3b)]);
+check('y no se le puede indicar nada en un chat que lleva una persona', (await call('POST', `/api/athena/conversations/${c2.id}/takeover`, sup, { human: true })).status === 200 && (await call('POST', `/api/athena/conversations/${c2.id}/instruct`, sup, { text: 'Registra la venta ya' })).json.error?.code === 'indicacion_fallida');
 
 // ── Lo que no es para el cliente no le llega ──
 write(C3, 'prueba de nota interna', null);

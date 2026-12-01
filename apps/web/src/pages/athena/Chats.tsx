@@ -224,6 +224,13 @@ function Thread({ id, agent, onChanged }: { id: string; agent: string; onChanged
           <textarea aria-label="Escribir al cliente" value={text} onChange={(e) => setText(e.target.value)} placeholder={`Escribe como ${agent.split(' ')[0]}. Al enviar tomas la conversación y Athena deja de responder aquí.`} maxLength={1500} rows={2} />
           <button className="btn primary" disabled={busy || !text.trim()}>Enviar</button>
         </form>}
+        {!c.isShadow && c.status === 'bot' && (
+          <div className="actions" style={{ padding: '6px 12px', gap: 6, flexWrap: 'wrap' }}>
+            <span className="xs muted">Indicarle a Athena:</span>
+            <button type="button" className="btn sm" disabled={busy} title="Athena registra la venta ahora con los datos que ya tiene, a domicilio, y le confirma al cliente. No espera a que el cliente vuelva a escribir." onClick={() => { if (window.confirm('Athena va a registrar la venta ahora con los datos que ya tiene y a confirmársela al cliente. ¿Seguimos?')) void run(() => api('POST', `/api/athena/conversations/${id}/instruct`, { text: 'Registra la venta ya con los datos que tienes, con envío a domicilio a la dirección que dio, y mándale al cliente el resumen como confirmación. No le hagas más preguntas salvo que falte un dato indispensable.' })); }}>Registrar la venta ya</button>
+            <button type="button" className="btn sm ghost" disabled={busy} title="Escríbele a Athena qué hacer en este chat." onClick={() => { const t = window.prompt('¿Qué debe hacer Athena en este chat? (El cliente no ve esta indicación.)'); if (t?.trim()) void run(() => api('POST', `/api/athena/conversations/${id}/instruct`, { text: t.trim() })); }}>Otra indicación…</button>
+          </div>
+        )}
         {c.isTest && (
           <div className="sim">
             <strong className="xs">Prueba · escribe lo que diría el cliente</strong>

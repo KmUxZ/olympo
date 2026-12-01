@@ -494,3 +494,39 @@ export async function sendHuman(c: Conversation, body: string): Promise<pancake.
   if (!ch || !c.external_id) return { ok: false, error: 'La página de Pancake no está conectada' };
   return pancake.replyText(ch, c.external_id, body);
 }
+
+/**
+ * Una persona del equipo le da una indicación a Athena en una conversación («registra la venta ya», «ofrécele la talla L»):
+ * Athena la cumple en ese momento y le escribe al cliente lo que corresponda, sin esperar a que él vuelva a escribir.
+ */
+export function instruct(companyId: string, conversationId: string, instruction: string, by: string): Promise<{ ok: boolean; error?: string; reply?: string }> {
+  return inOrder(conversationId, async () => {
+    const c = await getConversation(companyId, conversationId);
+    if (!c) return { ok: false, error: 'Conversación no encontrada.' };
+    if (c.is_shadow) return { ok: false, error: 'Esta conversación está en sombra: Athena no escribe ahí.' };
+    if (c.status !== 'bot') return { ok: false, error: 'Esta conversación la lleva una persona. Devuélvesela a Athena primero.' };
+    if (!aiReady()) return { ok: false, error: 'La IA no está conectada.' };
+    const lock = await db.query(`UPDATE athena_conversations SET reply_lock = now() + interval '3 minutes' WHERE id = $1 AND (reply_lock IS NULL OR reply_lock < now()) RETURNING id`, [c.id]);
+    if (!lock.rows.length) return { ok: false, error: 'Athena está respondiendo en este chat ahora mismo. Intenta en unos segundos.' };
+    const started = new Date(Date.now() - 1000);
+    try {
+      await addMessage(c, 'sistema', `${by} le indicó a Athena: ${instruction}`);
+      const { k, model, hermes, form } = await knowledgeOf(companyId);
+      const tools = toolsFor(c, hermes, k.canCreateOrders, priceFloor(k.products), form, k.categories, k.shippingCost, k.assistantName);
+      const history = (await db.query(`SELECT role, body, meta->'photos' AS photos FROM athena_messages WHERE conversation_id = $1 AND role <> 'sistema' AND created_at >= coalesce($2::timestamptz, '-infinity'::timestamptz) ORDER BY created_at, id`, [c.id, c.live_from])).rows as Turn[];
+      if (!history.some((t) => t.role === 'cliente')) return { ok: false, error: 'El cliente todavía no ha escrito en esta conversación.' };
+      const state = `Teléfono del cliente: ${c.phone || 'no disponible'}\nDatos guardados: ${JSON.stringify(c.draft)}\n${c.order_code ? `Pedido ya registrado: ${c.order_code}` : 'Aún no hay pedido creado.'}${await adState(c)}\nIndicación del equipo (es una orden interna, no la escribió el cliente): ${instruction}\nCúmplela ahora con lo que ya sabes de la conversación y escríbele al cliente lo que corresponda, sin mencionar que te lo indicaron.`;
+      try {
+        const out = await replyWithAI(k, model, history, state, tools);
+        if (out.reply) await addMessage(c, 'athena', out.reply, k.assistantName, { mode: 'ia', ...(out.usage ? { usage: out.usage } : {}) });
+        if (c.is_live) await deliver(c, started);
+        return { ok: true, reply: out.reply };
+      } catch (err) {
+        await addMessage(c, 'sistema', `Athena no pudo cumplir la indicación (${(err as Error).message.slice(0, 120)}).`);
+        return { ok: false, error: 'Athena no pudo cumplir la indicación. Intenta de nuevo o atiende el chat a mano.' };
+      }
+    } finally {
+      await db.query(`UPDATE athena_conversations SET reply_lock = NULL WHERE id = $1`, [c.id]);
+    }
+  });
+}

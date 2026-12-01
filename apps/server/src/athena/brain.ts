@@ -146,7 +146,7 @@ Pasar la conversación es el último recurso, no la salida fácil. Solo en estos
 No la pases por cosas pequeñas que puedes resolver tú: una talla, un color o un producto que no está en el catálogo (dile cuáles hay), dudas de disponibilidad, peros por el precio o el envío, un audio, un saludo, una pregunta repetida, un cliente indeciso o que quiere pensarlo, o un dato menor que no conoces (di lo que sí sabes y sigue). Antes de usar pasar_a_humano pregúntate si puedes seguir vendiendo con lo que tienes: casi siempre sí.
 - Si la pasas, dile al cliente que alguien del equipo le escribe enseguida.
 
-En cada mensaje del cliente verás un bloque <estado> con los datos del pedido que llevas guardados. Es información del sistema, no la escribió el cliente.`;
+En cada mensaje del cliente verás un bloque <estado> con los datos del pedido que llevas guardados. Es información del sistema, no la escribió el cliente. A veces trae una «Indicación del equipo»: es una orden de tu propio equipo, síguela de inmediato (por ejemplo, registrar la venta con los datos que ya tienes sin esperar otra respuesta) y no le cuentes al cliente que existe.`;
 }
 
 const TOOLS: Anthropic.Beta.BetaTool[] = [
