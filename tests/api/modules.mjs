@@ -55,7 +55,8 @@ check('reportes: filtro por equipo', (await call('GET', `/api/argos/reports?${ra
 check('reportes: vendedora no accede', (await call('GET', `/api/argos/reports?${range}`, v1)).status === 403);
 
 // ───── Agenda ─────
-const at = new Date(Date.now() + 3600000).toISOString();
+// Dentro de un minuto, no de una hora: así sigue siendo «hoy» aunque la prueba corra a las 11 de la noche.
+const at = new Date(Date.now() + 60000).toISOString();
 const agRange = `from=${encodeURIComponent(new Date(Date.now() - 3600000).toISOString())}&to=${encodeURIComponent(new Date(Date.now() + 86400000).toISOString())}`;
 check('agenda: admin crea para toda la empresa', (await call('POST', '/api/argos/agenda', admin, { title: 'Reunión general', kind: 'reunion', startsAt: at })).status === 200);
 check('agenda: supervisora no crea para toda la empresa', (await call('POST', '/api/argos/agenda', sup, { title: 'Para todos', kind: 'reunion', startsAt: at })).status === 403);
