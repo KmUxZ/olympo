@@ -259,7 +259,7 @@ function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: n
       await addMessage(c, 'sistema', `Athena creó el pedido ${res.code} en Hermes.`);
       return `Pedido ${res.code} creado. Avísale al cliente que recibirá un mensaje de confirmación del área de despachos.`;
     },
-    async enviar_fotos(product) {
+    async enviar_fotos(product, again = false) {
       const wanted = plainName(product);
       const { rows } = await db.query<{ name: string; id: string }>(
         `SELECT p.name, i.id FROM athena_products p JOIN athena_images i ON i.product_id = p.id WHERE p.company_id = $1 AND p.active ORDER BY p.created_at, i.created_at`,
@@ -268,8 +268,9 @@ function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: n
       const names = [...new Set(rows.map((r) => r.name))];
       const name = names.find((n) => plainName(n) === wanted) ?? names.find((n) => wanted && (plainName(n).includes(wanted) || wanted.includes(plainName(n))));
       if (!name) return 'Ese producto no tiene fotos cargadas. No digas que las enviaste: descríbelo con lo que está escrito en el catálogo.';
-      const sent = await db.query(`SELECT 1 FROM athena_messages WHERE conversation_id = $1 AND meta->>'product' = $2 LIMIT 1`, [c.id, name]);
-      if (sent.rows.length) return `Ya le enviaste las fotos de ${name} en esta conversación. No las mandes otra vez.`;
+      const sent = (await db.query(`SELECT count(*)::int AS n FROM athena_messages WHERE conversation_id = $1 AND meta->>'product' = $2`, [c.id, name])).rows[0].n;
+      // Se repiten solo si el cliente las vuelve a pedir, y como mucho dos veces más.
+      if (sent && (!again || sent >= 3)) return `Ya le enviaste las fotos de ${name} en esta conversación. No las mandes otra vez${again ? '' : ', salvo que el cliente pida verlas de nuevo (repetir en true)'}.`;
       const images = rows.filter((r) => r.name === name).map((r) => r.id);
       await addMessage(c, 'athena', `[${images.length} foto${images.length === 1 ? '' : 's'} de ${name}]`, assistantName, { mode: 'ia', images, product: name, ...(c.is_shadow ? { shadow: true } : {}) });
       return `Se enviaron ${images.length} foto(s) de ${name}. Sigue la conversación sin describirlas una por una.`;
