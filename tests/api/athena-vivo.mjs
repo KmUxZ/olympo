@@ -181,6 +181,18 @@ await poll();
 d = await conv(c2.id);
 check('y su eco no se duplica en la conversación', d.messages.filter((m) => m.body === 'Hola, soy Greycel, ya te atiendo').length === 1, d.messages.map((m) => [m.role, m.body]));
 
+// ── Un cliente antiguo vuelve a escribir ──
+const CV = `${PAGE}_573001119900`;
+write(CV, 'Hola, cuánto valen?', null, new Date(Date.now() - 15 * 86400_000));
+write(CV, 'Paso por aquí porque tenemos un obsequio especial', 'Carolina', new Date(Date.now() - 15 * 86400_000 + 60_000));
+write(CV, '¡Hola! Quiero más información.', null);
+await poll();
+const cv = await byPhone('3001119900', 'bot');
+d = await conv(cv?.id);
+const asked = seen.at(-1).messages.filter((m) => typeof m.content === 'string' && !m.content.startsWith('<estado>')).map((m) => m.content);
+check('a un cliente antiguo que vuelve después de más de un día se le responde como conversación nueva', sentTo(CV).length === 1 && sentTo(CV)[0].message === 'RESPUESTA a: ¡Hola! Quiero más información.' && cv?.isLive === true, [sentTo(CV), cv]);
+check('y lo que se habló hace días no entra como contexto ni queda en la conversación', asked.length === 1 && asked[0] === '¡Hola! Quiero más información.' && !d.messages.some((m) => m.body.includes('obsequio')), [asked, d.messages.map((m) => m.body)]);
+
 // ── Dos lecturas a la vez no duplican la respuesta ──
 const C3 = `${PAGE}_573001114455`;
 write(C3, 'respóndeme despacio', null);

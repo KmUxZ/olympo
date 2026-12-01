@@ -32,6 +32,8 @@ export interface Conversation {
   is_live: boolean;
   /** Identificador de la conversación en Pancake. */
   external_id: string | null;
+  /** En vivo: desde cuándo cuenta la conversación. Lo anterior es de otra ocasión y Athena no lo toma como contexto. */
+  live_from: Date | null;
 }
 interface Draft { nombre?: string; direccion?: string; barrio?: string; ciudad?: string; departamento?: string; productos?: string; total?: number; indicaciones?: string; entrega?: 'domicilio' | 'oficina'; oficina?: string; categoria?: string; celular?: string; celular2?: string }
 
@@ -420,7 +422,7 @@ export function liveReply(companyId: string, conversationId: string, at: Date): 
     try {
       const { k, model, hermes, form } = await knowledgeOf(companyId);
       const tools = toolsFor(c, hermes, k.canCreateOrders, priceFloor(k.products), form, k.categories, k.shippingCost, k.assistantName);
-      const history = (await db.query(`SELECT role, body, meta->'photos' AS photos FROM athena_messages WHERE conversation_id = $1 AND role <> 'sistema' ORDER BY created_at, id`, [c.id])).rows as Turn[];
+      const history = (await db.query(`SELECT role, body, meta->'photos' AS photos FROM athena_messages WHERE conversation_id = $1 AND role <> 'sistema' AND created_at >= coalesce($2::timestamptz, '-infinity'::timestamptz) ORDER BY created_at, id`, [c.id, c.live_from])).rows as Turn[];
       const state = `Teléfono del cliente: ${c.phone || 'no disponible'}\nDatos guardados: ${JSON.stringify(c.draft)}\n${c.order_code ? `Pedido ya registrado: ${c.order_code}` : 'Aún no hay pedido creado.'}${await adState(c)}`;
       let reply = '';
       try {

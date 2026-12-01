@@ -217,7 +217,7 @@ function ShadowCard({ canEdit }: { canEdit: boolean }) {
     <div className="card card-pad stack">
       <div className="row"><h3 className="grow">Athena en vivo</h3>{s.liveEnabled ? <Badge tone="ok">Respondiendo</Badge> : <Badge tone="plain">Apagada</Badge>}</div>
       <p className="small muted" style={{ margin: 0 }}>
-        Athena <strong>les responde de verdad a los clientes</strong> por WhatsApp en la página conectada arriba, manda las fotos y registra las ventas. Toma las conversaciones que empiecen después de encenderla y las de las últimas 2 horas que nadie del equipo haya respondido.
+        Athena <strong>les responde de verdad a los clientes</strong> por WhatsApp en la página conectada arriba, manda las fotos y registra las ventas. Toma las conversaciones que empiecen después de encenderla, las de las últimas 2 horas que nadie del equipo haya respondido, y a los clientes antiguos que vuelvan a escribir después de más de un día.
         Si alguien del equipo responde un chat desde Pancake, Athena se aparta de ese chat. Cuando pasa uno a una persona, lo deja como no leído en Pancake y en «Te esperan».
       </p>
       {!s.enabled && <div className="alert info" role="status">Primero conecta la página y enciende el modo sombra: de ahí lee Athena las conversaciones.</div>}
