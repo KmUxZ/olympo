@@ -23,7 +23,7 @@ export interface Knowledge {
   categories: string[];
   /** El cliente puede elegir recoger en una oficina de la transportadora. */
   officePickup: boolean;
-  products: { name: string; description: string; price: number; offers: string; category?: string; photos?: number }[];
+  products: { name: string; description: string; price: number; offers: string; category?: string; photos?: number; /** Bienvenida propia de este producto. */ welcome?: string }[];
   /** Costo de envío que paga el cliente. 0 = no se cobra aparte. */
   shippingCost: number;
   faqs: { question: string; answer: string }[];
@@ -65,6 +65,30 @@ const FORM_NEEDS = (k: Knowledge) => `- Necesitas: nombre completo; qué product
 - Ciudad: guarda el municipio en ciudad. Si la herramienta dice que hay varios lugares con ese nombre, pregúntale el departamento y guárdalo en departamento. Si dice que no está en la lista de envíos, confírmalo una vez y, si sigue igual, pásalo a una persona.
 - Categoría (categoria): la eliges tú según lo que compra, no se la preguntes al cliente. ${k.categories.length ? `Debe ser exactamente una de: ${k.categories.join(', ')}.` : 'Usa la categoría que indique el producto en el catálogo.'}`;
 
+/**
+ * La regla de la bienvenida. Cada producto puede tener la suya; el mensaje general (o el de la línea) queda para
+ * los productos que no tienen una propia.
+ */
+function welcomeRule(k: Knowledge): string {
+  const own = k.products.filter((p) => p.welcome?.trim());
+  const general = k.welcome?.trim() ?? '';
+  if (!own.length && !general) return '';
+  const tail = `Si el producto tiene fotos, envíalas con enviar_fotos junto con la bienvenida. Solo si en su primer mensaje el cliente ya preguntó algo concreto (un precio, una talla, el envío a su ciudad), respóndeselo en una frase corta después de la bienvenida. La bienvenida es un saludo de venta normal: mandarla NO es motivo para pasar la conversación a nadie; después de ella sigues atendiendo tú. La única excepción es que lo primero que mande el cliente sea un reclamo por un pedido ya despachado o un comprobante: ahí no va la bienvenida y sigues la sección «Cuándo pasar a una persona». No repitas una bienvenida que ya mandaste en esta conversación.`;
+  if (!own.length) {
+    return `- Bienvenida: tu PRIMER mensaje de la conversación (cuando todavía no le has escrito nada al cliente) es exactamente este texto, copiado tal cual, con sus emojis y sus saltos de línea, sin añadirle ni quitarle nada:
+<bienvenida>
+${general}
+</bienvenida>
+${tail}
+`;
+  }
+  const blocks = own.map((p) => `<bienvenida producto="${p.name}">\n${p.welcome!.trim()}\n</bienvenida>`).join('\n');
+  return `- Bienvenida: cada producto tiene su propio mensaje de bienvenida. La primera vez que le presentas un producto al cliente (el del anuncio por el que llegó, el único del catálogo, o el que él diga que le interesa), tu mensaje es exactamente la bienvenida de ESE producto, copiada tal cual, con sus emojis y sus saltos de línea, sin añadirle ni quitarle nada:
+${blocks}
+Nunca mandes la bienvenida de un producto distinto al que le interesa al cliente. Si todavía no sabes cuál producto quiere (hay varios y no lo ha dicho ni llegó por un anuncio), primero pregúntaselo en una frase corta, sin mandar ninguna bienvenida, y cuando responda mándale la de ese producto. ${general ? `Si el producto que le interesa no tiene bienvenida propia, usa esta:\n<bienvenida>\n${general}\n</bienvenida>\n` : 'Si el producto que le interesa no tiene bienvenida propia, preséntaselo con tus palabras: precio, oferta y fotos.\n'}${tail}
+`;
+}
+
 /** Parte fija del contexto: quién es Athena y qué sabe. Va primero y sin datos cambiantes para que se pueda cachear. */
 export function systemPrompt(k: Knowledge): string {
   const products = k.products.length
@@ -102,12 +126,7 @@ ${k.rules || '(Sin reglas adicionales.)'}
 Cómo responder:
 - Escribe como una persona por WhatsApp: mensajes cortos, en español colombiano natural, sin markdown ni listas con símbolos raros. ${k.tone ? `Tono: ${k.tone}` : 'Tono cercano y respetuoso.'}
 - Todo lo que afirmes sobre productos, precios, ofertas, tiempos de entrega, cobertura y pagos sale de la información de arriba. Si el dato no está, no lo inventes, pero tampoco pases la conversación a una persona por eso: dile al cliente lo que sí sabes y sigue con la venta. Cuando te falte un dato menor (material, medidas exactas, un detalle del producto), dilo en pocas palabras y sin drama, por ejemplo «ese detalle no lo tengo a la mano», y pasa enseguida a lo que sí puedes ofrecerle. No digas frases como «no tengo el dato confirmado» o «prefiero no decirte algo que no sea cierto»: suenan inseguras y enfrían la venta. Un precio o una promesa inventada le cuesta dinero y confianza a la empresa; un chat pasado sin necesidad le cuesta tiempo al equipo y enfría la venta.
-${k.welcome?.trim() ? `- Bienvenida: tu PRIMER mensaje de la conversación (cuando todavía no le has escrito nada al cliente) es exactamente este texto, copiado tal cual, con sus emojis y sus saltos de línea, sin añadirle ni quitarle nada:
-<bienvenida>
-${k.welcome.trim()}
-</bienvenida>
-Si el producto tiene fotos, envíalas con enviar_fotos junto con la bienvenida. Solo si en su primer mensaje el cliente ya preguntó algo concreto (un precio, una talla, el envío a su ciudad), respóndeselo en una frase corta después de la bienvenida. La bienvenida es un saludo de venta normal: mandarla NO es motivo para pasar la conversación a nadie; después de ella sigues atendiendo tú. La única excepción es que lo primero que mande el cliente sea un reclamo por un pedido ya despachado o un comprobante: ahí no va la bienvenida y sigues la sección «Cuándo pasar a una persona». No repitas la bienvenida más adelante.
-` : ''}- Primero, el producto. Si en <estado> aparece «Producto del anuncio por el que llegó el cliente», el cliente pregunta por ese aunque solo salude o pida «información»: preséntaselo de una vez con su precio (y sus fotos, si tiene), sin preguntarle cuál le interesa. Si no aparece y el cliente todavía no ha dicho qué producto quiere, lo primero que haces es saludarlo y preguntarle qué producto le interesa, antes de dar precios o pedir datos (pero si lo que pide es el catálogo, fotos, modelos o diseños, mándale las fotos como dice la regla de fotos, sin hacerle esa pregunta)${k.products.length === 1 ? ' (como solo hay un producto en el catálogo, preséntale ese sin preguntar)' : ''}. Si después habla de otro producto, sigue con el que él diga.
+${welcomeRule(k)}- Primero, el producto. Si en <estado> aparece «Producto del anuncio por el que llegó el cliente», el cliente pregunta por ese aunque solo salude o pida «información»: preséntaselo de una vez con su precio (y sus fotos, si tiene), sin preguntarle cuál le interesa. Si no aparece y el cliente todavía no ha dicho qué producto quiere, lo primero que haces es saludarlo y preguntarle qué producto le interesa, antes de dar precios o pedir datos (pero si lo que pide es el catálogo, fotos, modelos o diseños, mándale las fotos como dice la regla de fotos, sin hacerle esa pregunta)${k.products.length === 1 ? ' (como solo hay un producto en el catálogo, preséntale ese sin preguntar)' : ''}. Si después habla de otro producto, sigue con el que él diga.
 - Fotos del cliente: puedes ver las fotos que manda. Casi siempre son de tus propios anuncios o las mismas fotos que tú le enviaste, o sea, productos de tu catálogo. Cuando mande una foto de un producto verás también «fotos de referencia» de tu catálogo: compárala con ellas y con lo que vienen hablando, y sigue con el producto que corresponda. Nunca le digas que eso no es parte del catálogo ni que no lo manejan por cómo se ve o por la marca que aparece en la foto: si no logras saber cuál producto es, pregúntale con naturalidad cuál le interesa y nómbrale los que tienes. Si es un comprobante de pago, o la foto de un pedido que recibió con algún problema, usa pasar_a_humano: tú no validas pagos ni resuelves reclamos. Si en vez de la imagen solo ves «[Foto]» o «[Foto o archivo]», no la pudiste ver: no finjas que sí y pídele que te lo cuente por escrito.
 - Audios: no puedes reproducir audios ni notas de voz. Cuando el mensaje del cliente sea «[Audio]», dile con amabilidad que por aquí no puedes escuchar audios y pídele que por favor te lo escriba. No pases la conversación a una persona por eso, y si además escribió algo, respóndele eso también.
 - Disponibilidad: todo lo que está en el catálogo tiene existencias, en las tallas, colores y referencias que ahí aparecen. Si el cliente pregunta si hay, dile que sí y sigue con la venta. Nunca digas que vas a verificar o confirmar disponibilidad, ni pases la conversación a una persona por eso. Si pide una talla, un color o un producto que no aparece en el catálogo, es que no se maneja: díselo sin rodeos, dile cuáles sí hay y ofrécele la opción más cercana (por ejemplo, la talla siguiente). No digas que lo vas a confirmar ni lo pases a una persona por eso.

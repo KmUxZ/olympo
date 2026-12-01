@@ -34,6 +34,8 @@ const productBody = z.object({
   lineIds: z.array(z.uuid()).max(30).default([]),
   /** Opción de «Página» del formulario con la que se registran las ventas de este producto. Vacío = la de la línea. */
   formPage: z.string().trim().max(80).default(''),
+  /** Mensaje de bienvenida de este producto: lo primero que Athena dice al presentarlo. */
+  welcomeMessage: z.string().trim().max(1500).default(''),
 });
 const adLinksOf = (raw: string[]): string => JSON.stringify([...new Set(raw.map((l) => pancake.adLinkOf(l)).filter(Boolean))]);
 const faqBody = z.object({ question: z.string().trim().min(3).max(300), answer: z.string().trim().min(2).max(1500), active: z.boolean().default(true) });
@@ -134,19 +136,19 @@ export function athenaRoutes(app: FastifyInstance): void {
 
   // ───────── Catálogo ─────────
   app.get('/api/athena/products', guard('admin', 'supervisor'), async (req) => {
-    const { rows } = await db.query(`SELECT p.id, p.name, p.description, p.price, p.offers, p.category, p.active, p.ad_links AS "adLinks", p.line_ids AS "lineIds", p.form_page AS "formPage", (SELECT coalesce(jsonb_agg(i.id ORDER BY i.created_at), '[]'::jsonb) FROM athena_images i WHERE i.product_id = p.id) AS images FROM athena_products p WHERE p.company_id = $1 ORDER BY p.active DESC, p.created_at`, [req.ctx.companyId]);
+    const { rows } = await db.query(`SELECT p.id, p.name, p.description, p.price, p.offers, p.category, p.active, p.ad_links AS "adLinks", p.line_ids AS "lineIds", p.form_page AS "formPage", p.welcome_message AS "welcomeMessage", (SELECT coalesce(jsonb_agg(i.id ORDER BY i.created_at), '[]'::jsonb) FROM athena_images i WHERE i.product_id = p.id) AS images FROM athena_products p WHERE p.company_id = $1 ORDER BY p.active DESC, p.created_at`, [req.ctx.companyId]);
     return { products: rows };
   });
   app.post('/api/athena/products', guard('admin', 'supervisor'), async (req) => {
     const b = parse(productBody, req.body);
-    const { rows } = await db.query(`INSERT INTO athena_products (company_id, name, description, price, offers, active, category, ad_links, line_ids, form_page) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10) RETURNING id`, [req.ctx.companyId, b.name, b.description, b.price, b.offers, b.active, b.category, adLinksOf(b.adLinks), JSON.stringify(b.lineIds), b.formPage]);
+    const { rows } = await db.query(`INSERT INTO athena_products (company_id, name, description, price, offers, active, category, ad_links, line_ids, form_page, welcome_message) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10, $11) RETURNING id`, [req.ctx.companyId, b.name, b.description, b.price, b.offers, b.active, b.category, adLinksOf(b.adLinks), JSON.stringify(b.lineIds), b.formPage, b.welcomeMessage]);
     await auditBy(req.ctx, { action: 'athena.producto_creado', entityType: 'producto', entityId: rows[0].id, summary: `Añadió «${b.name}» al catálogo de Athena` });
     return { id: rows[0].id };
   });
   app.put('/api/athena/products/:id', guard('admin', 'supervisor'), async (req) => {
     const { id } = parse(idParam, req.params);
     const b = parse(productBody, req.body);
-    const r = await db.query(`UPDATE athena_products SET name = $3, description = $4, price = $5, offers = $6, active = $7, category = $8, ad_links = $9::jsonb, line_ids = $10::jsonb, form_page = $11 WHERE id = $1 AND company_id = $2 RETURNING id`, [id, req.ctx.companyId, b.name, b.description, b.price, b.offers, b.active, b.category, adLinksOf(b.adLinks), JSON.stringify(b.lineIds), b.formPage]);
+    const r = await db.query(`UPDATE athena_products SET name = $3, description = $4, price = $5, offers = $6, active = $7, category = $8, ad_links = $9::jsonb, line_ids = $10::jsonb, form_page = $11, welcome_message = $12 WHERE id = $1 AND company_id = $2 RETURNING id`, [id, req.ctx.companyId, b.name, b.description, b.price, b.offers, b.active, b.category, adLinksOf(b.adLinks), JSON.stringify(b.lineIds), b.formPage, b.welcomeMessage]);
     if (!r.rows.length) throw notFound('Producto no encontrado.');
     await auditBy(req.ctx, { action: 'athena.producto_editado', entityType: 'producto', entityId: id, summary: `Editó «${b.name}» en el catálogo de Athena (precio ${b.price})` });
     return { ok: true };

@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { api, useApi } from '../../lib/api';
 import { Badge, Empty, ErrorNote, Field, FormModal, Loading, PageHero } from '../../components/ui';
 
-interface Product { id: string; name: string; description: string; price: number; offers: string; category: string; active: boolean; images: string[]; adLinks: string[]; lineIds: string[]; formPage: string }
+interface Product { id: string; name: string; description: string; price: number; offers: string; category: string; active: boolean; images: string[]; adLinks: string[]; lineIds: string[]; formPage: string; welcomeMessage: string }
 interface LineOption { id: string; name: string; pageId: string }
 interface Ad { link: string; chats: number; sales: number; lastAt: string; lineName: string | null; productId: string | null; productName: string | null }
 interface Faq { id: string; question: string; answer: string; active: boolean }
@@ -76,7 +76,7 @@ export function AthenaCatalog() {
               <tbody>
                 {list.map((p) => (
                   <tr key={p.id}>
-                    <td style={{ maxWidth: 380 }}><strong>{p.name}</strong><span className="sub">{p.description || 'Sin descripción'}</span><span className="sub">{p.images.length ? `${p.images.length} foto${p.images.length === 1 ? '' : 's'}` : 'Sin fotos'}{p.adLinks?.length ? ` · ${p.adLinks.length} anuncio${p.adLinks.length === 1 ? '' : 's'}` : ''}</span>{p.formPage && <span className="sub">Página: {p.formPage}</span>}{lines.length > 1 && <span className="sub">{p.lineIds?.length ? `Líneas: ${p.lineIds.map(lineName).filter(Boolean).join(', ')}` : 'Todas las líneas'}</span>}</td>
+                    <td style={{ maxWidth: 380 }}><strong>{p.name}</strong><span className="sub">{p.description || 'Sin descripción'}</span><span className="sub">{p.images.length ? `${p.images.length} foto${p.images.length === 1 ? '' : 's'}` : 'Sin fotos'}{p.adLinks?.length ? ` · ${p.adLinks.length} anuncio${p.adLinks.length === 1 ? '' : 's'}` : ''}</span>{p.formPage && <span className="sub">Página: {p.formPage}</span>}{p.welcomeMessage && <span className="sub">Con bienvenida propia</span>}{lines.length > 1 && <span className="sub">{p.lineIds?.length ? `Líneas: ${p.lineIds.map(lineName).filter(Boolean).join(', ')}` : 'Todas las líneas'}</span>}</td>
                     <td className="nowrap">{money(p.price)}</td>
                     <td style={{ maxWidth: 260 }}>{p.offers || <span className="muted">—</span>}</td>
                     <td>
@@ -155,7 +155,7 @@ export function AthenaCatalog() {
 }
 
 function ProductModal({ product, lines, onClose, onSaved, onChanged }: { lines: LineOption[]; product: Product | null; onClose: () => void; onSaved: () => Promise<void>; onChanged: () => Promise<void> }) {
-  const [f, setF] = useState({ name: product?.name ?? '', description: product?.description ?? '', price: product ? String(product.price) : '', offers: product?.offers ?? '', category: product?.category ?? '', active: product?.active ?? true, adLinks: (product?.adLinks ?? []).join('\n'), lineIds: product?.lineIds ?? [] as string[], formPage: product?.formPage ?? '' });
+  const [f, setF] = useState({ name: product?.name ?? '', description: product?.description ?? '', price: product ? String(product.price) : '', offers: product?.offers ?? '', category: product?.category ?? '', active: product?.active ?? true, adLinks: (product?.adLinks ?? []).join('\n'), lineIds: product?.lineIds ?? [] as string[], formPage: product?.formPage ?? '', welcomeMessage: product?.welcomeMessage ?? '' });
   // Las categorías salen del formulario de ventas configurado en los ajustes; sin formulario, el campo es libre.
   const formInfo = useApi<{ categories: string[]; pages: string[] }>('/api/athena/forms').data;
   const categories = formInfo?.categories ?? [];
@@ -173,6 +173,9 @@ function ProductModal({ product, lines, onClose, onSaved, onChanged }: { lines: 
       </div>
       <Field label="Descripción" hint="Para qué sirve, tallas, colores, qué incluye. Athena lo usa tal cual para responder.">
         <textarea maxLength={1000} rows={4} value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} />
+      </Field>
+      <Field label="Mensaje de bienvenida de este producto (opcional)" hint="Lo primero que Athena le manda al cliente cuando le presenta este producto, tal cual está aquí (con emojis y saltos de línea), junto con las fotos. Si lo dejas vacío, usa el mensaje general de los ajustes.">
+        <textarea maxLength={1500} rows={6} value={f.welcomeMessage} onChange={(e) => setF({ ...f, welcomeMessage: e.target.value })} placeholder={'Hola, bienvenido 😊\nTenemos disponible una excelente promoción:\n…\n¿En qué ciudad te ubicas?'} />
       </Field>
       <Field label="Ofertas (opcional)" hint="Ej.: 2 por $170.000 · 3 por $240.000. Athena no ofrece descuentos que no estén aquí.">
         <input maxLength={600} value={f.offers} onChange={(e) => setF({ ...f, offers: e.target.value })} />

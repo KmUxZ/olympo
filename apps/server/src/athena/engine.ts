@@ -90,7 +90,7 @@ async function knowledgeOf(companyId: string, lineId: string | null = null): Pro
   const [s, company, products, faqs] = await Promise.all([
     settingsOf(companyId),
     companyInfo(companyId),
-    db.query(`SELECT p.name, p.description, p.price, p.offers, p.category, (SELECT count(*)::int FROM athena_images i WHERE i.product_id = p.id) AS photos FROM athena_products p WHERE p.company_id = $1 AND p.active AND ${IN_LINE} ORDER BY p.created_at`, [companyId, lineId]),
+    db.query(`SELECT p.name, p.description, p.price, p.offers, p.category, p.welcome_message AS welcome, (SELECT count(*)::int FROM athena_images i WHERE i.product_id = p.id) AS photos FROM athena_products p WHERE p.company_id = $1 AND p.active AND ${IN_LINE} ORDER BY p.created_at`, [companyId, lineId]),
     db.query(`SELECT question, answer FROM athena_knowledge WHERE company_id = $1 AND active ORDER BY created_at`, [companyId]),
   ]);
   const hermes = company.products.includes('hermes');

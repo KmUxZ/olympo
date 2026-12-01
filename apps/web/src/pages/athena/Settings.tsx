@@ -114,7 +114,7 @@ export function AthenaSettings() {
           </div>
           <div hidden={tab !== 'voz'} className="stack">
           <h3 style={{ margin: 0 }}>Mensajes fijos</h3>
-          <Field label="Mensaje de bienvenida" hint="Si lo escribes, es lo primero que Athena le manda a cada cliente, tal cual está aquí (con emojis y saltos de línea), junto con las fotos del producto. Si lo dejas vacío, saluda a su manera.">
+          <Field label="Mensaje de bienvenida general" hint="Es el mensaje para los productos que no tengan una bienvenida propia en el catálogo. Athena lo manda tal cual está aquí (con emojis y saltos de línea), junto con las fotos. Si lo dejas vacío, saluda a su manera.">
             <textarea rows={7} maxLength={1500} value={f.welcomeMessage ?? ''} onChange={(e) => set('welcomeMessage', e.target.value)} placeholder={'Hola, bienvenido 😊\nTenemos disponible una excelente promoción:\n…\n¿En qué ciudad te ubicas?'} />
           </Field>
           <Field label="Mensaje para pedir los datos" hint="Lo envía de una sola vez cuando el cliente decide comprar. Si lo dejas vacío usa uno por defecto: nombre, ciudad y departamento, dirección, barrio y, si aplica, domicilio u oficina.">
@@ -313,9 +313,11 @@ function LineCard({ line, problem, canEdit, pages, open, onChanged, onCancel }: 
               En el catálogo, a cada producto se le pone su página en «Página en el formulario de ventas».
             </span>
           </div>
-          <Field label="Mensaje de bienvenida de esta línea" hint="Lo primero que Athena le manda a cada cliente de esta línea, tal cual. Vacío = el mensaje general de «Qué dice Athena».">
+          {(line?.welcomeMessage || f.welcomeMessage) && (
+          <Field label="Mensaje de bienvenida de esta línea" hint="Esta línea tenía una bienvenida propia. Ahora la bienvenida va en cada producto del catálogo; esta solo se usa para los productos que no tengan la suya. Puedes borrarla.">
             <textarea rows={5} maxLength={1500} value={f.welcomeMessage} onChange={(e) => set('welcomeMessage', e.target.value)} />
           </Field>
+          )}
         </fieldset>
         {line?.webhookUrl && (
           <div className="field">

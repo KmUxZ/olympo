@@ -238,6 +238,10 @@ check('si la empresa escribe su propio mensaje, se usa ese', promptNow().include
 await call('PUT', '/api/athena/settings', adm, { ...settings, orderDestination: 'formulario', welcomeMessage: 'Hola, bienvenido 😊\n🩲 12 bóxer por $99.900\n\n¿En qué ciudad te ubicas?📍' });
 await call('POST', '/api/athena/simulate', sup, { text: 'hola' });
 check('el mensaje de bienvenida se guarda y va tal cual en las instrucciones de Athena', (await call('GET', '/api/athena/settings', adm)).json.settings.welcomeMessage.startsWith('Hola, bienvenido 😊') && promptText().includes('<bienvenida>\nHola, bienvenido 😊\n🩲 12 bóxer por $99.900\n\n¿En qué ciudad te ubicas?📍\n</bienvenida>') && promptText().includes('tu PRIMER mensaje'), promptText().slice(0, 600));
+r = await call('POST', '/api/athena/products', sup, { name: 'Camiseta Nacional', price: 59900, welcomeMessage: 'Hola 💚 Esta es la camiseta del verde.\n¿Qué talla usas?' });
+await call('POST', '/api/athena/simulate', sup, { text: 'hola otra vez' });
+check('cada producto puede tener su propia bienvenida, y la general queda para los que no tienen', (await call('GET', '/api/athena/products', sup)).json.products.find((x) => x.name === 'Camiseta Nacional').welcomeMessage.startsWith('Hola 💚') && promptText().includes('<bienvenida producto="Camiseta Nacional">\nHola 💚 Esta es la camiseta del verde.\n¿Qué talla usas?\n</bienvenida>') && promptText().includes('Nunca mandes la bienvenida de un producto distinto') && promptText().includes('<bienvenida>\nHola, bienvenido 😊'), promptText().slice(0, 900));
+await call('DELETE', `/api/athena/products/${r.json.id}`, sup);
 check('guardar otros ajustes no borra el mensaje', (await call('PUT', '/api/athena/settings', adm, { ...settings, orderDestination: 'formulario' })).status === 200 && (await call('GET', '/api/athena/settings', adm)).json.settings.dataRequest.startsWith('Regálame:'));
 
 // ── Volver a Hermes ──
