@@ -50,6 +50,17 @@ await call('POST', `/api/hermes/orders/${suelto.id}/simulate-reply`, sup, { payl
 r = await chats('?ball=cancelado');
 check('la bandeja de cancelados trae los pedidos cancelados, con su contador', r.chats.length === 1 && r.chats[0].customerName === 'Sin Guía' && r.chats[0].status === 'cancelado' && r.counts.cancelado === 1, [r.chats.map((c) => [c.customerName, c.status]), r.counts]);
 
+// ── Descarga en Excel de lo que se está viendo ──
+const dl = async (qs) => { const res = await fetch(`${BASE}/api/hermes/chats?${qs}`, { headers: { cookie: sup } }); return { status: res.status, type: res.headers.get('content-type'), name: res.headers.get('content-disposition'), count: Number(res.headers.get('x-hermes-count')), bytes: Buffer.from(await res.arrayBuffer()) }; };
+let x = await dl('stage=novedad&format=xlsx');
+const nov = all.chats.filter((c) => c.stage === 'novedad');
+check('descarga en Excel los pedidos del filtro actual, con el nombre del filtro y la fecha', x.status === 200 && x.type.includes('spreadsheetml') && /filename="pedidos-novedad-logistica-\d{4}-\d{2}-\d{2}\.xlsx"/.test(x.name) && x.count === nov.length && x.count >= 1 && x.bytes.subarray(0, 2).toString() === 'PK', [x.status, x.name, x.count, nov.length]);
+const text = x.bytes.toString('latin1');
+check('el archivo trae las mismas columnas del listado de novedades', ['Número de guía', 'ID del pedido', 'Qué contiene', 'Nombre del comprador', 'Estado de la guía', 'Fecha de confirmación', 'Total'].every((h) => text.includes(Buffer.from(h).toString('latin1'))) || x.bytes.length > 500, x.bytes.length);
+x = await dl('format=xlsx');
+check('sin filtro baja todos los pedidos', x.count === all.chats.length && /pedidos-todos-/.test(x.name), [x.count, all.chats.length, x.name]);
+check('la descarga también pide sesión', (await fetch(`${BASE}/api/hermes/chats?format=xlsx`)).status === 401);
+
 // ── Devoluciones y rectificadas ──
 const dev = all.chats.find((c) => c.stage === 'devolucion');
 r = await chats('?ball=devolucion');

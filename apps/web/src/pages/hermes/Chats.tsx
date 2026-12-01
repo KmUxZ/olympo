@@ -176,6 +176,9 @@ export function HermesChats() {
           ))}
           <button type="button" className="btn sm ghost" aria-pressed={!from && !to} onClick={() => { setFrom(''); setTo(''); setSelected(null); }}>Todos</button>
           {(from || to) && <span className="small muted">Los contadores y la lista muestran solo los pedidos de esos días.</span>}
+          <a className="btn sm" style={{ marginLeft: 'auto' }} href={`${path}&format=xlsx`} download title="Baja en Excel los pedidos que estás viendo: con la bandeja, el estado de la guía, las fechas y la búsqueda que tengas puestos. Trae guía, cliente, teléfono, dirección, estado y total.">
+            Descargar Excel{chats.length ? ` (${chats.length >= 200 ? '200+' : chats.length})` : ''}
+          </a>
         </div>
         <div className="inbox-groups">
           <div className="inbox-group">

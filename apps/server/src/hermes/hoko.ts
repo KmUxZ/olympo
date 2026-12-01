@@ -11,6 +11,9 @@ export interface HokoOperator { id: string; company_id: string; name: string; ca
 type Step = 'espera' | 'transito' | 'reparto' | 'oficina' | 'novedad' | 'entregado' | 'devuelto' | 'aviso';
 /** Estados en los que el pedido todavía espera su guía. */
 const WAITING = ['confirmado', 'por_confirmar'];
+/** Cómo llama Hoko a un estado de guía («En Novedad», «En Reparto»…). Vacío si no se conoce. */
+export const hokoStateLabel = (state: string | number): string => STATES[Number(state)]?.label ?? '';
+
 const STATES: Record<number, { step: Step; label: string; note?: string }> = {
   0: { step: 'aviso', label: 'Cancelada', note: 'Hoko canceló la guía de este pedido' },
   1: { step: 'espera', label: 'Activa' },

@@ -1,7 +1,10 @@
 // Hermes · rutas: pedidos, acciones, conversación, novedades, panel y ajustes.
 // Quién ve qué: administrador y supervisor gestionan todos los pedidos de la empresa;
 // una vendedora puede crear pedidos y ver únicamente los que se le atribuyen.
-import { localToUtc } from '../core/time.ts';
+import { localParts, localToUtc } from '../core/time.ts';
+import { buildXlsx } from '../core/xlsx.ts';
+import type { Cell } from '../core/xlsx.ts';
+import { hokoStateLabel } from './hoko.ts';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { db } from '../db/db.ts';
@@ -585,9 +588,9 @@ export function hermesRoutes(app: FastifyInstance): void {
     return { ok: true };
   });
 
-  app.get('/api/hermes/chats', guard('admin', 'supervisor'), async (req) => {
+  app.get('/api/hermes/chats', guard('admin', 'supervisor'), async (req, reply) => {
     const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional();
-    const q = parse(z.object({ from: day, to: day, ball: z.enum(['persona', 'cliente', 'proceso', 'cerrado', 'cancelado', 'devolucion', 'rectificada']).optional(), stage: z.enum(['activa', 'transito', 'bodega', 'reparto', 'finalizada', 'novedad', 'oficina', 'devolucion']).optional(), q: z.string().trim().max(80).optional() }), req.query);
+    const q = parse(z.object({ format: z.enum(['xlsx']).optional(), from: day, to: day, ball: z.enum(['persona', 'cliente', 'proceso', 'cerrado', 'cancelado', 'devolucion', 'rectificada']).optional(), stage: z.enum(['activa', 'transito', 'bodega', 'reparto', 'finalizada', 'novedad', 'oficina', 'devolucion']).optional(), q: z.string().trim().max(80).optional() }), req.query);
     const FINAL = `('entregado', 'devuelto', 'cancelado')`;
     const BALL = `CASE WHEN o.attention THEN 'persona' WHEN o.status IN ${FINAL} THEN 'cerrado' WHEN o.awaiting IS NOT NULL THEN 'cliente' ELSE 'proceso' END`;
     // Etapa de la guía según el último estado que informó el operador (Hoko). Solo aplica a pedidos enlazados a una orden suya.
@@ -625,6 +628,47 @@ export function hermesRoutes(app: FastifyInstance): void {
     if (q.q) {
       params.push(`%${q.q.toLowerCase()}%`);
       where += ` AND (lower(o.customer_name) LIKE $${params.length} OR o.phone LIKE $${params.length} OR lower(o.code) LIKE $${params.length} OR o.tracking_number LIKE $${params.length})`;
+    }
+    // Descarga en Excel de los pedidos que cumplen el filtro actual (bandeja, estado de la guía, fechas y búsqueda).
+    if (q.format === 'xlsx') {
+      const { rows: list } = await db.query<{
+        code: string; customer_name: string; phone: string; address: string; city: string; carrier: string; tracking_number: string; operator_ref: string; operator_state: string;
+        status: string; items: { name?: string; qty?: number }[]; total: number; created_at: Date; confirmed_at: Date | null; incident: string | null;
+      }>(
+        `SELECT o.code, o.customer_name, o.phone, o.address, o.city, o.carrier, o.tracking_number, o.operator_ref, o.operator_state, o.status, o.items, o.total, o.created_at, o.confirmed_at,
+                (SELECT nullif(i.description, '') FROM hermes_incidents i WHERE i.order_id = o.id ORDER BY i.created_at DESC LIMIT 1) AS incident
+           FROM hermes_orders o WHERE o.company_id = $1 ${where} ORDER BY o.created_at DESC LIMIT 5000`,
+        params,
+      );
+      const tz = req.ctx.company.timezone;
+      // Fecha y hora local como las guarda Excel (días desde 1899-12-30, con la hora en la fracción).
+      const when = (d: Date | null): Cell => { if (!d) return null; const p = localParts(tz, new Date(d)); return { datetime: Math.round((Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) / 86_400_000 + 25569) * 1e5) / 1e5 }; };
+      const ORDER_LABEL: Record<string, string> = { por_confirmar: 'Por confirmar', confirmado: 'Confirmado', despachado: 'Despachado', en_reparto: 'En reparto', novedad: 'En novedad', entregado: 'Entregado', devuelto: 'Devuelto', cancelado: 'Cancelado' };
+      const sheet: Cell[][] = [['Número de guía', 'ID del pedido', 'Qué contiene', 'Cantidad', 'Nombre del comprador', 'Teléfono', 'Dirección', 'Ciudad', 'Transportadora', 'Estado de la guía', 'Fecha de creación', 'Fecha de confirmación', 'Total']];
+      for (const o of list) {
+        const items = Array.isArray(o.items) ? o.items : [];
+        // Con una novedad, lo que dijo la transportadora es más útil que el estado genérico.
+        const guide = hokoStateLabel(o.operator_state) || ORDER_LABEL[o.status] || o.status;
+        const state = (o.status === 'novedad' || o.operator_state === '6') && o.incident ? o.incident : guide;
+        const digits = o.phone.replace(/\D/g, '');
+        sheet.push([
+          o.tracking_number, o.operator_ref || o.code,
+          items.map((i) => `${i.qty ?? 1} ${i.name ?? ''}`.trim()).join(' + '),
+          items.reduce((n, i) => n + (Number(i.qty) || 1), 0) || null,
+          o.customer_name, digits ? `+${digits}` : '',
+          o.address,
+          o.city, o.carrier.toUpperCase(), state, when(o.created_at), when(o.confirmed_at), Number(o.total) || 0,
+        ]);
+      }
+      const NAME: Record<string, string> = { novedad: 'novedad-logistica', devolucion: 'devolucion', rectificada: 'devoluciones-rectificadas', persona: 'te-toca', cliente: 'esperando-al-cliente', proceso: 'en-curso', cancelado: 'cancelados', cerrado: 'cerrados' };
+      const what = NAME[q.stage ?? ''] ?? (q.stage || NAME[q.ball ?? ''] || q.ball || 'todos');
+      const today = localParts(tz, new Date());
+      const stamp = `${today.year}-${String(today.month).padStart(2, '0')}-${String(today.day).padStart(2, '0')}`;
+      return reply
+        .header('content-type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+        .header('content-disposition', `attachment; filename="pedidos-${what}-${stamp}.xlsx"`)
+        .header('x-hermes-count', String(list.length))
+        .send(buildXlsx('Pedidos', sheet));
     }
     const [rows, counts, stages] = await Promise.all([
       db.query(

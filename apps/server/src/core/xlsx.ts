@@ -1,7 +1,8 @@
 // Escribe un libro de Excel (.xlsx) de una sola hoja, sin dependencias: un zip con el XML mínimo.
 import { crc32, deflateRawSync } from 'node:zlib';
 
-export type Cell = string | number | { date: number } | null;
+/** `date` se muestra como fecha; `datetime`, como fecha y hora. */
+export type Cell = string | number | { date: number } | { datetime: number } | null;
 
 const esc = (s: string) => s.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 function colName(i: number): string {
@@ -47,7 +48,7 @@ export function buildXlsx(sheetName: string, rows: Cell[][]): Buffer {
     const ref = `${colName(c)}${r + 1}`;
     if (cell === null || cell === '') return '';
     if (typeof cell === 'number') return `<c r="${ref}"><v>${cell}</v></c>`;
-    if (typeof cell === 'object') return `<c r="${ref}" s="1"><v>${cell.date}</v></c>`;
+    if (typeof cell === 'object') return 'datetime' in cell ? `<c r="${ref}" s="2"><v>${cell.datetime}</v></c>` : `<c r="${ref}" s="1"><v>${cell.date}</v></c>`;
     return `<c r="${ref}" t="inlineStr"><is><t xml:space="preserve">${esc(cell)}</t></is></c>`;
   }).join('')}</row>`).join('');
   return zip([
@@ -55,7 +56,7 @@ export function buildXlsx(sheetName: string, rows: Cell[][]): Buffer {
     ['_rels/.rels', `${xml}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${rel}/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
     ['xl/workbook.xml', `${xml}<workbook xmlns="${ns}" xmlns:r="${rel}"><sheets><sheet name="${esc(sheetName)}" sheetId="1" r:id="rId1"/></sheets></workbook>`],
     ['xl/_rels/workbook.xml.rels', `${xml}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${rel}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="${rel}/styles" Target="styles.xml"/></Relationships>`],
-    ['xl/styles.xml', `${xml}<styleSheet xmlns="${ns}"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="14" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs></styleSheet>`],
+    ['xl/styles.xml', `${xml}<styleSheet xmlns="${ns}"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="14" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="22" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs></styleSheet>`],
     ['xl/worksheets/sheet1.xml', `${xml}<worksheet xmlns="${ns}"><sheetData>${body}</sheetData></worksheet>`],
   ]);
 }
