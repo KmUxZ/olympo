@@ -469,7 +469,7 @@ export function shadowReply(companyId: string, conversationId: string, at: Date)
 }
 
 /** Cuántas fotos de un producto se le envían de verdad al cliente: en WhatsApp cada foto es un mensaje. */
-const LIVE_PHOTOS = 8;
+const LIVE_PHOTOS = 35;
 
 /**
  * En vivo: responde el turno del cliente que terminó en `at` y le envía la respuesta por WhatsApp (a través de Pancake).
