@@ -119,6 +119,8 @@ check('la respuesta real de la vendedora queda guardada, fotos incluidas', d.mes
 check('Athena prepara una respuesta para el nuevo turno del cliente', r.suggestions === 1 && roles.join() === 'cliente,athena,persona,persona,cliente,athena' && /Los datos están completos/.test(d.messages.at(-1).body), roles);
 const sent = seen.at(-2).messages.filter((m) => typeof m.content === 'string' && !m.content.startsWith('<estado>'));
 check('Athena ve la conversación real, no sus propias sugerencias', sent.map((m) => m.role).join() === 'user,assistant,assistant,user' && sent[1].content === '5 camisetas por $99.900' && !sent.some((m) => m.content.includes('SUGERENCIA')), sent);
+const stateOf = (req) => req.messages.find((m) => typeof m.content === 'string' && m.content.startsWith('<estado>'))?.content ?? '';
+check('si el equipo ya respondió, Athena sabe que la bienvenida ya pasó; en el primer mensaje no', stateOf(seen.at(-2)).includes('la bienvenida ya pasó') && !stateOf(seen[0]).includes('la bienvenida ya pasó'), [stateOf(seen[0]), stateOf(seen.at(-2))]);
 
 // El cliente confirma: Athena registraría la venta, pero no escribe en el formulario.
 write(C1, 'sí', null);

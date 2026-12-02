@@ -455,7 +455,7 @@ export function shadowReply(companyId: string, conversationId: string, at: Date)
     const tools = toolsFor(c, hermes, k.canCreateOrders, priceFloor(k.products), form, k.categories, k.shippingCost, k.assistantName);
     // Las sugerencias anteriores de Athena no cuentan como historia: nunca se le enviaron al cliente.
     const history = (await db.query(`SELECT role, body, meta->'photos' AS photos FROM athena_messages WHERE conversation_id = $1 AND role IN ('cliente', 'persona') AND created_at <= $2 ORDER BY created_at, id`, [c.id, at])).rows as Turn[];
-    const state = `Teléfono del cliente: ${c.phone || 'no disponible'}\nDatos guardados: ${JSON.stringify(c.draft)}\n${c.order_code ? `Pedido ya registrado: ${c.order_code}` : 'Aún no hay pedido creado.'}${await adState(c)}`;
+    const state = `Teléfono del cliente: ${c.phone || 'no disponible'}\nDatos guardados: ${JSON.stringify(c.draft)}\n${c.order_code ? `Pedido ya registrado: ${c.order_code}` : 'Aún no hay pedido creado.'}${await adState(c)}${history.some((t) => t.role === 'persona') ? '\nEl equipo ya le respondió al cliente en esta conversación: la bienvenida ya pasó, no mandes ninguna.' : ''}`;
     try {
       const out = await replyWithAI(k, model, history, state, tools, await catalogRefs(companyId, history, c.line_id));
       if (!out.reply) return false;

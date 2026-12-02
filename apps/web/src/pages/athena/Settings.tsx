@@ -114,7 +114,7 @@ export function AthenaSettings() {
           </div>
           <div hidden={tab !== 'voz'} className="stack">
           <h3 style={{ margin: 0 }}>Mensajes fijos</h3>
-          <Field label="Mensaje de bienvenida general" hint="Es el mensaje para los productos que no tengan una bienvenida propia en el catálogo. Athena lo manda tal cual está aquí (con emojis y saltos de línea), junto con las fotos. Si lo dejas vacío, saluda a su manera.">
+          <Field label="Mensaje de bienvenida general" hint="Es el mensaje para los productos que no tengan una bienvenida propia en el catálogo. Athena lo manda tal cual está aquí (con emojis y saltos de línea), junto con las fotos. No nombres aquí un producto ni un precio: se le manda a clientes de cualquier producto sin bienvenida propia. La bienvenida de un producto va en ese producto, en el catálogo. Si lo dejas vacío, saluda a su manera.">
             <textarea rows={7} maxLength={1500} value={f.welcomeMessage ?? ''} onChange={(e) => set('welcomeMessage', e.target.value)} placeholder={'Hola, bienvenido 😊\nTenemos disponible una excelente promoción:\n…\n¿En qué ciudad te ubicas?'} />
           </Field>
           <Field label="Mensaje para pedir los datos" hint="Lo envía de una sola vez cuando el cliente decide comprar. Si lo dejas vacío usa uno por defecto: nombre, ciudad y departamento, dirección, barrio y, si aplica, domicilio u oficina.">
