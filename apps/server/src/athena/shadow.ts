@@ -113,6 +113,62 @@ async function runPush(lineId: string, externalId: string, key: string): Promise
     else pushed.delete(key);
   }
 }
+/**
+ * Cuando el cliente está escogiendo (ya se le mostraron fotos y él manda fotos de lo que quiere, una tras otra),
+ * Athena no responde a cada mensaje: espera este tiempo desde el último y responde una sola vez con todo. 0 = sin espera.
+ */
+const choosingWaitMs = () => Math.max(0, Number(process.env.ATHENA_CHOOSING_WAIT_MS ?? 300_000) || 0);
+
+/** Decide si este turno del cliente se deja en espera. Si no, quita la espera que hubiera. */
+async function holdFor(conversationId: string, at: Date): Promise<boolean> {
+  const wait = choosingWaitMs();
+  const until = at.getTime() + wait;
+  let choosing = false;
+  if (wait && until > Date.now()) {
+    const r = (await db.query<{ photo: boolean; shown: boolean }>(
+      `SELECT EXISTS (SELECT 1 FROM athena_messages WHERE conversation_id = $1 AND role = 'cliente' AND meta ? 'photos'
+                        AND created_at <= $2::timestamptz AND created_at > $2::timestamptz - ($3::int * interval '1 millisecond')) AS photo,
+              EXISTS (SELECT 1 FROM athena_messages WHERE conversation_id = $1 AND created_at < $2::timestamptz
+                        AND ((role = 'athena' AND meta ? 'images') OR (role = 'persona' AND body = '[Foto o archivo]'))) AS shown`,
+      [conversationId, at, wait],
+    )).rows[0];
+    choosing = !!r?.photo && !!r?.shown;
+  }
+  if (!choosing) {
+    await db.query(`UPDATE athena_conversations SET hold_until = NULL WHERE id = $1 AND hold_until IS NOT NULL`, [conversationId]);
+    return false;
+  }
+  await db.query(`UPDATE athena_conversations SET hold_until = $2, hold_at = $3 WHERE id = $1`, [conversationId, new Date(until), at]);
+  // Se revisa justo al cumplirse; si el servidor se reinicia antes, lo recoge la tarea periódica.
+  setTimeout(() => { void releaseHolds().catch(() => undefined); }, until - Date.now() + 200).unref?.();
+  return true;
+}
+
+/** Responde las conversaciones cuya espera ya se cumplió. Cada una se toma una sola vez, aunque haya varios servidores. */
+export async function releaseHolds(companyId?: string): Promise<void> {
+  const { rows } = await db.query<{ id: string; company_id: string; hold_at: Date | null; is_live: boolean }>(
+    `UPDATE athena_conversations SET hold_until = NULL WHERE hold_until <= now() AND ($1::text IS NULL OR company_id::text = $1)
+     RETURNING id, company_id, hold_at, is_live`,
+    [companyId ?? null],
+  );
+  for (const r of rows) {
+    if (!r.hold_at) continue;
+    try {
+      if (!r.is_live) { await engine.shadowReply(r.company_id, r.id, new Date(r.hold_at)); continue; }
+      // En vivo solo se responde si sigue encendido y nadie más respondió mientras tanto.
+      const ok = (await db.query<{ live: boolean; role: string | null }>(
+        `SELECT coalesce(l.live_enabled, false) AS live,
+                (SELECT role FROM athena_messages m WHERE m.conversation_id = c.id AND m.role <> 'sistema' ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS role
+         FROM athena_conversations c LEFT JOIN athena_lines l ON l.id = c.line_id WHERE c.id = $1`,
+        [r.id],
+      )).rows[0];
+      if (ok?.live && ok.role === 'cliente') await engine.liveReply(r.company_id, r.id, new Date(r.hold_at));
+    } catch {
+      // un chat que falla no frena a los demás
+    }
+  }
+}
+
 /** El mismo aviso, cuando llega por la dirección de Hermes: si esa página también es una línea de Athena, se le pasa. */
 export async function onPushForPage(companyId: string, pageId: string, externalId: string): Promise<void> {
   const line = (await db.query<{ id: string }>(`SELECT id FROM athena_lines WHERE company_id = $1 AND pancake_page_id = $2 AND (shadow_enabled OR ads_only)`, [companyId, pageId])).rows[0];
@@ -371,7 +427,10 @@ async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string, ado
   if (!turns.length) return 0;
   await db.query(`UPDATE athena_conversations SET last_message_at = now() WHERE id = $1`, [conv.id]);
   let made = 0;
-  for (const at of turns.slice(-MAX_TURNS_PER_RUN)) {
+  const todo = turns.slice(-MAX_TURNS_PER_RUN);
+  // Si el cliente está escogiendo, su último turno se deja en espera: se responde una vez, cuando termine de mandar.
+  if (await holdFor(conv.id, todo[todo.length - 1])) todo.pop();
+  for (const at of todo) {
     if (await engine.shadowReply(s.company_id, conv.id, at)) made++;
   }
   return made;
@@ -432,6 +491,8 @@ async function ingestLive(s: ShadowRow, conv: engine.Conversation, dated: pancak
   // Solo se responde si el cliente fue el último en escribir, hace poco, y el modo en vivo sigue encendido.
   if (!s.live_enabled || conv.status !== 'bot' || lastRole !== 'cliente' || !lastCustomerAt) return 0;
   if (Date.now() - lastCustomerAt.getTime() > LIVE_BACKLOG_MS + 30 * 60_000) return 0;
+  // Si el cliente está escogiendo, se espera a que termine de mandar antes de responder.
+  if (!adopting && (await holdFor(conv.id, lastCustomerAt))) return 0;
   return (await engine.liveReply(s.company_id, conv.id, lastCustomerAt)) ? 1 : 0;
 }
 
@@ -491,12 +552,14 @@ export async function adopt(companyId: string, chat: string, by: string, lineId?
 
 /** Tarea frecuente: las empresas con Athena en vivo se leen más seguido, para que el cliente no espere. */
 export async function pollLive(): Promise<void> {
+  await releaseHolds().catch(() => undefined);
   const { rows } = await db.query<{ company_id: string }>(`SELECT DISTINCT company_id FROM athena_lines WHERE shadow_enabled AND live_enabled AND pancake_token IS NOT NULL`);
   for (const r of rows) await pollCompany(r.company_id, undefined, true).catch(() => undefined);
 }
 
 /** Tarea periódica: una pasada por cada empresa con la sombra encendida. */
 export async function pollShadow(): Promise<void> {
+  await releaseHolds().catch(() => undefined);
   const { rows } = await db.query<{ company_id: string }>(`SELECT DISTINCT company_id FROM athena_lines WHERE (shadow_enabled OR ads_only) AND pancake_token IS NOT NULL`);
   for (const r of rows) await pollCompany(r.company_id).catch(() => undefined);
 }

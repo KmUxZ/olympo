@@ -159,7 +159,7 @@ await poll();
 d = await conv((await shadowList()).conversations.find((c) => c.phone.endsWith('3001117777')).id);
 check('si el anuncio no está asignado, Athena no supone el producto y el chat muestra el enlace para asignarlo', !estado().includes('Producto del anuncio') && d.messages[0].role === 'sistema' && d.messages[0].body.includes('fb.me/OtroAnuncio9') && d.messages[0].body.includes('no está asignado'), [estado(), d.messages]);
 check('la regla de preguntar primero por el producto va en las instrucciones', JSON.stringify(seen.at(-1).system).includes('preguntarle qué producto le interesa'));
-check('un lugar de fuera de Colombia que nombre el cliente es un diseño, no su ciudad', JSON.stringify(seen.at(-1).system).includes('Diseños, no ciudades') && JSON.stringify(seen.at(-1).system).includes('Notre Dame') && JSON.stringify(seen.at(-1).system).includes('no para diseños'));
+check('un lugar de fuera de Colombia que nombre el cliente es un diseño, no su ciudad; y a marcas y modelos se les dice que sí', JSON.stringify(seen.at(-1).system).includes('Diseños, no ciudades') && JSON.stringify(seen.at(-1).system).includes('Notre Dame') && JSON.stringify(seen.at(-1).system).includes('Marcas, modelos y diseños sí se manejan') && JSON.stringify(seen.at(-1).system).includes('el cliente pide foto de ese modelo'));
 check('y esa pregunta va abierta, sin darle opciones al cliente', JSON.stringify(seen.at(-1).system).includes('sin darle opciones') && !JSON.stringify(seen.at(-1).system).includes('nómbrale los'));
 let ads = (await call('GET', '/api/athena/ads', sup)).json.ads;
 check('la lista de anuncios muestra los que han traído clientes y de qué producto es cada uno', ads.length === 2 && ads.find((x) => x.link === 'fb.me/AbC123').productName === 'Camisetas Básicas' && ads.find((x) => x.link === 'fb.me/AbC123').chats === 1 && ads.find((x) => x.link === 'fb.me/OtroAnuncio9').productId === null && (await call('GET', '/api/athena/ads', v1)).status === 403, ads);
@@ -246,6 +246,27 @@ const firstState = stateOf(seen.at(-1));
 write(CW, 'les hablo desde Neiva, cómo es el envío?', null);
 await poll();
 check('si Athena ya preparó su respuesta y el cliente escribe otra vez, no repite la bienvenida', !firstState.includes('la bienvenida ya pasó') && stateOf(seen.at(-1)).includes('Ya le respondiste antes al cliente') && stateOf(seen.at(-1)).includes('la bienvenida ya pasó'), [firstState, stateOf(seen.at(-1))]);
+
+// ── El cliente está escogiendo: manda fotos de lo que quiere, una tras otra ──
+const CE = `${PAGE}_573001114242`;
+const FOTO = [{ type: 'photo', url: 'https://content.pancake.test/escogida.jpg' }];
+write(CE, 'Hola, info', null);
+await poll();
+write(CE, null, 'Carolina', new Date(), [{ type: 'photo' }]);
+write(CE, 'De aquí la blanca 1', null);
+write(CE, null, null, new Date(), FOTO);
+const beforeHold = seen.length;
+await poll();
+write(CE, 'y de aquí la negra', null);
+write(CE, null, null, new Date(), FOTO);
+await poll();
+check('mientras el cliente escoge con fotos, Athena espera en vez de responder a cada mensaje', seen.length === beforeHold, seen.length - beforeHold);
+await new Promise((r) => setTimeout(r, 10500));
+const afterHold = JSON.stringify(seen.at(-1)?.messages ?? '');
+check('y al terminar la espera responde una sola vez, con todo lo que el cliente mandó', seen.length === beforeHold + 1 && afterHold.includes('De aquí la blanca 1') && afterHold.includes('y de aquí la negra'), [seen.length - beforeHold, afterHold.slice(-400)]);
+write(CE, 'cuánto vale el envío?', null);
+await poll();
+check('si la foto ya quedó atrás, una pregunta se responde de una', seen.length === beforeHold + 2, seen.length - beforeHold);
 
 // ── Apagar ──
 r = await call('PUT', '/api/athena/shadow', adm, { pageId: PAGE, enabled: false });
