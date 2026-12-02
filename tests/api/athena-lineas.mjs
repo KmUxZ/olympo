@@ -134,6 +134,13 @@ pp = promptFor('y qué otros modelos?');
 check('la línea ofrece los productos de todas sus páginas, y nada más', pp.includes('Bóxer Elite') && pp.includes('Combo de bóxers') && !pp.includes('Audífonos inalámbricos') && !pp.includes('Tenis Código') && !pp.includes('Bolsa de regalo'), pp.slice(0, 400));
 const pOther = promptFor('qué venden aquí?');
 check('la otra línea sigue con lo de su página', pOther.includes('Combo de bóxers') && !pOther.includes('Bóxer Elite') && !pOther.includes('Audífonos'), pOther.slice(0, 400));
+// Un producto con varias páginas sale en toda línea que atienda alguna de ellas, no solo la principal.
+const multiId = (await call('POST', '/api/athena/products', sup, { name: 'Medias Compartidas', price: 9000, formPage: 'Pagina De Otro Lado', extraPages: [{ page: 'King Boxer', adLinks: [] }] })).json.id;
+write(CA, 'y medias?');
+write(CB2, 'y medias aquí?');
+await poll();
+check('un producto con varias páginas se ofrece en la línea que atiende cualquiera de ellas', promptFor('y medias?').includes('Medias Compartidas') && promptFor('y medias aquí?').includes('Medias Compartidas'), [promptFor('y medias?').slice(0, 400)]);
+await call('DELETE', `/api/athena/products/${multiId}`, sup);
 // Un anuncio de un producto que esta línea no ofrece no cuenta: Athena no debe creer que el cliente llegó por él.
 const CA3 = `${A}_573001110077`;
 write(CA3, 'info del anuncio', new Date(), [{ type: 'ad_click', url: 'https://fb.me/tenis1' }]);

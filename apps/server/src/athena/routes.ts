@@ -32,10 +32,24 @@ const productBody = z.object({
   adLinks: z.array(z.string().trim().max(300)).max(1000).default([]),
   /** Opción de «Página» del formulario con la que se registran las ventas de este producto. También define en qué líneas se ofrece: en las que atienden esa página. */
   formPage: z.string().trim().max(80).default(''),
+  /** Otras páginas desde las que también se vende este producto, cada una con sus enlaces de anuncio: la venta se registra con la página del anuncio por el que llegó el cliente. */
+  extraPages: z.array(z.object({ page: z.string().trim().min(1).max(80), adLinks: z.array(z.string().trim().max(300)).max(1000).default([]) })).max(20).default([]),
   /** Mensaje de bienvenida de este producto: lo primero que Athena dice al presentarlo. */
   welcomeMessage: z.string().trim().max(1500).default(''),
 });
-const adLinksOf = (raw: string[]): string => JSON.stringify([...new Set(raw.map((l) => pancake.adLinkOf(l)).filter(Boolean))]);
+const cleanLinks = (raw: string[]): string[] => [...new Set(raw.map((l) => pancake.adLinkOf(l)).filter(Boolean))];
+/** Los enlaces de un producto listos para guardar: todos juntos en ad_links, y los de cada página adicional en extra_pages. Un enlace es de una sola página. */
+function linksOf(b: { adLinks: string[]; formPage: string; extraPages: { page: string; adLinks: string[] }[] }): { adLinks: string; extraPages: string } {
+  const taken = new Set<string>();
+  const extras: { page: string; links: string[] }[] = [];
+  for (const x of b.extraPages) {
+    if (x.page.toLowerCase() === b.formPage.toLowerCase() || extras.some((e) => e.page.toLowerCase() === x.page.toLowerCase())) continue;
+    const links = cleanLinks(x.adLinks).filter((l) => !taken.has(l));
+    for (const l of links) taken.add(l);
+    extras.push({ page: x.page, links });
+  }
+  return { adLinks: JSON.stringify([...cleanLinks(b.adLinks).filter((l) => !taken.has(l)), ...taken]), extraPages: JSON.stringify(extras) };
+}
 const faqBody = z.object({ question: z.string().trim().min(3).max(300), answer: z.string().trim().min(2).max(1500), active: z.boolean().default(true) });
 
 export function athenaRoutes(app: FastifyInstance): void {
@@ -134,19 +148,21 @@ export function athenaRoutes(app: FastifyInstance): void {
 
   // ───────── Catálogo ─────────
   app.get('/api/athena/products', guard('admin', 'supervisor'), async (req) => {
-    const { rows } = await db.query(`SELECT p.id, p.name, p.description, p.price, p.offers, p.category, p.active, p.ad_links AS "adLinks", p.form_page AS "formPage", p.welcome_message AS "welcomeMessage", (SELECT coalesce(jsonb_agg(i.id ORDER BY i.created_at), '[]'::jsonb) FROM athena_images i WHERE i.product_id = p.id) AS images FROM athena_products p WHERE p.company_id = $1 ORDER BY p.active DESC, p.created_at`, [req.ctx.companyId]);
+    const { rows } = await db.query(`SELECT p.id, p.name, p.description, p.price, p.offers, p.category, p.active, p.ad_links AS "adLinks", p.form_page AS "formPage", p.extra_pages AS "extraPages", p.welcome_message AS "welcomeMessage", (SELECT coalesce(jsonb_agg(i.id ORDER BY i.created_at), '[]'::jsonb) FROM athena_images i WHERE i.product_id = p.id) AS images FROM athena_products p WHERE p.company_id = $1 ORDER BY p.active DESC, p.created_at`, [req.ctx.companyId]);
     return { products: rows };
   });
   app.post('/api/athena/products', guard('admin', 'supervisor'), async (req) => {
     const b = parse(productBody, req.body);
-    const { rows } = await db.query(`INSERT INTO athena_products (company_id, name, description, price, offers, active, category, ad_links, line_ids, form_page, welcome_message) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10, $11) RETURNING id`, [req.ctx.companyId, b.name, b.description, b.price, b.offers, b.active, b.category, adLinksOf(b.adLinks), '[]', b.formPage, b.welcomeMessage]);
+    const links = linksOf(b);
+    const { rows } = await db.query(`INSERT INTO athena_products (company_id, name, description, price, offers, active, category, ad_links, line_ids, form_page, welcome_message, extra_pages) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10, $11, $12::jsonb) RETURNING id`, [req.ctx.companyId, b.name, b.description, b.price, b.offers, b.active, b.category, links.adLinks, '[]', b.formPage, b.welcomeMessage, links.extraPages]);
     await auditBy(req.ctx, { action: 'athena.producto_creado', entityType: 'producto', entityId: rows[0].id, summary: `Añadió «${b.name}» al catálogo de Athena` });
     return { id: rows[0].id };
   });
   app.put('/api/athena/products/:id', guard('admin', 'supervisor'), async (req) => {
     const { id } = parse(idParam, req.params);
     const b = parse(productBody, req.body);
-    const r = await db.query(`UPDATE athena_products SET name = $3, description = $4, price = $5, offers = $6, active = $7, category = $8, ad_links = $9::jsonb, line_ids = $10::jsonb, form_page = $11, welcome_message = $12 WHERE id = $1 AND company_id = $2 RETURNING id`, [id, req.ctx.companyId, b.name, b.description, b.price, b.offers, b.active, b.category, adLinksOf(b.adLinks), '[]', b.formPage, b.welcomeMessage]);
+    const links = linksOf(b);
+    const r = await db.query(`UPDATE athena_products SET name = $3, description = $4, price = $5, offers = $6, active = $7, category = $8, ad_links = $9::jsonb, line_ids = $10::jsonb, form_page = $11, welcome_message = $12, extra_pages = $13::jsonb WHERE id = $1 AND company_id = $2 RETURNING id`, [id, req.ctx.companyId, b.name, b.description, b.price, b.offers, b.active, b.category, links.adLinks, '[]', b.formPage, b.welcomeMessage, links.extraPages]);
     if (!r.rows.length) throw notFound('Producto no encontrado.');
     await auditBy(req.ctx, { action: 'athena.producto_editado', entityType: 'producto', entityId: id, summary: `Editó «${b.name}» en el catálogo de Athena (precio ${b.price})` });
     return { ok: true };
@@ -169,6 +185,7 @@ export function athenaRoutes(app: FastifyInstance): void {
   });
 
   // ───────── Anuncios ─────────
+  interface AdProduct { id: string; name: string; ad_links: string[]; form_page: string; extra_pages: { page: string; links: string[] }[] }
   // Los anuncios desde los que han llegado clientes, para decirle a Athena de qué producto es cada uno.
   app.get('/api/athena/ads', guard('admin', 'supervisor'), async (req) => {
     const [seen, products] = await Promise.all([
@@ -179,28 +196,31 @@ export function athenaRoutes(app: FastifyInstance): void {
           WHERE a.company_id = $1 GROUP BY a.link ORDER BY max(a.seen_at) DESC LIMIT 300`,
         [req.ctx.companyId],
       ),
-      db.query<{ id: string; name: string; ad_links: string[] }>(`SELECT id, name, ad_links FROM athena_products WHERE company_id = $1 ORDER BY created_at`, [req.ctx.companyId]),
+      db.query<AdProduct>(`SELECT id, name, ad_links, form_page, extra_pages FROM athena_products WHERE company_id = $1 ORDER BY created_at`, [req.ctx.companyId]),
     ]);
-    const owner = new Map<string, { id: string; name: string }>();
-    for (const p of products.rows) for (const link of p.ad_links ?? []) if (!owner.has(link)) owner.set(link, { id: p.id, name: p.name });
-    return { ads: seen.rows.map((a) => ({ ...a, productId: owner.get(a.link)?.id ?? null, productName: owner.get(a.link)?.name ?? null })) };
+    const owner = new Map<string, { id: string; name: string; page: string }>();
+    for (const p of products.rows) for (const link of p.ad_links ?? []) if (!owner.has(link)) owner.set(link, { id: p.id, name: p.name, page: (p.extra_pages ?? []).find((x) => x.links.includes(link))?.page ?? p.form_page });
+    return { ads: seen.rows.map((a) => ({ ...a, productId: owner.get(a.link)?.id ?? null, productName: owner.get(a.link)?.name ?? null, page: owner.get(a.link)?.page ?? '' })) };
   });
-  /** Asigna un anuncio a un producto (o lo deja sin asignar). Un anuncio es de un solo producto. */
+  /** Asigna un anuncio a un producto (o lo deja sin asignar). Un anuncio es de un solo producto y, si el producto se vende desde varias páginas, de una sola de ellas. */
   app.put('/api/athena/ads', guard('admin', 'supervisor'), async (req) => {
-    const b = parse(z.object({ link: z.string().trim().min(4).max(300), productId: z.uuid().nullable() }), req.body);
+    const b = parse(z.object({ link: z.string().trim().min(4).max(300), productId: z.uuid().nullable(), page: z.string().trim().max(80).optional() }), req.body);
     const link = pancake.adLinkOf(b.link);
     if (!link) throw badRequest('Ese enlace de anuncio no es válido.', 'enlace_no_valido');
-    const { rows } = await db.query<{ id: string; name: string; ad_links: string[] }>(`SELECT id, name, ad_links FROM athena_products WHERE company_id = $1`, [req.ctx.companyId]);
+    const { rows } = await db.query<AdProduct>(`SELECT id, name, ad_links, form_page, extra_pages FROM athena_products WHERE company_id = $1`, [req.ctx.companyId]);
     const target = b.productId ? rows.find((p) => p.id === b.productId) : null;
     if (b.productId && !target) throw notFound('Producto no encontrado.');
+    // La página solo cuenta si es una de las adicionales del producto; cualquier otra cosa es la principal.
+    const extra = target ? (target.extra_pages ?? []).find((x) => x.page === b.page) : undefined;
     for (const p of rows) {
-      const has = (p.ad_links ?? []).includes(link);
+      const before = p.ad_links ?? [], beforeExtras = p.extra_pages ?? [];
       const should = p.id === b.productId;
-      if (has === should) continue;
-      const next = should ? [...(p.ad_links ?? []), link] : p.ad_links.filter((x) => x !== link);
-      await db.query(`UPDATE athena_products SET ad_links = $2::jsonb WHERE id = $1`, [p.id, JSON.stringify(next)]);
+      const next = should ? (before.includes(link) ? before : [...before, link]) : before.filter((x) => x !== link);
+      const extras = beforeExtras.map((x) => ({ page: x.page, links: should && x.page === extra?.page ? (x.links.includes(link) ? x.links : [...x.links, link]) : x.links.filter((l) => l !== link) }));
+      if (JSON.stringify(next) === JSON.stringify(before) && JSON.stringify(extras) === JSON.stringify(beforeExtras)) continue;
+      await db.query(`UPDATE athena_products SET ad_links = $2::jsonb, extra_pages = $3::jsonb WHERE id = $1`, [p.id, JSON.stringify(next), JSON.stringify(extras)]);
     }
-    return { ok: true, link, productId: target?.id ?? null, productName: target?.name ?? null };
+    return { ok: true, link, productId: target?.id ?? null, productName: target?.name ?? null, page: target ? (extra?.page ?? target.form_page) : '' };
   });
 
   // ───────── Preguntas frecuentes ─────────

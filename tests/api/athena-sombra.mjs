@@ -207,6 +207,36 @@ await poll();
 d = await conv((await shadowList()).conversations.find((c) => c.phone.endsWith('3001110101')).id);
 check('una nota de voz le llega a Athena como «[Audio]» y la regla le dice que pida el mensaje por escrito', d.messages[0].body === '[Audio]' && d.messages.at(-1).body.includes('SUGERENCIA para: [Audio]') && JSON.stringify(seen.at(-1).system).includes('no puedes escuchar audios'), d.messages);
 
+// ── Un mismo producto vendido desde varias páginas: la venta se anota con la página del anuncio ──
+await call('PUT', '/api/athena/shadow', adm, { pageId: PAGE, enabled: true, dailyLimit: 50 });
+const formPages = (await call('GET', '/api/athena/forms', adm)).json.pages.filter((x) => x.toLowerCase() !== 'tienda 35');
+const MAIN = formPages[0], OTHER = formPages[1];
+const multi = (await call('GET', '/api/athena/products', sup)).json.products.find((x) => x.name === 'Camisetas Básicas');
+const multiBody = { name: multi.name, price: multi.price, offers: multi.offers, category: multi.category };
+r = await call('PUT', `/api/athena/products/${multi.id}`, sup, { ...multiBody, formPage: MAIN, adLinks: ['fb.me/AbC123', 'fb.me/DeLaOtra1'], extraPages: [{ page: OTHER, adLinks: ['https://fb.me/DeLaOtra1?x=2', 'fb.me/DeLaOtra2'] }, { page: OTHER, adLinks: ['fb.me/Repetida'] }, { page: MAIN, adLinks: ['fb.me/NoVa'] }] });
+let mp = (await call('GET', '/api/athena/products', sup)).json.products.find((x) => x.id === multi.id);
+check('un producto guarda otras páginas con sus enlaces; un enlace queda en una sola página y la principal no se repite', r.status === 200 && mp.formPage === MAIN && JSON.stringify(mp.extraPages) === JSON.stringify([{ page: OTHER, links: ['fb.me/DeLaOtra1', 'fb.me/DeLaOtra2'] }]) && JSON.stringify(mp.adLinks) === '["fb.me/AbC123","fb.me/DeLaOtra1","fb.me/DeLaOtra2"]', mp);
+const saleNote = async (phone) => (await conv((await shadowList()).conversations.find((c) => c.phone.endsWith(phone)).id)).messages.filter((m) => m.role === 'sistema' && m.body.includes('registraría la venta')).at(-1)?.body ?? '';
+const CM1 = `${PAGE}_573001120001`, CM2 = `${PAGE}_573001120002`, CM3 = `${PAGE}_573001120003`;
+write(CM1, 'soy de cartagena, carrera 15 # 20-19 barrio Remanso', null, new Date(), [{ type: 'ad_click', url: 'https://fb.me/DeLaOtra2' }]);
+write(CM2, 'soy de cartagena, carrera 15 # 20-19 barrio Remanso', null, new Date(), [{ type: 'ad_click', url: 'https://fb.me/AbC123' }]);
+write(CM3, 'soy de cartagena, carrera 15 # 20-19 barrio Remanso', null);
+await poll();
+write(CM1, 'sí', null); write(CM2, 'sí', null); write(CM3, 'sí', null);
+await poll();
+check('si el cliente llegó por el anuncio de otra página, la venta se anota con esa página', (await saleNote('3001120001')).includes(`página ${OTHER}`), await saleNote('3001120001'));
+check('si llegó por un anuncio de la principal, se anota con la principal', (await saleNote('3001120002')).includes(`página ${MAIN}`), await saleNote('3001120002'));
+check('si llegó sin anuncio, se anota con la principal', (await saleNote('3001120003')).includes(`página ${MAIN}`), await saleNote('3001120003'));
+r = await call('PUT', '/api/athena/ads', sup, { link: 'fb.me/AbC123', productId: multi.id, page: OTHER });
+mp = (await call('GET', '/api/athena/products', sup)).json.products.find((x) => x.id === multi.id);
+check('desde la lista de anuncios se le cambia la página a un anuncio', r.json.page === OTHER && mp.extraPages[0].links.includes('fb.me/AbC123') && mp.adLinks.length === 3 && (await call('GET', '/api/athena/ads', sup)).json.ads.find((x) => x.link === 'fb.me/AbC123').page === OTHER, [r.json, mp]);
+r = await call('PUT', '/api/athena/ads', sup, { link: 'fb.me/AbC123', productId: multi.id, page: '' });
+mp = (await call('GET', '/api/athena/products', sup)).json.products.find((x) => x.id === multi.id);
+check('y se devuelve a la principal', r.json.page === MAIN && !mp.extraPages[0].links.includes('fb.me/AbC123') && mp.adLinks.includes('fb.me/AbC123'), [r.json, mp]);
+r = await call('PUT', '/api/athena/ads', sup, { link: 'fb.me/DeLaOtra2', productId: null });
+mp = (await call('GET', '/api/athena/products', sup)).json.products.find((x) => x.id === multi.id);
+check('al quitarle un anuncio al producto, también sale de su página', !mp.adLinks.includes('fb.me/DeLaOtra2') && !mp.extraPages[0].links.includes('fb.me/DeLaOtra2'), mp);
+
 // ── Apagar ──
 r = await call('PUT', '/api/athena/shadow', adm, { pageId: PAGE, enabled: false });
 check('se apaga conservando la página y el token', r.json.enabled === false && r.json.hasToken === true);

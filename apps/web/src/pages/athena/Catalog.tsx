@@ -3,9 +3,9 @@ import { useState } from 'react';
 import { api, useApi } from '../../lib/api';
 import { Badge, Empty, ErrorNote, Field, FormModal, Loading, PageHero } from '../../components/ui';
 
-interface Product { id: string; name: string; description: string; price: number; offers: string; category: string; active: boolean; images: string[]; adLinks: string[]; formPage: string; welcomeMessage: string }
+interface Product { id: string; name: string; description: string; price: number; offers: string; category: string; active: boolean; images: string[]; adLinks: string[]; formPage: string; extraPages?: { page: string; links: string[] }[]; welcomeMessage: string }
 interface LineOption { id: string; name: string; pageId: string; formPages: string[] }
-interface Ad { link: string; chats: number; sales: number; lastAt: string; lineName: string | null; productId: string | null; productName: string | null }
+interface Ad { link: string; chats: number; sales: number; lastAt: string; lineName: string | null; productId: string | null; productName: string | null; page: string }
 interface Faq { id: string; question: string; answer: string; active: boolean }
 const money = (n: number) => `$${n.toLocaleString('es-CO')}`;
 
@@ -14,8 +14,10 @@ export function AthenaCatalog() {
   const faqs = useApi<{ items: Faq[] }>('/api/athena/knowledge');
   const ads = useApi<{ ads: Ad[] }>('/api/athena/ads');
   const lines = useApi<{ lines: LineOption[] }>('/api/athena/lines').data?.lines ?? [];
-  /** En qué líneas se ofrece un producto: en las que atienden su página, y en las que no tienen páginas marcadas (ofrecen todo). */
-  const linesOf = (page: string) => lines.filter((l) => !l.formPages?.length || (page && l.formPages.includes(page))).map((l) => l.name || l.pageId);
+  /** Todas las páginas de un producto: la principal y las demás. */
+  const pagesOf = (p: Product) => [p.formPage, ...(p.extraPages ?? []).map((x) => x.page)].filter(Boolean);
+  /** En qué líneas se ofrece un producto: en las que atienden alguna de sus páginas, y en las que no tienen páginas marcadas (ofrecen todo). */
+  const linesOf = (p: Product) => lines.filter((l) => !l.formPages?.length || pagesOf(p).some((page) => l.formPages.includes(page))).map((l) => l.name || l.pageId);
   const [product, setProduct] = useState<Product | 'new' | null>(null);
   const [faq, setFaq] = useState<Faq | 'new' | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -37,10 +39,10 @@ export function AthenaCatalog() {
   }
 
   /** Decirle a Athena de qué producto es un anuncio. */
-  async function assignAd(link: string, productId: string) {
+  async function assignAd(link: string, productId: string, page = '') {
     setError(null);
     try {
-      await api('PUT', '/api/athena/ads', { link, productId: productId || null });
+      await api('PUT', '/api/athena/ads', { link, productId: productId || null, page });
       await Promise.all([ads.reload(), products.reload()]);
     } catch (err) {
       setError((err as Error).message);
@@ -77,9 +79,9 @@ export function AthenaCatalog() {
               <tbody>
                 {list.map((p) => (
                   <tr key={p.id}>
-                    <td style={{ maxWidth: 380 }}><strong>{p.name}</strong><span className="sub">{p.description || 'Sin descripción'}</span><span className="sub">{p.images.length ? `${p.images.length} foto${p.images.length === 1 ? '' : 's'}` : 'Sin fotos'}{p.adLinks?.length ? ` · ${p.adLinks.length} anuncio${p.adLinks.length === 1 ? '' : 's'}` : ''}</span>{p.formPage && <span className="sub">Página: {p.formPage}</span>}{p.welcomeMessage && <span className="sub">Con bienvenida propia</span>}{lines.length > 0 && p.active && (linesOf(p.formPage).length
-                      ? <span className="sub">Sale en: {linesOf(p.formPage).join(', ')}</span>
-                      : <span className="sub" style={{ color: 'var(--color-warn, #b45309)' }}>{p.formPage ? 'Ninguna línea atiende esta página: no se está ofreciendo' : 'Sin página: no se está ofreciendo en ninguna línea'}</span>)}</td>
+                    <td style={{ maxWidth: 380 }}><strong>{p.name}</strong><span className="sub">{p.description || 'Sin descripción'}</span><span className="sub">{p.images.length ? `${p.images.length} foto${p.images.length === 1 ? '' : 's'}` : 'Sin fotos'}{p.adLinks?.length ? ` · ${p.adLinks.length} anuncio${p.adLinks.length === 1 ? '' : 's'}` : ''}</span>{pagesOf(p).length > 0 && <span className="sub">{pagesOf(p).length > 1 ? `Páginas: ${pagesOf(p).join(', ')} (principal: ${p.formPage || 'la general'})` : `Página: ${pagesOf(p)[0]}`}</span>}{p.welcomeMessage && <span className="sub">Con bienvenida propia</span>}{lines.length > 0 && p.active && (linesOf(p).length
+                      ? <span className="sub">Sale en: {linesOf(p).join(', ')}</span>
+                      : <span className="sub" style={{ color: 'var(--color-warn, #b45309)' }}>{pagesOf(p).length ? 'Ninguna línea atiende esta página: no se está ofreciendo' : 'Sin página: no se está ofreciendo en ninguna línea'}</span>)}</td>
                     <td className="nowrap">{money(p.price)}</td>
                     <td style={{ maxWidth: 260 }}>{p.offers || <span className="muted">—</span>}</td>
                     <td>
@@ -107,7 +109,7 @@ export function AthenaCatalog() {
         {!ads.data ? <Loading /> : ads.data.ads.length ? (
           <div className="table-wrap">
             <table>
-              <thead><tr><th>Anuncio</th><th>Línea</th><th>Chats</th><th>Ventas</th><th>Último chat</th><th>Producto</th></tr></thead>
+              <thead><tr><th>Anuncio</th><th>Línea</th><th>Chats</th><th>Ventas</th><th>Último chat</th><th>Producto</th><th>Página</th></tr></thead>
               <tbody>
                 {ads.data.ads.map((a) => (
                   <tr key={a.link}>
@@ -122,6 +124,18 @@ export function AthenaCatalog() {
                         {list.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
                       </select>
                     </td>
+                    <td>{(() => {
+                      // Solo hay que elegir página cuando el producto se vende desde varias.
+                      const owner = list.find((p) => p.id === a.productId);
+                      if (!owner) return <span className="muted">—</span>;
+                      if (!owner.extraPages?.length) return a.page || <span className="muted">—</span>;
+                      return (
+                        <select aria-label={`Página del anuncio ${a.link}`} value={owner.extraPages.some((x) => x.page === a.page) ? a.page : ''} onChange={(e) => void assignAd(a.link, owner.id, e.target.value)}>
+                          <option value="">{owner.formPage || 'La general'} (principal)</option>
+                          {owner.extraPages.map((x) => <option key={x.page} value={x.page}>{x.page}</option>)}
+                        </select>
+                      );
+                    })()}</td>
                   </tr>
                 ))}
               </tbody>
@@ -158,13 +172,18 @@ export function AthenaCatalog() {
 }
 
 function ProductModal({ product, onClose, onSaved, onChanged }: { product: Product | null; onClose: () => void; onSaved: () => Promise<void>; onChanged: () => Promise<void> }) {
-  const [f, setF] = useState({ name: product?.name ?? '', description: product?.description ?? '', price: product ? String(product.price) : '', offers: product?.offers ?? '', category: product?.category ?? '', active: product?.active ?? true, adLinks: (product?.adLinks ?? []).join('\n'), formPage: product?.formPage ?? '', welcomeMessage: product?.welcomeMessage ?? '' });
+  // Los enlaces de las páginas adicionales se editan con su página; en el campo general quedan los de la principal.
+  const extraLinks = new Set((product?.extraPages ?? []).flatMap((x) => x.links));
+  const [f, setF] = useState({ name: product?.name ?? '', description: product?.description ?? '', price: product ? String(product.price) : '', offers: product?.offers ?? '', category: product?.category ?? '', active: product?.active ?? true, adLinks: (product?.adLinks ?? []).filter((l) => !extraLinks.has(l)).join('\n'), formPage: product?.formPage ?? '', welcomeMessage: product?.welcomeMessage ?? '' });
+  const [extras, setExtras] = useState<{ page: string; adLinks: string }[]>((product?.extraPages ?? []).map((x) => ({ page: x.page, adLinks: x.links.join('\n') })));
+  const setExtra = (i: number, patch: Partial<{ page: string; adLinks: string }>) => setExtras(extras.map((x, j) => (j === i ? { ...x, ...patch } : x)));
+  const splitLinks = (text: string) => text.split(/[\s,]+/).filter(Boolean);
   // Las categorías salen del formulario de ventas configurado en los ajustes; sin formulario, el campo es libre.
   const formInfo = useApi<{ categories: string[]; pages: string[] }>('/api/athena/forms').data;
   const categories = formInfo?.categories ?? [];
   const pages = formInfo?.pages ?? [];
   async function save() {
-    const body = { ...f, price: Math.max(0, Math.round(Number(f.price) || 0)), adLinks: f.adLinks.split(/[\s,]+/).filter(Boolean) };
+    const body = { ...f, price: Math.max(0, Math.round(Number(f.price) || 0)), adLinks: splitLinks(f.adLinks), extraPages: extras.filter((x) => x.page.trim()).map((x) => ({ page: x.page.trim(), adLinks: splitLinks(x.adLinks) })) };
     await (product ? api('PUT', `/api/athena/products/${product.id}`, body) : api('POST', '/api/athena/products', body));
     await onSaved();
   }
@@ -191,7 +210,7 @@ function ProductModal({ product, onClose, onSaved, onChanged }: { product: Produ
           </select>
         ) : <input maxLength={80} value={f.category} onChange={(e) => setF({ ...f, category: e.target.value })} placeholder="Ej.: Camisetas Basicas" />}
       </Field>
-      <Field label="Página en el formulario de ventas" hint="Con esta página se registran las ventas de este producto, y es lo que decide en qué WhatsApp se ofrece: sale en las líneas que tengan marcada esta página (Ajustes → Líneas). Sin página, solo sale en las líneas que no tienen ninguna página marcada.">
+      <Field label={extras.length ? 'Página principal en el formulario de ventas' : 'Página en el formulario de ventas'} hint="Con esta página se registran las ventas de este producto, y es lo que decide en qué WhatsApp se ofrece: sale en las líneas que tengan marcada esta página (Ajustes → Líneas). Sin página, solo sale en las líneas que no tienen ninguna página marcada.">
         {pages.length ? (
           <select value={f.formPage} onChange={(e) => setF({ ...f, formPage: e.target.value })}>
             <option value="">Sin página</option>
@@ -199,9 +218,31 @@ function ProductModal({ product, onClose, onSaved, onChanged }: { product: Produ
           </select>
         ) : <input maxLength={80} value={f.formPage} onChange={(e) => setF({ ...f, formPage: e.target.value })} placeholder="Ej.: Tienda 35" />}
       </Field>
-      <Field label="Enlaces de anuncio (opcional)" hint="Uno por línea, por ejemplo fb.me/abc123. Cuando un cliente escriba desde ese anuncio, Athena le habla de este producto de una vez, sin preguntarle cuál le interesa. El enlace sale en el chat de quien llegó por el anuncio.">
+      <Field label={extras.length ? `Enlaces de anuncio de ${f.formPage || 'la página principal'} (opcional)` : 'Enlaces de anuncio (opcional)'} hint="Uno por línea, por ejemplo fb.me/abc123. Cuando un cliente escriba desde ese anuncio, Athena le habla de este producto de una vez, sin preguntarle cuál le interesa. El enlace sale en el chat de quien llegó por el anuncio.">
         <textarea rows={2} value={f.adLinks} onChange={(e) => setF({ ...f, adLinks: e.target.value })} placeholder="fb.me/abc123" />
       </Field>
+      {/* No es un <Field>: tiene varios controles y botones dentro. */}
+      <div className="field" role="group" aria-label="Otras páginas que venden este producto">
+        <span>Otras páginas que venden este mismo producto (opcional)</span>
+        {extras.map((x, i) => (
+          <div key={i} style={{ border: '1px solid var(--color-border, #e5e7eb)', borderRadius: 8, padding: 10, marginBottom: 8, display: 'grid', gap: 8 }}>
+            <div className="row" style={{ alignItems: 'center' }}>
+              <div className="grow">
+                {pages.length ? (
+                  <select aria-label={`Página adicional ${i + 1}`} value={x.page} onChange={(e) => setExtra(i, { page: e.target.value })}>
+                    <option value="">Elige la página</option>
+                    {[...new Set([x.page, ...pages].filter(Boolean))].filter((p) => p === x.page || (p !== f.formPage && !extras.some((y) => y.page === p))).map((p) => <option key={p} value={p}>{p}</option>)}
+                  </select>
+                ) : <input aria-label={`Página adicional ${i + 1}`} maxLength={80} value={x.page} onChange={(e) => setExtra(i, { page: e.target.value })} placeholder="Nombre de la página, igual que en el formulario" />}
+              </div>
+              <button type="button" className="btn sm ghost" onClick={() => setExtras(extras.filter((_, j) => j !== i))}>Quitar</button>
+            </div>
+            <textarea aria-label={`Enlaces de anuncio de ${x.page || 'esta página'}`} rows={2} value={x.adLinks} onChange={(e) => setExtra(i, { adLinks: e.target.value })} placeholder={`Enlaces de los anuncios de ${x.page || 'esta página'}, uno por línea`} />
+          </div>
+        ))}
+        <div><button type="button" className="btn sm" onClick={() => setExtras([...extras, { page: '', adLinks: '' }])}>Añadir otra página</button></div>
+        <span className="hint">Para cuando varias páginas con nombres distintos venden lo mismo. La venta se registra con la página del anuncio por el que llegó el cliente; si llegó sin anuncio, con la principal. Pon aquí los enlaces de los anuncios de cada página.</span>
+      </div>
       <label className="check"><input type="checkbox" checked={f.active} onChange={(e) => setF({ ...f, active: e.target.checked })} /> Athena puede ofrecerlo</label>
       {product ? <ProductPhotos product={product} onChanged={onChanged} /> : <p className="xs muted">Guarda el producto y ábrelo de nuevo para añadirle fotos.</p>}
     </FormModal>

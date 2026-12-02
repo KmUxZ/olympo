@@ -75,11 +75,12 @@ async function companyInfo(companyId: string): Promise<{ name: string; products:
 }
 
 /**
- * Lo que una línea puede ofrecer: los productos cuya página es una de las que atiende la línea.
+ * Lo que una línea puede ofrecer: los productos que tienen alguna de sus páginas (la principal o las demás) entre las que atiende la línea.
  * Una línea sin páginas marcadas ofrece todo el catálogo; sin línea (pruebas), también.
  */
 const IN_LINE = `($2::text IS NULL OR EXISTS (
-  SELECT 1 FROM athena_lines l WHERE l.id = $2::uuid AND (l.form_pages = '[]'::jsonb OR l.form_pages ? p.form_page)))`;
+  SELECT 1 FROM athena_lines l WHERE l.id = $2::uuid AND (l.form_pages = '[]'::jsonb OR l.form_pages ? p.form_page
+    OR EXISTS (SELECT 1 FROM jsonb_array_elements(p.extra_pages) x WHERE l.form_pages ? (x->>'page')))))`;
 
 async function knowledgeOf(companyId: string, lineId: string | null = null): Promise<{ k: Knowledge; model: string; hermes: boolean; form: FormConfig | null }> {
   const [s, company, products, faqs] = await Promise.all([
@@ -224,11 +225,11 @@ function priceFloor(products: { price: number; offers?: string }[]): number {
   return values.length ? Math.min(...values) : 0;
 }
 
-interface LineProduct { name: string; form_page: string; ad_links: string[] }
+interface LineProduct { name: string; form_page: string; ad_links: string[]; extra_pages: { page: string; links: string[] }[] }
 /** Los productos activos que ofrece la línea de esta conversación. */
 async function lineProducts(c: Conversation): Promise<LineProduct[]> {
   const { rows } = await db.query<LineProduct>(
-    `SELECT p.name, p.form_page, p.ad_links FROM athena_products p WHERE p.company_id = $1 AND p.active AND ${IN_LINE} ORDER BY p.created_at`,
+    `SELECT p.name, p.form_page, p.ad_links, p.extra_pages FROM athena_products p WHERE p.company_id = $1 AND p.active AND ${IN_LINE} ORDER BY p.created_at`,
     [c.company_id, c.line_id],
   );
   return rows;
@@ -244,6 +245,21 @@ function matchProduct(rows: LineProduct[], text: string): LineProduct | undefine
 }
 
 /**
+ * La página de un producto que se vende desde varias: la del anuncio por el que llegó el cliente. Sin anuncio conocido,
+ * la principal; salvo que esta línea no atienda la principal y sí otra de las del producto (un WhatsApp de una sola página).
+ */
+export function productPage(p: { form_page: string; extra_pages?: { page: string; links: string[] }[] }, adLink: string, linePages: string[]): string {
+  const extras = p.extra_pages ?? [];
+  const byAd = adLink ? extras.find((x) => (x.links ?? []).includes(adLink)) : undefined;
+  if (byAd) return byAd.page;
+  if (linePages.length && !linePages.includes(p.form_page)) {
+    const here = extras.find((x) => linePages.includes(x.page));
+    if (here) return here.page;
+  }
+  return p.form_page;
+}
+
+/**
  * La «Página» del formulario con la que se registra la venta: la del producto que compró el cliente. El producto se sabe
  * por el nombre que anotó Athena; si no lo anotó, porque la línea solo ofrece uno o por el anuncio del que llegó.
  * Si no se sabe cuál fue y hay páginas distintas en juego, no se adivina: se devuelve la lista para que Athena lo diga.
@@ -254,8 +270,11 @@ async function salePage(c: Conversation, d: Draft, general: string): Promise<{ p
     ?? (rows.length === 1 ? rows[0] : undefined)
     ?? (c.ad_link ? rows.find((p) => (p.ad_links ?? []).includes(c.ad_link)) : undefined);
   // La página general solo vale para los productos que no tienen una propia (líneas sin páginas marcadas).
-  if (sold) return { page: sold.form_page || general };
-  if (rows.some((p) => p.form_page)) return { ask: rows.map((p) => p.name) };
+  if (sold) {
+    const linePages = c.line_id ? ((await db.query<{ form_pages: string[] }>(`SELECT form_pages FROM athena_lines WHERE id = $1`, [c.line_id])).rows[0]?.form_pages ?? []) : [];
+    return { page: productPage(sold, c.ad_link ?? '', linePages) || general };
+  }
+  if (rows.some((p) => p.form_page || p.extra_pages?.length)) return { ask: rows.map((p) => p.name) };
   return { page: general };
 }
 
@@ -322,8 +341,8 @@ function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: n
           c.order_code = c.is_shadow ? 'SOMBRA' : c.is_test ? 'PRUEBA' : 'FORMULARIO';
           await db.query(`UPDATE athena_conversations SET order_code = $2 WHERE id = $1`, [c.id, c.order_code]);
           await addMessage(c, 'sistema', dry
-            ? `${c.is_shadow ? 'En sombra' : 'Prueba'}: aquí Athena registraría la venta en el formulario de ${sale.form === 'oficina' ? 'oficina' : 'País y Bogotá'} (${sale.summary}). El formulario se leyó y la respuesta es válida; no se envió.`
-            : `Athena registró la venta en el formulario de ${sale.form === 'oficina' ? 'oficina' : 'País y Bogotá'} (${sale.summary}).`);
+            ? `${c.is_shadow ? 'En sombra' : 'Prueba'}: aquí Athena registraría la venta en el formulario de ${sale.form === 'oficina' ? 'oficina' : 'País y Bogotá'} (${sale.summary} · página ${where.page || 'sin definir'}). El formulario se leyó y la respuesta es válida; no se envió.`
+            : `Athena registró la venta en el formulario de ${sale.form === 'oficina' ? 'oficina' : 'País y Bogotá'} (${sale.summary} · página ${where.page || 'sin definir'}).`);
           return 'Pedido registrado. Dile al cliente que su pedido quedó anotado y que el equipo de despachos le escribe con la guía.';
         } catch (err) {
           const why = err instanceof FormError ? err.message : 'no se pudo enviar al formulario';
