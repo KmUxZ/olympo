@@ -74,6 +74,22 @@ export async function guidePdf(operatorId: string, orderRef: string): Promise<st
   return /^https:\/\//i.test(url) ? url : null;
 }
 
+/**
+ * Valor de una orden según Hoko: la suma de sus productos (precio por cantidad), que es lo que se cobra al entregar.
+ * `value` es null si la orden no trae productos con precio. `credit` = no se cobra nada al entregar.
+ */
+export async function orderValue(operatorId: string, orderRef: string): Promise<{ value: number | null; credit: boolean }> {
+  const data = await withToken(operatorId, (t) => request('GET', `/member/order/${encodeURIComponent(orderRef)}`, t));
+  const products: unknown[] = Array.isArray(data?.products) ? data.products : [];
+  let sum = 0;
+  for (const p of products as Record<string, unknown>[]) {
+    const price = Number(p?.price_unity), amount = Number(p?.amount);
+    if (!Number.isFinite(price) || !Number.isFinite(amount)) return { value: null, credit: String(data?.payment) === '1' };
+    sum += price * amount;
+  }
+  return { value: products.length && sum > 0 ? Math.round(sum) : null, credit: String(data?.payment) === '1' };
+}
+
 /** Explica un fallo de Hoko en palabras de quien administra la cuenta. */
 export function describeHokoError(err: HokoError): string {
   const detail = ` (Hoko respondió ${err.status || 'sin conexión'}: ${err.message})`;

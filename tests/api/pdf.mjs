@@ -8,7 +8,7 @@ const call = async (m, p, c, b) => { const r = await fetch(BASE + p, { method: m
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // Hoko de mentira
-const hoko = { logins: 0, orders: 0, token: 'tok-1', guides: { 9101: 'https://hoko.test/print-guide/9101/0/aaa', 9102: null, 9666: 'https://sitio-malo.example/guia.pdf', 9667: 'https://hoko.test.sitio-malo.example/guia.pdf' } };
+const hoko = { logins: 0, orders: 0, token: 'tok-1', products: { 9101: [{ stock_id: 1, price_unity: 42500, amount: 2 }], 9103: [{ stock_id: 1, price_unity: 90000, amount: 1 }] }, guides: { 9101: 'https://hoko.test/print-guide/9101/0/aaa', 9102: null, 9666: 'https://sitio-malo.example/guia.pdf', 9667: 'https://hoko.test.sitio-malo.example/guia.pdf' } };
 const mock = createServer((req, res) => {
   let body = '';
   req.on('data', (c) => (body += c));
@@ -24,7 +24,7 @@ const mock = createServer((req, res) => {
       if (req.headers.authorization !== `Bearer ${hoko.token}`) return send(401, { status: 'error', code: 'INVALID_TOKEN' });
       if (!(m[1] in hoko.guides)) return send(404, { message: 'Orden no encontrada' });
       const pdf = hoko.guides[m[1]];
-      return send(200, { id: Number(m[1]), guide: pdf ? { number: '2400' + m[1], state: 2 } : null, ...(pdf ? { guide_pdf: pdf } : {}) });
+      return send(200, { id: Number(m[1]), payment: '0', ...(hoko.products[m[1]] ? { products: hoko.products[m[1]] } : {}), guide: pdf ? { number: '2400' + m[1], state: 2 } : null, ...(pdf ? { guide_pdf: pdf } : {}) });
     }
     if (req.method === 'GET' && req.url === '/api/member/store') return req.headers.authorization === `Bearer ${hoko.token}` ? send(200, { id: 321, name: 'Mi Tienda' }) : send(401, { status: 'error' });
     send(404, { message: 'no' });
@@ -74,11 +74,21 @@ check('el enlace redirige al PDF de Hoko, sin sesión', res.status === 302 && re
 res = await open(link);
 check('la segunda vez no vuelve a consultar a Hoko', res.status === 302 && hoko.orders === before + 1, hoko);
 
+// El valor de Hermes ($90.000) no coincide con el de la orden en Hoko (2 × $42.500): queda en «Te toca», sin corregir nada
+let dv = await get(o1.id);
+check('si el valor no coincide con Hoko, avisa en Te toca con los dos valores', dv.order.attention === true && /no coincide/.test(dv.order.attentionReason) && dv.order.attentionReason.includes('90.000') && dv.order.attentionReason.includes('85.000') && dv.order.total === 90000, dv.order);
+await hook({ order_id: 9101, number: '24009101', last_state: 9, phone: '3004440001' });
+dv = await get(o1.id);
+check('el aviso del valor no se repite con cada cambio de la guía', dv.events.filter((e) => e.type === 'atencion' && /no coincide/.test(e.detail)).length === 1, dv.events);
+dv = await get(o0.id);
+check('sin cuenta de Hoko conectada no se compara', dv.order.attention === false, dv.order);
+
 // Token vencido: vuelve a iniciar sesión solo
 const o2 = await order('Beto Dos', '3004440002');
 hoko.guides[9103] = 'https://hoko.test/print-guide/9103/0/bbb';
 await hook({ order_id: 9103, number: '24009103', last_state: 2, phone: '3004440002' });
 const link2 = /\/g\/[A-Za-z0-9_-]{12,40}/.exec(guideMsg(await get(o2.id))?.body ?? '')?.[0];
+check('si el valor coincide, no avisa', (await get(o2.id)).order.attention === false, (await get(o2.id)).order);
 hoko.token = 'tok-2';
 const loginsBefore = hoko.logins;
 res = await open(link2);

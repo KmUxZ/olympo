@@ -4,6 +4,7 @@
 // Referencia: https://hoko.com.co/api-documentation · modelos GuideWebhookPayload y GuideState.
 import { db } from '../db/db.ts';
 import * as bot from './bot.ts';
+import * as hokoApi from './hoko-api.ts';
 
 export interface HokoOperator { id: string; company_id: string; name: string; carrier: string }
 
@@ -47,6 +48,31 @@ function incidentType(text: string): string {
 }
 
 const text = (v: unknown, max: number): string => (typeof v === 'string' || typeof v === 'number' ? String(v).trim().slice(0, max) : '');
+
+const cop = (n: number) => `$${n.toLocaleString('es-CO')}`;
+
+/**
+ * Compara el valor que Hermes le dice al cliente con el de la orden en Hoko. Se hace una sola vez por pedido,
+ * cuando ya está enlazado. Si no coinciden no se corrige nada: queda en «Te toca» para que una persona decida.
+ */
+export async function checkOrderValue(op: { id: string; name: string }, orderId: string): Promise<void> {
+  const o = (await db.query<bot.Order & { operator_ref: string; operator_total_at: Date | null }>(`SELECT * FROM hermes_orders WHERE id = $1`, [orderId])).rows[0];
+  if (!o || !o.operator_ref || o.operator_total_at) return;
+  let res: { value: number | null; credit: boolean };
+  try {
+    res = await hokoApi.orderValue(op.id, o.operator_ref);
+  } catch (err) {
+    // Sin cuenta conectada, sin conexión, sesión o límite: se reintenta con el siguiente aviso de esa guía.
+    if (!(err instanceof hokoApi.HokoError) || [0, 401, 429].includes(err.status)) return;
+    res = { value: null, credit: false };
+  }
+  // Solo el primero que llega avisa: dos avisos seguidos de la misma guía no deben repetir la alerta.
+  const first = await db.query(`UPDATE hermes_orders SET operator_total = $2, operator_total_at = now() WHERE id = $1 AND operator_total_at IS NULL RETURNING id`, [o.id, res.value]);
+  if (!first.rows.length || res.value === null || res.credit || o.payment === 'pagado' || res.value === Number(o.total)) return;
+  const now = await bot.getOrder(o.company_id, o.id);
+  if (!now || ['entregado', 'devuelto', 'cancelado'].includes(now.status)) return;
+  await bot.setAttention(now, `El valor no coincide con ${op.name}: en Hermes el pedido vale ${cop(Number(o.total))} y la orden ${o.operator_ref} suma ${cop(res.value)}. Al cliente se le está diciendo el de Hermes: revisa cuál es el correcto`);
+}
 
 type Row = bot.Order & { operator_id: string | null; operator_ref: string; operator_state: string };
 
@@ -96,6 +122,7 @@ export async function handleGuideEvent(op: HokoOperator, raw: unknown): Promise<
     await bot.logEvent(order, 'operador_asignado', `Enlazado con la orden ${ref} de ${op.name}`, op.name);
   }
 
+  void checkOrderValue(op, order.id).catch(() => undefined);
   // Hoko repite avisos con el mismo estado: solo se actúa cuando cambia.
   if (order.operator_state === String(state)) return record('Sin cambios: ese estado ya estaba registrado.');
   // Si el paquete ya salió de la oficina, se dejan de enviar los recordatorios de oficina.
@@ -228,6 +255,7 @@ async function recoverUnmatchedGuides(): Promise<void> {
     await bot.logEvent(o, 'operador_asignado', `Enlazado con la orden ${e.external_ref} de ${e.name} (aviso recuperado)`, e.name);
     await bot.dispatch((await bot.getOrder(e.company_id, o.id))!, { carrier: e.carrier || e.name, trackingNumber: e.guide_number, trackingUrl: '' }, e.name);
     await db.query(`UPDATE hermes_operator_events SET order_id = $2, result = $3 WHERE id = $1`, [e.id, o.id, `Recuperado: despachado con la guía ${e.guide_number}.`]);
+    void checkOrderValue({ id: e.operator_id, name: e.name }, o.id).catch(() => undefined);
     done++;
   }
 }

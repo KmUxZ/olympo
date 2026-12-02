@@ -2,7 +2,6 @@
 import { sheetFileText } from '../../lib/xlsx';
 import { useState } from 'react';
 import { api } from '../../lib/api';
-import { downloadCsv } from '../../lib/format';
 import { Badge, ErrorNote, Modal } from '../../components/ui';
 
 type Row = Record<string, string>;
@@ -23,7 +22,6 @@ const COLUMNS: Record<string, string[]> = {
   externalRef: ['referencia', 'ref', 'id', 'numero de pedido'],
 };
 const DEFAULT_ORDER = ['customerName', 'phone', 'address', 'neighborhood', 'city', 'products', 'total'];
-const HEADERS = ['Nombre', 'Teléfono', 'Dirección', 'Barrio', 'Ciudad', 'Productos', 'Valor', 'Pago', 'Indicaciones', 'Vendedora', 'Referencia'];
 const plain = (s: string) => s.toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu, '').replace(/\s+/g, ' ').trim();
 
 /** Separa una línea respetando comillas (formato CSV). */
@@ -112,8 +110,6 @@ export function ImportModal({ onClose, onImported }: { onClose: () => void; onIm
       setBusy(false);
     }
   }
-  const template = () => downloadCsv('plantilla-pedidos-hermes.csv', HEADERS, [['Laura Gómez', '3001234567', 'Calle 10 # 5-20 apto 201', 'Centro', 'Cali', '2 fajas talla M y 1 crema', 120000, 'Contraentrega', 'Portería', '', '']]);
-
   return (
     <Modal title="Importar pedidos en lote" onClose={onClose} wide>
       <div className="modal-body">
@@ -136,17 +132,17 @@ export function ImportModal({ onClose, onImported }: { onClose: () => void; onIm
         ) : !preview ? (
           <>
             <p className="small muted">
-              Copia las filas en Excel o Google Sheets y pégalas aquí, o sube un archivo CSV. Columnas: <strong>Nombre, Teléfono, Dirección, Barrio, Ciudad, Productos, Valor</strong>,
+              Copia las filas en Excel o Google Sheets y pégalas aquí, o sube el libro de Excel (.xlsx) tal cual; también sirve un CSV. Columnas: <strong>Nombre, Teléfono, Dirección, Barrio, Ciudad, Productos, Valor</strong>,
               y opcionales Pago, Indicaciones, Vendedora y Referencia. Si incluyes la fila de títulos, el orden no importa.
             </p>
             <textarea aria-label="Filas a importar" value={text} onChange={(e) => setText(e.target.value)} placeholder={'Nombre\tTeléfono\tDirección\tBarrio\tCiudad\tProductos\tValor\nLaura Gómez\t3001234567\tCalle 10 # 5-20\tCentro\tCali\t2 fajas talla M\t120000'} className="mono" style={{ minHeight: 190 }} />
             <div className="actions">
               <button className="btn primary" disabled={busy || !text.trim()} onClick={() => void review()}>{busy ? 'Revisando…' : 'Revisar antes de importar'}</button>
               <label className="btn" style={{ cursor: 'pointer' }}>
-                Elegir archivo CSV
+                Subir Excel
                 <input type="file" accept=".xlsx,.xlsm,.xls,.csv,.txt,.tsv,text/csv,text/plain" className="sr-only" onChange={(e) => void loadFile(e.target.files?.[0])} />
               </label>
-              <button className="btn ghost" onClick={template}>Descargar plantilla</button>
+              <a className="btn ghost" href="/api/hermes/import/template" download>Descargar plantilla (Excel)</a>
             </div>
             <p className="xs muted">Nada se crea todavía: primero verás qué filas están listas y cuáles tienen problemas. Máximo 300 filas por lote.</p>
           </>

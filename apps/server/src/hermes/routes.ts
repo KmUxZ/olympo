@@ -481,6 +481,16 @@ export function hermesRoutes(app: FastifyInstance): void {
     return out;
   }
 
+  /** Plantilla de la carga de pedidos, como libro de Excel: se llena y se sube tal cual. */
+  app.get('/api/hermes/import/template', guard('admin', 'supervisor'), async (_req, reply) =>
+    reply
+      .header('content-type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+      .header('content-disposition', 'attachment; filename="plantilla-pedidos-hermes.xlsx"')
+      .send(buildXlsx('Pedidos', [
+        ['Nombre', 'Teléfono', 'Dirección', 'Barrio', 'Ciudad', 'Productos', 'Valor', 'Pago', 'Indicaciones', 'Vendedora', 'Referencia'],
+        ['Laura Gómez', '3001234567', 'Calle 10 # 5-20 apto 201', 'Centro', 'Cali', '2 fajas talla M y 1 crema', 120000, 'Contraentrega', 'Portería', '', ''],
+      ])));
+
   app.post('/api/hermes/import/preview', guard('admin', 'supervisor'), async (req) => {
     const b = parse(importBody, req.body);
     const rows = await inspectRows(req.ctx, b.rows);
