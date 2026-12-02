@@ -315,6 +315,12 @@ check('anota desde qué anuncio llegó cada cliente, contando cada chat una vez,
 check('sin pedirle nada a la IA y sin guardar las conversaciones', seen.length === aiBefore && (await inbox()).length + (await inbox('?view=sombra')).length === convsBefore && athenaTo(AD1).length === 0, [seen.length - aiBefore]);
 check('la línea dice cuántos chats ha recolectado', (await call('GET', '/api/athena/lines', sup)).json.lines.find((l) => l.id === LB).adChats === 3);
 
+// Un mismo anuncio que trae chats a dos WhatsApp aparece con las dos líneas y la cuenta de cada una.
+write(`${A}_573001110501`, 'vengo del anuncio', new Date(), [{ type: 'ad_click', url: 'https://fb.me/GadgetUno' }]);
+await poll();
+const two = (await call('GET', '/api/athena/ads', sup)).json.ads.find((x) => x.link === 'fb.me/GadgetUno');
+check('un anuncio que llega a dos líneas muestra las dos con sus chats, y la principal es la que más trae', two?.lineName === 'Gadgets' && JSON.stringify(two.lines) === JSON.stringify([{ name: 'Gadgets', chats: 2 }, { name: 'Bóxer', chats: 1 }]), two);
+
 // ── Quitar una línea ──
 r = await call('DELETE', `/api/athena/lines/${LB}`, adm);
 write(CB2, 'hola?');

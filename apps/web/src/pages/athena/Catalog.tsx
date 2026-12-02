@@ -5,7 +5,7 @@ import { Badge, Empty, ErrorNote, Field, FormModal, Loading, PageHero } from '..
 
 interface Product { id: string; name: string; description: string; price: number; offers: string; category: string; active: boolean; images: string[]; adLinks: string[]; formPage: string; extraPages?: { page: string; links: string[] }[]; welcomeMessage: string }
 interface LineOption { id: string; name: string; pageId: string; formPages: string[] }
-interface Ad { link: string; chats: number; sales: number; lastAt: string; lineName: string | null; productId: string | null; productName: string | null; page: string }
+interface Ad { link: string; chats: number; sales: number; lastAt: string; lineName: string | null; lines?: { name: string; chats: number }[]; productId: string | null; productName: string | null; page: string }
 interface Faq { id: string; question: string; answer: string; active: boolean }
 const money = (n: number) => `$${n.toLocaleString('es-CO')}`;
 
@@ -114,7 +114,7 @@ export function AthenaCatalog() {
                 {ads.data.ads.map((a) => (
                   <tr key={a.link}>
                     <td><a href={`https://${a.link}`} target="_blank" rel="noreferrer noopener">{a.link}</a></td>
-                    <td>{a.lineName || <span className="muted">—</span>}</td>
+                    <td>{(a.lines?.length ?? 0) > 1 ? a.lines!.map((l) => <span key={l.name} style={{ display: 'block' }}>{l.name} ({l.chats})</span>) : (a.lineName || <span className="muted">—</span>)}</td>
                     <td>{a.chats}</td>
                     <td>{a.sales || <span className="muted">—</span>}</td>
                     <td className="nowrap">{new Date(a.lastAt).toLocaleString('es-CO', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}</td>

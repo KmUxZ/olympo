@@ -188,7 +188,7 @@ export function athenaRoutes(app: FastifyInstance): void {
   interface AdProduct { id: string; name: string; ad_links: string[]; form_page: string; extra_pages: { page: string; links: string[] }[] }
   // Los anuncios desde los que han llegado clientes, para decirle a Athena de qué producto es cada uno.
   app.get('/api/athena/ads', guard('admin', 'supervisor'), async (req) => {
-    const [seen, products] = await Promise.all([
+    const [seen, products, perLine] = await Promise.all([
       db.query<{ link: string; chats: number; sales: number; lastAt: Date; lineName: string | null }>(
         `SELECT a.link, count(DISTINCT a.chat_key)::int AS chats, max(a.seen_at) AS "lastAt", max(l.name) AS "lineName",
                 (SELECT count(*)::int FROM athena_conversations c WHERE c.company_id = $1 AND c.ad_link = a.link AND c.order_code <> '' AND NOT c.is_shadow AND NOT c.is_test) AS sales
@@ -197,10 +197,21 @@ export function athenaRoutes(app: FastifyInstance): void {
         [req.ctx.companyId],
       ),
       db.query<AdProduct>(`SELECT id, name, ad_links, form_page, extra_pages FROM athena_products WHERE company_id = $1 ORDER BY created_at`, [req.ctx.companyId]),
+      // Un mismo anuncio puede traer chats a más de un WhatsApp: se cuenta por línea, sin quedarse con una sola.
+      db.query<{ link: string; name: string; chats: number }>(
+        `SELECT a.link, coalesce(l.name, '') AS name, count(DISTINCT a.chat_key)::int AS chats
+           FROM athena_ad_sightings a LEFT JOIN athena_lines l ON l.id = a.line_id
+          WHERE a.company_id = $1 GROUP BY a.link, coalesce(l.name, '')`,
+        [req.ctx.companyId],
+      ),
     ]);
+    const linesOf = new Map<string, { name: string; chats: number }[]>();
+    for (const r of perLine.rows) if (r.name) linesOf.set(r.link, [...(linesOf.get(r.link) ?? []), { name: r.name, chats: r.chats }]);
+    for (const list of linesOf.values()) list.sort((x, y) => y.chats - x.chats);
     const owner = new Map<string, { id: string; name: string; page: string }>();
     for (const p of products.rows) for (const link of p.ad_links ?? []) if (!owner.has(link)) owner.set(link, { id: p.id, name: p.name, page: (p.extra_pages ?? []).find((x) => x.links.includes(link))?.page ?? p.form_page });
-    return { ads: seen.rows.map((a) => ({ ...a, productId: owner.get(a.link)?.id ?? null, productName: owner.get(a.link)?.name ?? null, page: owner.get(a.link)?.page ?? '' })) };
+    // «lineName» es la línea por la que más chats han entrado; «lines», todas, con su cuenta.
+    return { ads: seen.rows.map((a) => ({ ...a, lineName: linesOf.get(a.link)?.[0]?.name ?? null, lines: linesOf.get(a.link) ?? [], productId: owner.get(a.link)?.id ?? null, productName: owner.get(a.link)?.name ?? null, page: owner.get(a.link)?.page ?? '' })) };
   });
   /** Asigna un anuncio a un producto (o lo deja sin asignar). Un anuncio es de un solo producto y, si el producto se vende desde varias páginas, de una sola de ellas. */
   app.put('/api/athena/ads', guard('admin', 'supervisor'), async (req) => {
