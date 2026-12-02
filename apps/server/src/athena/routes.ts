@@ -29,7 +29,7 @@ const productBody = z.object({
   category: z.string().trim().max(80).default(''),
   active: z.boolean().default(true),
   /** Enlaces de los anuncios de este producto («fb.me/abc»): un chat que llega por uno de ellos pregunta por este producto. */
-  adLinks: z.array(z.string().trim().max(300)).max(40).default([]),
+  adLinks: z.array(z.string().trim().max(300)).max(1000).default([]),
   /** Opción de «Página» del formulario con la que se registran las ventas de este producto. También define en qué líneas se ofrece: en las que atienden esa página. */
   formPage: z.string().trim().max(80).default(''),
   /** Mensaje de bienvenida de este producto: lo primero que Athena dice al presentarlo. */
