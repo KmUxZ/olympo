@@ -115,7 +115,7 @@ export function athenaRoutes(app: FastifyInstance): void {
     const owner = await db.query(`SELECT 1 FROM athena_products WHERE id = $1 AND company_id = $2`, [id, req.ctx.companyId]);
     if (!owner.rows.length) throw notFound('Producto no encontrado.');
     const count = (await db.query(`SELECT count(*)::int AS n FROM athena_images WHERE product_id = $1`, [id])).rows[0].n;
-    if (count >= 20) throw badRequest('Cada producto admite hasta 20 fotos. Quita alguna para añadir otra.', 'demasiadas_fotos');
+    if (count >= 35) throw badRequest('Cada producto admite hasta 35 fotos. Quita alguna para añadir otra.', 'demasiadas_fotos');
     const { rows } = await db.query(`INSERT INTO athena_images (company_id, product_id, mime, data) VALUES ($1, $2, $3, $4) RETURNING id`, [req.ctx.companyId, id, b.mime, b.data]);
     return { id: rows[0].id };
   });
