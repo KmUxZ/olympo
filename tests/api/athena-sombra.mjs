@@ -159,6 +159,7 @@ await poll();
 d = await conv((await shadowList()).conversations.find((c) => c.phone.endsWith('3001117777')).id);
 check('si el anuncio no está asignado, Athena no supone el producto y el chat muestra el enlace para asignarlo', !estado().includes('Producto del anuncio') && d.messages[0].role === 'sistema' && d.messages[0].body.includes('fb.me/OtroAnuncio9') && d.messages[0].body.includes('no está asignado'), [estado(), d.messages]);
 check('la regla de preguntar primero por el producto va en las instrucciones', JSON.stringify(seen.at(-1).system).includes('preguntarle qué producto le interesa'));
+check('un lugar de fuera de Colombia que nombre el cliente es un diseño, no su ciudad', JSON.stringify(seen.at(-1).system).includes('Diseños, no ciudades') && JSON.stringify(seen.at(-1).system).includes('Notre Dame'));
 check('y esa pregunta va abierta, sin darle opciones al cliente', JSON.stringify(seen.at(-1).system).includes('sin darle opciones') && !JSON.stringify(seen.at(-1).system).includes('nómbrale los'));
 let ads = (await call('GET', '/api/athena/ads', sup)).json.ads;
 check('la lista de anuncios muestra los que han traído clientes y de qué producto es cada uno', ads.length === 2 && ads.find((x) => x.link === 'fb.me/AbC123').productName === 'Camisetas Básicas' && ads.find((x) => x.link === 'fb.me/AbC123').chats === 1 && ads.find((x) => x.link === 'fb.me/OtroAnuncio9').productId === null && (await call('GET', '/api/athena/ads', v1)).status === 403, ads);
@@ -236,6 +237,15 @@ check('y se devuelve a la principal', r.json.page === MAIN && !mp.extraPages[0].
 r = await call('PUT', '/api/athena/ads', sup, { link: 'fb.me/DeLaOtra2', productId: null });
 mp = (await call('GET', '/api/athena/products', sup)).json.products.find((x) => x.id === multi.id);
 check('al quitarle un anuncio al producto, también sale de su página', !mp.adLinks.includes('fb.me/DeLaOtra2') && !mp.extraPages[0].links.includes('fb.me/DeLaOtra2'), mp);
+
+// Dos mensajes seguidos del cliente, sin que el equipo responda: en el segundo Athena ya saludó.
+const CW = `${PAGE}_573001113131`;
+write(CW, 'Hola, info', null);
+await poll();
+const firstState = stateOf(seen.at(-1));
+write(CW, 'les hablo desde Neiva, cómo es el envío?', null);
+await poll();
+check('si Athena ya preparó su respuesta y el cliente escribe otra vez, no repite la bienvenida', !firstState.includes('la bienvenida ya pasó') && stateOf(seen.at(-1)).includes('Ya le respondiste antes al cliente') && stateOf(seen.at(-1)).includes('la bienvenida ya pasó'), [firstState, stateOf(seen.at(-1))]);
 
 // ── Apagar ──
 r = await call('PUT', '/api/athena/shadow', adm, { pageId: PAGE, enabled: false });
