@@ -74,19 +74,14 @@ async function companyInfo(companyId: string): Promise<{ name: string; products:
   return { name: rows[0]?.name ?? '', products: rows[0]?.products ?? [] };
 }
 
-/** Lo que una línea puede ofrecer: los productos sin línea asignada se ofrecen en todas. Sin línea (pruebas), todo el catálogo. */
-const IN_LINE = `($2::text IS NULL
-  OR p.line_ids ? $2
-  -- Por página: el producto es de una de las páginas que atiende la línea.
-  OR (p.form_page <> '' AND EXISTS (SELECT 1 FROM athena_lines l WHERE l.id = $2::uuid AND l.form_pages ? p.form_page))
-  -- Sin línea marcada se ofrece en todas, salvo en las líneas que ya definen lo suyo por páginas (hay productos con esas páginas).
-  OR (p.line_ids = '[]'::jsonb AND NOT EXISTS (
-        SELECT 1 FROM athena_lines l JOIN athena_products x ON x.company_id = l.company_id AND x.active AND x.form_page <> '' AND l.form_pages ? x.form_page
-         WHERE l.id = $2::uuid)))`;
+/**
+ * Lo que una línea puede ofrecer: los productos cuya página es una de las que atiende la línea.
+ * Una línea sin páginas marcadas ofrece todo el catálogo; sin línea (pruebas), también.
+ */
+const IN_LINE = `($2::text IS NULL OR EXISTS (
+  SELECT 1 FROM athena_lines l WHERE l.id = $2::uuid AND (l.form_pages = '[]'::jsonb OR l.form_pages ? p.form_page)))`;
 
 async function knowledgeOf(companyId: string, lineId: string | null = null): Promise<{ k: Knowledge; model: string; hermes: boolean; form: FormConfig | null }> {
-  // Cada línea puede tener su propia bienvenida y su propia «Página» en el formulario de ventas.
-  const line = lineId ? (await db.query<{ welcome_message: string; form_page: string }>(`SELECT welcome_message, form_page FROM athena_lines WHERE id = $1 AND company_id = $2`, [lineId, companyId])).rows[0] : undefined;
   const [s, company, products, faqs] = await Promise.all([
     settingsOf(companyId),
     companyInfo(companyId),
@@ -95,7 +90,7 @@ async function knowledgeOf(companyId: string, lineId: string | null = null): Pro
   ]);
   const hermes = company.products.includes('hermes');
   // Con destino «formulario» las ventas se registran en el formulario del equipo y no dependen de Hermes.
-  const form: FormConfig | null = s.orderDestination === 'formulario' && s.formHomeId ? { homeId: s.formHomeId, officeId: s.formOfficeId, seller: s.formSeller, page: line?.form_page || s.formPage } : null;
+  const form: FormConfig | null = s.orderDestination === 'formulario' && s.formHomeId ? { homeId: s.formHomeId, officeId: s.formOfficeId, seller: s.formSeller, page: s.formPage } : null;
   // Si el formulario no se puede leer ahora, se sigue sin la lista: el envío volverá a comprobarlo.
   const categories = form ? await categoriesOf(form).catch(() => [] as string[]) : [];
   return {
@@ -103,22 +98,22 @@ async function knowledgeOf(companyId: string, lineId: string | null = null): Pro
     hermes,
     form,
     k: {
-      assistantName: s.assistantName, companyName: company.name, about: s.businessAbout, tone: s.tone, shipping: s.shippingPolicy, payment: s.paymentPolicy, rules: s.extraRules, dataRequest: s.dataRequest, welcome: line?.welcome_message || s.welcomeMessage,
+      assistantName: s.assistantName, companyName: company.name, about: s.businessAbout, tone: s.tone, shipping: s.shippingPolicy, payment: s.paymentPolicy, rules: s.extraRules, dataRequest: s.dataRequest, welcome: s.welcomeMessage,
       canCreateOrders: s.createOrders && (s.orderDestination === 'formulario' ? Boolean(form) : hermes), products: products.rows, faqs: faqs.rows,
       orderMode: s.orderDestination, categories, officePickup: Boolean(form?.officeId), shippingCost: s.shippingCost,
     },
   };
 }
 
-/** El producto activo que tiene asignado ese enlace de anuncio, o vacío. */
-export async function adProductOf(companyId: string, adLink: string): Promise<string> {
+/** El producto activo que tiene asignado ese enlace de anuncio, o vacío. Solo cuenta si la línea del chat ofrece ese producto. */
+export async function adProductOf(companyId: string, adLink: string, lineId: string | null = null): Promise<string> {
   if (!adLink) return '';
-  const { rows } = await db.query<{ name: string }>(`SELECT name FROM athena_products WHERE company_id = $1 AND active AND ad_links ? $2 ORDER BY created_at LIMIT 1`, [companyId, adLink]);
+  const { rows } = await db.query<{ name: string }>(`SELECT p.name FROM athena_products p WHERE p.company_id = $1 AND p.active AND ${IN_LINE} AND p.ad_links ? $3 ORDER BY p.created_at LIMIT 1`, [companyId, lineId, adLink]);
   return rows[0]?.name ?? '';
 }
 /** Línea del estado que le dice al cerebro por qué producto llegó el cliente. */
 async function adState(c: Conversation): Promise<string> {
-  const product = await adProductOf(c.company_id, c.ad_link);
+  const product = await adProductOf(c.company_id, c.ad_link, c.line_id);
   return product ? `\nProducto del anuncio por el que llegó el cliente: ${product}` : '';
 }
 
@@ -229,25 +224,39 @@ function priceFloor(products: { price: number; offers?: string }[]): number {
   return values.length ? Math.min(...values) : 0;
 }
 
-/**
- * La «Página» del formulario que corresponde a lo que se vendió: la del producto del catálogo que compró el cliente
- * (por su nombre, por su categoría o por el anuncio del que llegó). Vacío si ningún producto tiene página propia.
- */
-async function salePage(c: Conversation, d: Draft): Promise<string> {
-  const { rows } = await db.query<{ name: string; category: string; form_page: string; ad_links: string[] }>(
-    `SELECT p.name, p.category, p.form_page, p.ad_links FROM athena_products p WHERE p.company_id = $1 AND p.active AND ${IN_LINE} ORDER BY p.created_at`,
+interface LineProduct { name: string; form_page: string; ad_links: string[] }
+/** Los productos activos que ofrece la línea de esta conversación. */
+async function lineProducts(c: Conversation): Promise<LineProduct[]> {
+  const { rows } = await db.query<LineProduct>(
+    `SELECT p.name, p.form_page, p.ad_links FROM athena_products p WHERE p.company_id = $1 AND p.active AND ${IN_LINE} ORDER BY p.created_at`,
     [c.company_id, c.line_id],
   );
-  if (!rows.some((p) => p.form_page)) return '';
-  // Primero se identifica cuál producto se vendió; después se mira si ese tiene página propia.
-  const wanted = plainName(d.producto_catalogo ?? '');
-  const category = plainName(d.categoria ?? '');
-  const sameCategory = category ? rows.filter((p) => plainName(p.category) === category) : [];
-  const sold = (wanted && (rows.find((p) => plainName(p.name) === wanted) ?? rows.find((p) => plainName(p.name).includes(wanted) || wanted.includes(plainName(p.name)))))
-    // La categoría solo sirve si es de un único producto: con dos de la misma categoría no se sabe cuál fue.
-    || (sameCategory.length === 1 ? sameCategory[0] : undefined)
-    || (c.ad_link ? rows.find((p) => (p.ad_links ?? []).includes(c.ad_link)) : undefined);
-  return sold?.form_page ?? '';
+  return rows;
+}
+/** El producto que corresponde a un nombre: el que se llama igual; por parecido solo si no hay duda (uno solo se parece). */
+function matchProduct(rows: LineProduct[], text: string): LineProduct | undefined {
+  const wanted = plainName(text);
+  if (!wanted) return undefined;
+  const exact = rows.find((p) => plainName(p.name) === wanted);
+  if (exact) return exact;
+  const near = rows.filter((p) => plainName(p.name).includes(wanted) || wanted.includes(plainName(p.name)));
+  return near.length === 1 ? near[0] : undefined;
+}
+
+/**
+ * La «Página» del formulario con la que se registra la venta: la del producto que compró el cliente. El producto se sabe
+ * por el nombre que anotó Athena; si no lo anotó, porque la línea solo ofrece uno o por el anuncio del que llegó.
+ * Si no se sabe cuál fue y hay páginas distintas en juego, no se adivina: se devuelve la lista para que Athena lo diga.
+ */
+async function salePage(c: Conversation, d: Draft, general: string): Promise<{ page: string } | { ask: string[] }> {
+  const rows = await lineProducts(c);
+  const sold = matchProduct(rows, d.producto_catalogo ?? '')
+    ?? (rows.length === 1 ? rows[0] : undefined)
+    ?? (c.ad_link ? rows.find((p) => (p.ad_links ?? []).includes(c.ad_link)) : undefined);
+  // La página general solo vale para los productos que no tienen una propia (líneas sin páginas marcadas).
+  if (sold) return { page: sold.form_page || general };
+  if (rows.some((p) => p.form_page)) return { ask: rows.map((p) => p.name) };
+  return { page: general };
 }
 
 /** El celular de contacto: el que dio el cliente si es un número válido; si no, el del chat. */
@@ -270,19 +279,27 @@ function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: n
   return {
     async guardar_datos(input) {
       const d: Draft = { ...c.draft };
-      for (const key of ['nombre', 'direccion', 'barrio', 'ciudad', 'departamento', 'productos', 'indicaciones', 'oficina', 'categoria', 'celular', 'celular2', 'producto_catalogo'] as const) {
+      for (const key of ['nombre', 'direccion', 'barrio', 'ciudad', 'departamento', 'productos', 'indicaciones', 'oficina', 'categoria', 'celular', 'celular2'] as const) {
         if (typeof input[key] === 'string') d[key] = (input[key] as string).trim().slice(0, 300);
       }
       if (input.total !== undefined) d.total = Math.max(0, Math.round(Number(input.total) || 0));
       if (input.entrega === 'domicilio' || input.entrega === 'oficina') d.entrega = input.entrega;
       // Con la dirección de su casa ya se sabe cómo lo recibe: a domicilio, sin tener que preguntárselo.
       if (!d.entrega && d.direccion?.trim() && !d.oficina?.trim()) d.entrega = 'domicilio';
+      // El producto se guarda con el nombre exacto del catálogo: de ahí sale la página con la que se registra la venta.
+      let unknown = '';
+      if (typeof input.producto_catalogo === 'string' && input.producto_catalogo.trim()) {
+        const rows = await lineProducts(c);
+        const hit = matchProduct(rows, input.producto_catalogo);
+        if (hit) d.producto_catalogo = hit.name;
+        else if (rows.length > 1) unknown = ` Ojo: «${input.producto_catalogo.trim().slice(0, 80)}» no es el nombre de un producto del catálogo. Guarda producto_catalogo otra vez con exactamente uno de estos nombres: ${rows.map((p) => p.name).join(' | ')}.`;
+      }
       c.draft = d;
       await db.query(`UPDATE athena_conversations SET draft = $2::jsonb, customer_name = CASE WHEN $3 <> '' THEN $3 ELSE customer_name END WHERE id = $1`, [c.id, JSON.stringify(d), d.nombre ?? '']);
       const left = pending(d);
-      if (left.length) return `Guardado. Falta o hay que corregir: ${left.join('; ')}.`;
+      if (left.length) return `Guardado. Falta o hay que corregir: ${left.join('; ')}.${unknown}`;
       const toPay = shipping > 0 && d.total ? ` Total a pagar: ${cop(d.total + shipping)} (productos ${cop(d.total)} + envío ${cop(shipping)}).` : '';
-      return `Guardado. Los datos están completos: registra el pedido ya y mándale al cliente el resumen como confirmación.${toPay}`;
+      return `Guardado. Los datos están completos: registra el pedido ya y mándale al cliente el resumen como confirmación.${toPay}${unknown}`;
     },
     async crear_pedido() {
       if (c.order_id || c.order_code) return `Esta conversación ya tiene su pedido registrado (${c.order_code}). No se crea otro.`;
@@ -298,9 +315,10 @@ function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: n
           // Las conversaciones de prueba no escriben en el formulario real: se comprueba todo y se muestra qué se enviaría.
           // Ni las pruebas ni la sombra escriben en el formulario real.
           const dry = c.is_test || c.is_shadow;
-          // La «Página» sale del producto que se vendió; si ese no tiene, vale la de la línea o la general.
-          const page = await salePage(c, d);
-          const sale = await sendSale(page ? { ...form, page } : form, contactPhone(c, d), d, dry, shipping);
+          // La «Página» sale del producto que se vendió. Si no se sabe cuál fue, no se registra a ciegas con otra página.
+          const where = await salePage(c, d, form.page);
+          if ('ask' in where) return `No se registró todavía: falta saber cuál producto del catálogo compra, porque de eso depende dónde se anota la venta. Guarda producto_catalogo con guardar_datos, con exactamente uno de estos nombres: ${where.ask.join(' | ')}. Después registra el pedido de una vez. Si por la conversación ya sabes cuál es, no se lo preguntes al cliente.`;
+          const sale = await sendSale({ ...form, page: where.page }, contactPhone(c, d), d, dry, shipping);
           c.order_code = c.is_shadow ? 'SOMBRA' : c.is_test ? 'PRUEBA' : 'FORMULARIO';
           await db.query(`UPDATE athena_conversations SET order_code = $2 WHERE id = $1`, [c.id, c.order_code]);
           await addMessage(c, 'sistema', dry

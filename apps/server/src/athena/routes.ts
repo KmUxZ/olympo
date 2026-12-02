@@ -30,9 +30,7 @@ const productBody = z.object({
   active: z.boolean().default(true),
   /** Enlaces de los anuncios de este producto («fb.me/abc»): un chat que llega por uno de ellos pregunta por este producto. */
   adLinks: z.array(z.string().trim().max(300)).max(40).default([]),
-  /** Líneas en las que se ofrece. Vacío = en todas. */
-  lineIds: z.array(z.uuid()).max(30).default([]),
-  /** Opción de «Página» del formulario con la que se registran las ventas de este producto. Vacío = la de la línea. */
+  /** Opción de «Página» del formulario con la que se registran las ventas de este producto. También define en qué líneas se ofrece: en las que atienden esa página. */
   formPage: z.string().trim().max(80).default(''),
   /** Mensaje de bienvenida de este producto: lo primero que Athena dice al presentarlo. */
   welcomeMessage: z.string().trim().max(1500).default(''),
@@ -136,19 +134,19 @@ export function athenaRoutes(app: FastifyInstance): void {
 
   // ───────── Catálogo ─────────
   app.get('/api/athena/products', guard('admin', 'supervisor'), async (req) => {
-    const { rows } = await db.query(`SELECT p.id, p.name, p.description, p.price, p.offers, p.category, p.active, p.ad_links AS "adLinks", p.line_ids AS "lineIds", p.form_page AS "formPage", p.welcome_message AS "welcomeMessage", (SELECT coalesce(jsonb_agg(i.id ORDER BY i.created_at), '[]'::jsonb) FROM athena_images i WHERE i.product_id = p.id) AS images FROM athena_products p WHERE p.company_id = $1 ORDER BY p.active DESC, p.created_at`, [req.ctx.companyId]);
+    const { rows } = await db.query(`SELECT p.id, p.name, p.description, p.price, p.offers, p.category, p.active, p.ad_links AS "adLinks", p.form_page AS "formPage", p.welcome_message AS "welcomeMessage", (SELECT coalesce(jsonb_agg(i.id ORDER BY i.created_at), '[]'::jsonb) FROM athena_images i WHERE i.product_id = p.id) AS images FROM athena_products p WHERE p.company_id = $1 ORDER BY p.active DESC, p.created_at`, [req.ctx.companyId]);
     return { products: rows };
   });
   app.post('/api/athena/products', guard('admin', 'supervisor'), async (req) => {
     const b = parse(productBody, req.body);
-    const { rows } = await db.query(`INSERT INTO athena_products (company_id, name, description, price, offers, active, category, ad_links, line_ids, form_page, welcome_message) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10, $11) RETURNING id`, [req.ctx.companyId, b.name, b.description, b.price, b.offers, b.active, b.category, adLinksOf(b.adLinks), JSON.stringify(b.lineIds), b.formPage, b.welcomeMessage]);
+    const { rows } = await db.query(`INSERT INTO athena_products (company_id, name, description, price, offers, active, category, ad_links, line_ids, form_page, welcome_message) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10, $11) RETURNING id`, [req.ctx.companyId, b.name, b.description, b.price, b.offers, b.active, b.category, adLinksOf(b.adLinks), '[]', b.formPage, b.welcomeMessage]);
     await auditBy(req.ctx, { action: 'athena.producto_creado', entityType: 'producto', entityId: rows[0].id, summary: `Añadió «${b.name}» al catálogo de Athena` });
     return { id: rows[0].id };
   });
   app.put('/api/athena/products/:id', guard('admin', 'supervisor'), async (req) => {
     const { id } = parse(idParam, req.params);
     const b = parse(productBody, req.body);
-    const r = await db.query(`UPDATE athena_products SET name = $3, description = $4, price = $5, offers = $6, active = $7, category = $8, ad_links = $9::jsonb, line_ids = $10::jsonb, form_page = $11, welcome_message = $12 WHERE id = $1 AND company_id = $2 RETURNING id`, [id, req.ctx.companyId, b.name, b.description, b.price, b.offers, b.active, b.category, adLinksOf(b.adLinks), JSON.stringify(b.lineIds), b.formPage, b.welcomeMessage]);
+    const r = await db.query(`UPDATE athena_products SET name = $3, description = $4, price = $5, offers = $6, active = $7, category = $8, ad_links = $9::jsonb, line_ids = $10::jsonb, form_page = $11, welcome_message = $12 WHERE id = $1 AND company_id = $2 RETURNING id`, [id, req.ctx.companyId, b.name, b.description, b.price, b.offers, b.active, b.category, adLinksOf(b.adLinks), '[]', b.formPage, b.welcomeMessage]);
     if (!r.rows.length) throw notFound('Producto no encontrado.');
     await auditBy(req.ctx, { action: 'athena.producto_editado', entityType: 'producto', entityId: id, summary: `Editó «${b.name}» en el catálogo de Athena (precio ${b.price})` });
     return { ok: true };
@@ -364,8 +362,6 @@ export function athenaRoutes(app: FastifyInstance): void {
     from: hhmm.optional(),
     to: hhmm.optional(),
     overStaff: z.boolean().optional(),
-    welcomeMessage: z.string().trim().max(1500).optional(),
-    formPage: z.string().trim().max(80).optional(),
     /** Páginas del formulario que atiende esta línea: definen qué productos ofrece. */
     formPages: z.array(z.string().trim().min(1).max(80)).max(80).optional(),
     /** Línea de despachos: no atender a quien tiene un pedido en curso en Hermes. */
@@ -399,13 +395,11 @@ export function athenaRoutes(app: FastifyInstance): void {
     if (live && Boolean(from) !== Boolean(to)) throw badRequest('Pon las dos horas del horario, o deja las dos vacías para todo el día.', 'horario_incompleto');
     const adsOnly = b.adsOnly ?? prev?.ads_only ?? false;
     const formPages = b.formPages ? [...new Set(b.formPages)] : (prev?.form_pages ?? []);
-    // Con una sola página, esa es también la página con la que registra una venta cuando el producto no dice otra.
-    const formPage = b.formPages ? (formPages.length === 1 ? formPages[0] : '') : (b.formPage ?? prev?.form_page ?? '');
     // La lectura arranca de cero al encender la sombra, o al empezar a leer anuncios una línea que no se estaba leyendo.
     const turningOn = (enabled && !(prev?.shadow_enabled && samePage)) || (adsOnly && !enabled && !((prev?.shadow_enabled || prev?.ads_only) && samePage));
     const liveOn = live && !(prev?.live_enabled && samePage);
     const params = [ctx.companyId, b.name ?? prev?.name ?? '', pageId, b.token ? encryptSecret(b.token) : null, enabled, b.dailyLimit ?? prev?.shadow_daily_limit ?? 50, turningOn, live, from, to, overStaff,
-      b.welcomeMessage ?? prev?.welcome_message ?? '', formPage, liveOn, String(shadow.LIVE_BACKLOG_MS), Boolean(live && b.overStaff), b.skipHermes ?? prev?.skip_hermes ?? false, adsOnly, JSON.stringify(formPages)];
+      '', '', liveOn, String(shadow.LIVE_BACKLOG_MS), Boolean(live && b.overStaff), b.skipHermes ?? prev?.skip_hermes ?? false, adsOnly, JSON.stringify(formPages)];
     let id = lineId;
     if (prev) {
       await db.query(

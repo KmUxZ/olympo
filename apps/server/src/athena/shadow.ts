@@ -251,10 +251,10 @@ async function noteAd(s: ShadowRow, conv: engine.Conversation, dated: pancake.Re
   const set = await db.query(`UPDATE athena_conversations SET ad_link = $2 WHERE id = $1 AND ad_link IS DISTINCT FROM $2 RETURNING id`, [conv.id, adLink]);
   conv.ad_link = adLink;
   if (!set.rows.length) return;
-  const product = await engine.adProductOf(s.company_id, adLink);
+  const product = await engine.adProductOf(s.company_id, adLink, conv.line_id);
   await db.query(`INSERT INTO athena_messages (company_id, conversation_id, role, body, sender, meta, created_at) VALUES ($1, $2, 'sistema', $3, '', $4::jsonb, $5)`, [
     s.company_id, conv.id,
-    `${again ? 'Volvió a escribir desde otro anuncio' : 'Llegó desde el anuncio'} ${adLink}, ${product ? `que es de «${product}».` : 'que no está asignado a ningún producto. Para que Athena sepa cuál es, asígnalo en Catálogo y respuestas → Anuncios.'}`,
+    `${again ? 'Volvió a escribir desde otro anuncio' : 'Llegó desde el anuncio'} ${adLink}, ${product ? `que es de «${product}».` : 'que no está asignado a ningún producto de los que ofrece esta línea. Para que Athena sepa cuál es, asígnalo en Catálogo y respuestas → Anuncios.'}`,
     JSON.stringify({ adLink }), new Date((from!.at ?? new Date()).getTime() - 1),
   ]);
 }

@@ -78,20 +78,20 @@ let r = await call('GET', '/api/athena/lines', sup);
 check('al empezar no hay líneas, y la supervisora las puede ver', r.status === 200 && r.json.lines.length === 0, r.json);
 check('solo el administrador conecta líneas', (await call('POST', '/api/athena/lines', sup, { name: 'X', pageId: A, token: TOKENS[A] })).status === 403 && (await call('GET', '/api/athena/lines', v1)).status === 403);
 check('un token que Pancake rechaza no se guarda', (await call('POST', '/api/athena/lines', adm, { name: 'Bóxer', pageId: A, token: 'token-equivocado-123' })).json.error?.code === 'pancake_rechazo');
-r = await call('POST', '/api/athena/lines', adm, { name: 'Bóxer', pageId: A, token: TOKENS[A], enabled: true, liveEnabled: true, welcomeMessage: 'BIENVENIDA DE BÓXER' });
+r = await call('POST', '/api/athena/lines', adm, { name: 'Bóxer', pageId: A, token: TOKENS[A], enabled: true, liveEnabled: true, formPages: ['King Boxer'] });
 const LA = r.json.id;
-check('conecta la primera línea, en vivo y con su bienvenida, sin devolver el token', r.status === 200 && r.json.name === 'Bóxer' && r.json.enabled && r.json.liveEnabled && r.json.welcomeMessage === 'BIENVENIDA DE BÓXER' && !JSON.stringify(r.json).includes(TOKENS[A]), r.json);
+check('conecta la primera línea, en vivo y con sus páginas, sin devolver el token', r.status === 200 && r.json.name === 'Bóxer' && r.json.enabled && r.json.liveEnabled && r.json.formPages[0] === 'King Boxer' && !JSON.stringify(r.json).includes(TOKENS[A]), r.json);
 check('la misma página no se conecta dos veces', (await call('POST', '/api/athena/lines', adm, { name: 'Otra', pageId: A, token: TOKENS[A] })).json.error?.code === 'pagina_repetida');
-r = await call('POST', '/api/athena/lines', adm, { name: 'Gadgets', pageId: B, token: TOKENS[B], enabled: true });
+r = await call('POST', '/api/athena/lines', adm, { name: 'Gadgets', pageId: B, token: TOKENS[B], enabled: true, formPages: ['Gadgets Store'] });
 const LB = r.json.id;
 check('la segunda línea queda solo en sombra', r.status === 200 && r.json.enabled && !r.json.liveEnabled && (await call('GET', '/api/athena/lines', sup)).json.lines.length === 2, r.json);
 
 // ── Productos por línea ──
-await call('POST', '/api/athena/products', sup, { name: 'Combo de bóxers', price: 99900, lineIds: [LA] });
-await call('POST', '/api/athena/products', sup, { name: 'Audífonos inalámbricos', price: 59900, lineIds: [LB] });
+await call('POST', '/api/athena/products', sup, { name: 'Combo de bóxers', price: 99900, formPage: 'King Boxer' });
+await call('POST', '/api/athena/products', sup, { name: 'Audífonos inalámbricos', price: 59900, formPage: 'Gadgets Store' });
 await call('POST', '/api/athena/products', sup, { name: 'Bolsa de regalo', price: 5000 });
 r = await call('GET', '/api/athena/products', sup);
-check('cada producto guarda en qué líneas se ofrece', r.json.products.find((p) => p.name === 'Combo de bóxers').lineIds[0] === LA && r.json.products.find((p) => p.name === 'Bolsa de regalo').lineIds.length === 0, r.json.products.map((p) => [p.name, p.lineIds]));
+check('cada producto guarda su página, y ya no se le marcan líneas a mano', r.json.products.find((p) => p.name === 'Combo de bóxers').formPage === 'King Boxer' && r.json.products.every((p) => p.lineIds === undefined), r.json.products.map((p) => [p.name, p.formPage]));
 
 // ── Cada línea atiende lo suyo ──
 await wait(1100);
@@ -102,8 +102,8 @@ await poll();
 check('la línea en vivo le responde a su cliente por su propia página', athenaTo(CA).length === 1 && athenaTo(CA)[0].page === A, sent);
 check('la línea en sombra no le escribe a nadie', athenaTo(CB).length === 0 && !sent.some((s) => s.page === B), sent);
 let pa = promptFor('hola desde bóxer'), pb = promptFor('hola desde gadgets');
-check('cada línea ofrece solo sus productos y los que son de todas', pa.includes('Combo de bóxers') && pa.includes('Bolsa de regalo') && !pa.includes('Audífonos') && pb.includes('Audífonos inalámbricos') && pb.includes('Bolsa de regalo') && !pb.includes('Combo de bóxers'), [pa.slice(0, 300), pb.slice(0, 300)]);
-check('cada línea usa su bienvenida; la que no tiene, la general', pa.includes('BIENVENIDA DE BÓXER') && !pa.includes('BIENVENIDA GENERAL') && pb.includes('BIENVENIDA GENERAL'), [pa.includes('BIENVENIDA DE BÓXER'), pb.includes('BIENVENIDA GENERAL')]);
+check('cada línea ofrece solo los productos de sus páginas; uno sin página no sale en ninguna', pa.includes('Combo de bóxers') && !pa.includes('Bolsa de regalo') && !pa.includes('Audífonos') && pb.includes('Audífonos inalámbricos') && !pb.includes('Bolsa de regalo') && !pb.includes('Combo de bóxers'), [pa.slice(0, 300), pb.slice(0, 300)]);
+check('la bienvenida ya no va por línea: sin una propia del producto, vale la general', pa.includes('BIENVENIDA GENERAL') && pb.includes('BIENVENIDA GENERAL'), [pa.includes('BIENVENIDA GENERAL'), pb.includes('BIENVENIDA GENERAL')]);
 const ofA = await inbox(`?line=${LA}`), ofB = await inbox(`?view=sombra&line=${LB}`);
 check('los chats se pueden filtrar por línea y dicen de cuál son', ofA.length === 1 && ofA[0].lineName === 'Bóxer' && ofA[0].isLive && ofB.length === 1 && ofB[0].lineName === 'Gadgets' && (await inbox(`?line=${LB}`)).length === 0, [ofA, ofB]);
 await call('POST', '/api/athena/simulate', sup, { text: 'hola de prueba' });
@@ -111,30 +111,39 @@ const pt = promptFor('hola de prueba');
 check('una conversación de prueba, que no tiene línea, ve todo el catálogo', pt.includes('Combo de bóxers') && pt.includes('Audífonos inalámbricos'), pt.slice(0, 300));
 
 // ── Prender y apagar cada línea por separado ──
-r = await call('PUT', `/api/athena/lines/${LB}`, adm, { liveEnabled: true, welcomeMessage: 'BIENVENIDA DE GADGETS', formPage: 'tienda 12' });
-check('se enciende en vivo la segunda línea sin volver a pegar el token', r.status === 200 && r.json.liveEnabled && r.json.hasToken && r.json.formPage === 'tienda 12', r.json);
+r = await call('PUT', `/api/athena/lines/${LB}`, adm, { liveEnabled: true });
+check('se enciende en vivo la segunda línea sin volver a pegar el token', r.status === 200 && r.json.liveEnabled && r.json.hasToken, r.json);
 await wait(1100);
 const CB2 = `${B}_573002220003`;
 write(CB2, 'quiero audífonos');
 await poll();
-check('ahora la segunda línea también responde, por su página y con su bienvenida', athenaTo(CB2).length === 1 && athenaTo(CB2)[0].page === B && promptFor('quiero audífonos').includes('BIENVENIDA DE GADGETS'), athenaTo(CB2));
+check('ahora la segunda línea también responde, por su página', athenaTo(CB2).length === 1 && athenaTo(CB2)[0].page === B, athenaTo(CB2));
 // ── Una línea atiende varias páginas del formulario, y eso define qué productos ofrece ──
 r = await call('PUT', `/api/athena/lines/${LB}`, adm, { formPages: ['King Boxer', 'Elite underwear', 'King Boxer'] });
 check('una línea guarda varias páginas, sin repetir', r.status === 200 && JSON.stringify(r.json.formPages) === '["King Boxer","Elite underwear"]', r.json.formPages);
 write(CB2, 'qué más tienen?');
 await poll();
 let pp = promptFor('qué más tienen?');
-check('mientras ningún producto tenga una de esas páginas, la línea sigue ofreciendo lo de siempre', pp.includes('Audífonos inalámbricos') && pp.includes('Bolsa de regalo'), pp.slice(0, 300));
+check('al cambiarle las páginas, la línea pasa a ofrecer lo de las nuevas y deja lo de antes', pp.includes('Combo de bóxers') && !pp.includes('Audífonos inalámbricos') && !pp.includes('Bolsa de regalo'), pp.slice(0, 300));
 await call('POST', '/api/athena/products', sup, { name: 'Bóxer Elite', price: 45000, formPage: 'Elite underwear' });
-await call('POST', '/api/athena/products', sup, { name: 'Tenis Código', price: 120000, formPage: 'Codigo Tenis' });
+await call('POST', '/api/athena/products', sup, { name: 'Tenis Código', price: 120000, formPage: 'Codigo Tenis', adLinks: ['https://fb.me/tenis1'] });
 write(CB2, 'y qué otros modelos?');
 write(CA, 'qué venden aquí?');
 await poll();
 pp = promptFor('y qué otros modelos?');
-check('con productos de sus páginas, la línea ofrece esos y los que tiene marcados, y nada más', pp.includes('Bóxer Elite') && pp.includes('Audífonos inalámbricos') && !pp.includes('Tenis Código') && !pp.includes('Bolsa de regalo') && !pp.includes('Combo de bóxers'), pp.slice(0, 400));
+check('la línea ofrece los productos de todas sus páginas, y nada más', pp.includes('Bóxer Elite') && pp.includes('Combo de bóxers') && !pp.includes('Audífonos inalámbricos') && !pp.includes('Tenis Código') && !pp.includes('Bolsa de regalo'), pp.slice(0, 400));
 const pOther = promptFor('qué venden aquí?');
-check('la otra línea, que no usa páginas, no ofrece el producto que es de una página ajena… salvo los que no tienen línea', pOther.includes('Combo de bóxers') && !pOther.includes('Audífonos'), pOther.slice(0, 400));
+check('la otra línea sigue con lo de su página', pOther.includes('Combo de bóxers') && !pOther.includes('Bóxer Elite') && !pOther.includes('Audífonos'), pOther.slice(0, 400));
+// Un anuncio de un producto que esta línea no ofrece no cuenta: Athena no debe creer que el cliente llegó por él.
+const CA3 = `${A}_573001110077`;
+write(CA3, 'info del anuncio', new Date(), [{ type: 'ad_click', url: 'https://fb.me/tenis1' }]);
+await poll();
+const adReq = seen.filter((b) => b.messages.some((m) => m.content === 'info del anuncio')).at(-1);
+check('el anuncio de un producto que la línea no ofrece no se le pasa a Athena como «el producto del anuncio»', adReq && !JSON.stringify(adReq.messages).includes('Producto del anuncio'), adReq?.messages);
 await call('PUT', `/api/athena/lines/${LB}`, adm, { formPages: [] });
+write(CB2, 'y sin páginas?');
+await poll();
+check('una línea sin páginas marcadas ofrece todo el catálogo', promptFor('y sin páginas?').includes('Audífonos inalámbricos') && promptFor('y sin páginas?').includes('Bolsa de regalo') && promptFor('y sin páginas?').includes('Tenis Código'), promptFor('y sin páginas?').slice(0, 400));
 
 const nA = athenaTo(CA).length, nB2 = athenaTo(CB2).length;
 r = await call('PUT', `/api/athena/lines/${LA}`, adm, { liveEnabled: false });

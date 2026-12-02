@@ -144,7 +144,7 @@ export function AthenaSettings() {
                 <div className="row" style={{ flexWrap: 'wrap', alignItems: 'flex-start' }}>
                   <div className="grow"><Field label="Nombre en «Vendedor»" hint="Debe existir como opción en los formularios."><input required maxLength={60} value={f.formSeller} onChange={(e) => set('formSeller', e.target.value)} /></Field></div>
                   <div className="grow">
-                    <Field label="Página de sus ventas" hint="La opción de «Página» con la que registra. Se elige de la lista del formulario.">
+                    <Field label="Página para productos sin página" hint="Solo se usa cuando el producto vendido no tiene una página propia en el catálogo. Lo normal es que cada producto tenga la suya.">
                       {forms.data?.pages.length ? (
                         <select value={f.formPage} onChange={(e) => set('formPage', e.target.value)}>
                           <option value="">Elegir…</option>
@@ -215,7 +215,7 @@ function LinesSection({ canEdit, pages }: { canEdit: boolean; pages: string[] })
 function LineCard({ line, problem, canEdit, pages, open, onChanged, onCancel }: { problem?: string; line: Line | null; canEdit: boolean; pages: string[]; open: boolean; onChanged: () => Promise<void>; onCancel?: () => void }) {
   const [f, setF] = useState({
     name: line?.name ?? '', pageId: line?.pageId ?? '', token: '', dailyLimit: line?.dailyLimit ?? 50, enabled: line?.enabled ?? true, liveEnabled: line?.liveEnabled ?? false,
-    from: line?.liveFrom ?? '', to: line?.liveTo ?? '', overStaff: line?.liveOverStaff ?? false, welcomeMessage: line?.welcomeMessage ?? '', formPage: line?.formPage ?? '', formPages: line?.formPages ?? [] as string[], skipHermes: line?.skipHermes ?? false, adsOnly: line?.adsOnly ?? false,
+    from: line?.liveFrom ?? '', to: line?.liveTo ?? '', overStaff: line?.liveOverStaff ?? false, formPages: line?.formPages ?? [] as string[], skipHermes: line?.skipHermes ?? false, adsOnly: line?.adsOnly ?? false,
   });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -240,7 +240,7 @@ function LineCard({ line, problem, canEdit, pages, open, onChanged, onCancel }: 
   }
   function save() {
     if (f.liveEnabled && !line?.liveEnabled && !window.confirm(`Athena va a responderles de verdad a los clientes de «${f.name || f.pageId}» por WhatsApp y a registrar las ventas. Toma los chats nuevos desde ahora y los de las últimas 2 horas que nadie ha respondido. ¿La enciendes?`)) return;
-    const body = { name: f.name.trim(), pageId: f.pageId.trim(), ...(f.token.trim() ? { token: f.token.trim() } : {}), dailyLimit: f.dailyLimit, enabled: f.enabled || f.liveEnabled, liveEnabled: f.liveEnabled, from: f.from, to: f.to, overStaff: f.overStaff, welcomeMessage: f.welcomeMessage, formPages: f.formPages, skipHermes: f.skipHermes, adsOnly: f.adsOnly };
+    const body = { name: f.name.trim(), pageId: f.pageId.trim(), ...(f.token.trim() ? { token: f.token.trim() } : {}), dailyLimit: f.dailyLimit, enabled: f.enabled || f.liveEnabled, liveEnabled: f.liveEnabled, from: f.from, to: f.to, overStaff: f.overStaff, formPages: f.formPages, skipHermes: f.skipHermes, adsOnly: f.adsOnly };
     void run(() => (line ? api('PUT', `/api/athena/lines/${line.id}`, body) : api('POST', '/api/athena/lines', body)), line ? 'Cambios guardados.' : 'Línea conectada.');
   }
   function remove() {
@@ -312,12 +312,8 @@ function LineCard({ line, problem, canEdit, pages, open, onChanged, onCancel }: 
               Marca todas las páginas del formulario que se venden por este WhatsApp. Athena ofrece en esta línea <strong>solo los productos del catálogo que tengan una de esas páginas</strong>, y registra cada venta con la página de su producto.
               En el catálogo, a cada producto se le pone su página en «Página en el formulario de ventas».
             </span>
+            {!f.formPages.length && <span className="xs" style={{ color: 'var(--color-warn, #b45309)' }}>Sin páginas marcadas, esta línea ofrece <strong>todo el catálogo</strong>. Marca las suyas antes de ponerla a responder.</span>}
           </div>
-          {(line?.welcomeMessage || f.welcomeMessage) && (
-          <Field label="Mensaje de bienvenida de esta línea" hint="Esta línea tenía una bienvenida propia. Ahora la bienvenida va en cada producto del catálogo; esta solo se usa para los productos que no tengan la suya. Puedes borrarla.">
-            <textarea rows={5} maxLength={1500} value={f.welcomeMessage} onChange={(e) => set('welcomeMessage', e.target.value)} />
-          </Field>
-          )}
         </fieldset>
         {line?.webhookUrl && (
           <div className="field">

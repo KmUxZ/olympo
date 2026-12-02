@@ -34,6 +34,7 @@ createServer((req, res) => {
 // ── IA imitada: elige la herramienta por una palabra del mensaje y luego repite lo que respondió la herramienta ──
 const base = { nombre: 'Laura Gómez', productos: '2 buzos talla L', total: 97800, categoria: 'promo buzos' };
 const SCRIPT = [
+  [/los buzos del catálogo/i, { producto_catalogo: 'buzo' }],
   [/cartagena/i, { ...base, entrega: 'domicilio', ciudad: 'Cartagena', direccion: 'carrera 15 # 20-19 apto 2', barrio: 'Remanso', indicaciones: 'portería', celular2: '310 555 0000' }],
   [/bogot/i, { ...base, entrega: 'domicilio', ciudad: 'Bogotá', direccion: 'Manzana 7 casa 8', barrio: 'La Madrid' }],
   [/recoger/i, { ...base, entrega: 'oficina', ciudad: 'Soacha', oficina: 'Oficina principal de Interrapidísimo' }],
@@ -157,9 +158,15 @@ check('un producto guarda su propia página del formulario', r.status === 200 &&
 s = await say('3007770301', 'me llevo la gorra');
 await say('3007770301', 'sí');
 check('la venta de ese producto se registra con su página, no con la general', Object.values(posts.at(-1).a).includes(otherPage) && !Object.values(posts.at(-1).a).some((v) => String(v).toLowerCase() === 'tienda 35'), posts.at(-1).a);
+const beforeBlind = posts.length;
 s = await say('3007770302', 'quiero dos buzos para cartagena');
+s = await say('3007770302', 'sí');
+d = await conv(s.conversationId);
+check('si no se sabe cuál producto se vendió y hay páginas distintas, la venta no se registra a ciegas: se le pide a Athena el producto', posts.length === beforeBlind && !d.conversation.orderCode && d.conversation.status !== 'humano', [posts.length - beforeBlind, d.conversation.orderCode, d.conversation.status]);
+await say('3007770302', 'son los buzos del catálogo');
+check('el producto queda guardado con el nombre exacto del catálogo', (await conv(s.conversationId)).conversation.draft?.producto_catalogo === 'Buzo', (await conv(s.conversationId)).conversation.draft);
 await say('3007770302', 'sí');
-check('y la de un producto sin página propia sigue usando la general', Object.values(posts.at(-1).a).some((v) => String(v).toLowerCase() === 'tienda 35'), posts.at(-1).a);
+check('y la de un producto sin página propia usa la general', Object.values(posts.at(-1).a).some((v) => String(v).toLowerCase() === 'tienda 35'), posts.at(-1).a);
 await call('DELETE', `/api/athena/products/${r.json.id}`, sup);
 
 // ── Google rechaza ──
