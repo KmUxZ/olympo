@@ -159,6 +159,7 @@ await poll();
 d = await conv((await shadowList()).conversations.find((c) => c.phone.endsWith('3001117777')).id);
 check('si el anuncio no está asignado, Athena no supone el producto y el chat muestra el enlace para asignarlo', !estado().includes('Producto del anuncio') && d.messages[0].role === 'sistema' && d.messages[0].body.includes('fb.me/OtroAnuncio9') && d.messages[0].body.includes('no está asignado'), [estado(), d.messages]);
 check('la regla de preguntar primero por el producto va en las instrucciones', JSON.stringify(seen.at(-1).system).includes('preguntarle qué producto le interesa'));
+check('y esa pregunta va abierta, sin darle opciones al cliente', JSON.stringify(seen.at(-1).system).includes('sin darle opciones') && !JSON.stringify(seen.at(-1).system).includes('nómbrale los'));
 let ads = (await call('GET', '/api/athena/ads', sup)).json.ads;
 check('la lista de anuncios muestra los que han traído clientes y de qué producto es cada uno', ads.length === 2 && ads.find((x) => x.link === 'fb.me/AbC123').productName === 'Camisetas Básicas' && ads.find((x) => x.link === 'fb.me/AbC123').chats === 1 && ads.find((x) => x.link === 'fb.me/OtroAnuncio9').productId === null && (await call('GET', '/api/athena/ads', v1)).status === 403, ads);
 r = await call('PUT', '/api/athena/ads', sup, { link: 'https://fb.me/OtroAnuncio9?x=1', productId: prod.id });
