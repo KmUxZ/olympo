@@ -14,7 +14,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 // ── Pancake imitado ──
 const PAGE = 'waba_tienda', TOKEN = 'tok-vivo-1234567890';
 const stamp = (d = new Date()) => d.toISOString().replace('Z', '000'); // como Pancake: UTC, sin zona
-const convs = {}; const updated = {}; const sent = []; const unread = []; let uploads = 0; let seq = 0;
+const convs = {}; const updated = {}; const sent = []; const unread = []; let uploads = 0; let seq = 0; const uploadNames = [];
 createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
   const chunks = [];
@@ -25,7 +25,7 @@ createServer((req, res) => {
     const m = /^\/(v1|v2)\/pages\/([^/]+)\/(users|upload_contents|conversations|conversations\/([^/]+)\/(messages|unread))$/.exec(url.pathname);
     if (!m || m[2] !== PAGE) return reply(404, { success: false });
     if (m[3] === 'users') return reply(200, { success: true, users: [] });
-    if (m[3] === 'upload_contents') { uploads++; return reply(200, { success: true, id: `content_${uploads}`, attachment_type: 'PHOTO' }); }
+    if (m[3] === 'upload_contents') { uploads++; uploadNames.push(/filename="([^"]+)"/.exec(Buffer.concat(chunks).toString('latin1'))?.[1] ?? ''); return reply(200, { success: true, id: `content_${uploads}`, attachment_type: 'PHOTO' }); }
     if (m[3] === 'conversations') {
       const since = Number(url.searchParams.get('since')) * 1000;
       return reply(200, { success: true, conversations: Object.entries(updated).filter(([, at]) => at.getTime() >= since).map(([id, at]) => ({ id, type: 'INBOX', updated_at: stamp(at) })) });
@@ -294,6 +294,28 @@ write(C3, 'prueba sin motivo', null);
 await poll();
 d = await conv((await byPhone('3001114455')).id);
 check('un pase a una persona sin motivo no saca la conversación de Athena', d.conversation.status === 'bot' && d.conversation.attention === false && !unread.includes(C3) && sentTo(C3).at(-1).message.startsWith('RESULTADO: No se pasó la conversación'), [d.conversation, sentTo(C3).at(-1)]);
+
+// ── Videos del producto ──
+const VIDEO = 'AAAAIGZ0eXBpc29t'.repeat(12);
+const prodNow = async () => (await call('GET', '/api/athena/products', sup)).json.products.find((x) => x.id === pid);
+check('solo se aceptan videos MP4', (await call('POST', `/api/athena/products/${pid}/videos`, sup, { mime: 'video/quicktime', data: VIDEO })).status === 400 && (await call('POST', `/api/athena/products/${pid}/videos`, v1, { mime: 'video/mp4', data: VIDEO })).status === 403);
+r = await call('POST', `/api/athena/products/${pid}/videos`, sup, { mime: 'video/mp4', data: VIDEO });
+const videoId = r.json.id;
+const gotVideo = await fetch(`${BASE}/api/athena/videos/${videoId}`, { headers: { cookie: sup } });
+check('el producto guarda su video y el equipo lo puede ver', r.status === 200 && (await prodNow()).videos.length === 1 && gotVideo.status === 200 && gotVideo.headers.get('content-type') === 'video/mp4', [r.json, gotVideo.status]);
+const second = await call('POST', `/api/athena/products/${pid}/videos`, sup, { mime: 'video/mp4', data: VIDEO });
+r = await call('POST', `/api/athena/products/${pid}/videos`, sup, { mime: 'video/mp4', data: VIDEO });
+check('cada producto admite hasta 2 videos', second.status === 200 && r.json.error?.code === 'demasiados_videos', r.json);
+r = await call('DELETE', `/api/athena/videos/${second.json.id}`, sup);
+check('un video se puede quitar', r.status === 200 && (await prodNow()).videos.length === 1 && (await fetch(`${BASE}/api/athena/videos/${second.json.id}`, { headers: { cookie: sup } })).status === 404, r.json);
+// Fuera del horario los chats nuevos quedan en sombra: se prueba con uno que Athena ya venía atendiendo.
+const uploadsBefore = uploads, sentBeforeVideo = sentTo(C3).length;
+write(C3, 'mándame fotos', null);
+await poll();
+const outV = sentTo(C3).slice(sentBeforeVideo);
+const dV = await conv((await byPhone('3001114455')).id);
+check('Athena manda las fotos y después el video, cada uno en su mensaje', uploads - uploadsBefore === 3 && uploadNames.slice(-3).join() === 'foto.png,foto.png,video.mp4' && outV.filter((s) => s.content_ids?.length === 1).length === 3 && typeof outV.at(-1).message === 'string', [uploadNames.slice(-3), outV]);
+check('y en el chat queda anotado con el video', dV.messages.some((m) => m.body === '[2 fotos y 1 video de Camisetas Básicas]' && m.meta.videos?.[0] === videoId && m.meta.sent === true), dV.messages.slice(-4));
 
 // ── Apagar ──
 const sentC3 = sentTo(C3).length;

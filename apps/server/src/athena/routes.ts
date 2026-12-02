@@ -146,9 +146,37 @@ export function athenaRoutes(app: FastifyInstance): void {
     return { ok: true };
   });
 
+  // ───────── Videos de producto ─────────
+  // Hasta 2 por producto, en MP4 y de 15 MB como mucho: es lo que Pancake recibe para mandarlo por WhatsApp.
+  const VIDEO_MAX = 15 * 1024 * 1024;
+  app.post('/api/athena/products/:id/videos', { ...guard('admin', 'supervisor'), bodyLimit: 21_500_000 }, async (req) => {
+    const { id } = parse(idParam, req.params);
+    const b = parse(z.object({ mime: z.enum(['video/mp4']), data: z.string().min(100).max(20_200_000).regex(/^[A-Za-z0-9+/]+=*$/, 'el video no es válido') }), req.body);
+    const size = Math.floor((b.data.length * 3) / 4);
+    if (size > VIDEO_MAX) throw badRequest('El video pesa más de 15 MB. Recórtalo o bájale la calidad y vuelve a subirlo.', 'video_muy_pesado');
+    const owner = await db.query(`SELECT 1 FROM athena_products WHERE id = $1 AND company_id = $2`, [id, req.ctx.companyId]);
+    if (!owner.rows.length) throw notFound('Producto no encontrado.');
+    const count = (await db.query(`SELECT count(*)::int AS n FROM athena_videos WHERE product_id = $1`, [id])).rows[0].n;
+    if (count >= 2) throw badRequest('Cada producto admite hasta 2 videos. Quita uno para añadir otro.', 'demasiados_videos');
+    const { rows } = await db.query(`INSERT INTO athena_videos (company_id, product_id, mime, data, size) VALUES ($1, $2, $3, $4, $5) RETURNING id`, [req.ctx.companyId, id, b.mime, b.data, size]);
+    return { id: rows[0].id };
+  });
+  app.get('/api/athena/videos/:id', guard('admin', 'supervisor'), async (req, reply) => {
+    const { id } = parse(idParam, req.params);
+    const { rows } = await db.query<{ mime: string; data: string }>(`SELECT mime, data FROM athena_videos WHERE id = $1 AND company_id = $2`, [id, req.ctx.companyId]);
+    if (!rows[0]) throw notFound('Video no encontrado.');
+    return reply.header('content-type', rows[0].mime).header('cache-control', 'private, max-age=86400').send(Buffer.from(rows[0].data, 'base64'));
+  });
+  app.delete('/api/athena/videos/:id', guard('admin', 'supervisor'), async (req) => {
+    const { id } = parse(idParam, req.params);
+    const r = await db.query(`DELETE FROM athena_videos WHERE id = $1 AND company_id = $2 RETURNING id`, [id, req.ctx.companyId]);
+    if (!r.rows.length) throw notFound('Video no encontrado.');
+    return { ok: true };
+  });
+
   // ───────── Catálogo ─────────
   app.get('/api/athena/products', guard('admin', 'supervisor'), async (req) => {
-    const { rows } = await db.query(`SELECT p.id, p.name, p.description, p.price, p.offers, p.category, p.active, p.ad_links AS "adLinks", p.form_page AS "formPage", p.extra_pages AS "extraPages", p.welcome_message AS "welcomeMessage", (SELECT coalesce(jsonb_agg(i.id ORDER BY i.created_at), '[]'::jsonb) FROM athena_images i WHERE i.product_id = p.id) AS images FROM athena_products p WHERE p.company_id = $1 ORDER BY p.active DESC, p.created_at`, [req.ctx.companyId]);
+    const { rows } = await db.query(`SELECT p.id, p.name, p.description, p.price, p.offers, p.category, p.active, p.ad_links AS "adLinks", p.form_page AS "formPage", p.extra_pages AS "extraPages", p.welcome_message AS "welcomeMessage", (SELECT coalesce(jsonb_agg(i.id ORDER BY i.created_at), '[]'::jsonb) FROM athena_images i WHERE i.product_id = p.id) AS images, (SELECT coalesce(jsonb_agg(v.id ORDER BY v.created_at), '[]'::jsonb) FROM athena_videos v WHERE v.product_id = p.id) AS videos FROM athena_products p WHERE p.company_id = $1 ORDER BY p.active DESC, p.created_at`, [req.ctx.companyId]);
     return { products: rows };
   });
   app.post('/api/athena/products', guard('admin', 'supervisor'), async (req) => {

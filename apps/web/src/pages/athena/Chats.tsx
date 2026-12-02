@@ -11,7 +11,7 @@ import { Icon } from '../../components/Icon';
 
 interface Row { id: string; phone: string; customerName: string; isTest: boolean; isShadow: boolean; status: 'bot' | 'humano' | 'cerrada'; attention: boolean; handoffReason: string; takenBy: string; orderCode: string; lastMessageAt: string; lastBody: string | null; lastRole: string | null; saleProducts: string | null; saleTotal: number | null; saleCity: string | null; soldAt: string | null; lineId: string | null; lineName: string | null }
 interface Counts { shadow: number; persona: number; attention: number; bot: number; closed: number; orders: number; total: number; tests: number }
-interface Msg { id: string; role: 'cliente' | 'athena' | 'persona' | 'sistema'; body: string; sender: string; meta: { mode?: 'ia' | 'guion'; images?: string[]; photoIds?: string[]; sent?: boolean; sendError?: string }; createdAt: string }
+interface Msg { id: string; role: 'cliente' | 'athena' | 'persona' | 'sistema'; body: string; sender: string; meta: { mode?: 'ia' | 'guion'; images?: string[]; videos?: string[]; photoIds?: string[]; sent?: boolean; sendError?: string }; createdAt: string }
 interface Detail {
   conversation: { id: string; phone: string; customerName: string; isTest: boolean; isShadow: boolean; status: 'bot' | 'humano' | 'cerrada'; attention: boolean; handoffReason: string; takenBy: string; orderCode: string; draft: Record<string, string | number> };
   messages: Msg[];
@@ -241,9 +241,10 @@ function Thread({ id, agent, onChanged }: { id: string; agent: string; onChanged
                 {m.role === 'cliente' ? 'Cliente' : m.role === 'athena' ? (c.isShadow ? `${m.sender || 'Athena'} habría respondido · no se envió` : `${m.sender || 'Athena'}${m.meta.mode === 'guion' ? ' · modo básico, sin IA' : ' · IA'}`) : c.isShadow ? `${m.sender} · respuesta real` : m.sender} · {fmtTime(m.createdAt)}
               </div>
               {m.meta.sent === false && <div className="xs" style={{ color: 'var(--color-danger)' }}>No se envió por WhatsApp{m.meta.sendError ? `: ${m.meta.sendError}` : ''}</div>}
-              {m.meta.images?.length ? (
+              {m.meta.images?.length || m.meta.videos?.length ? (
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(96px, 1fr))', gap: 6, marginTop: 4 }}>
-                  {m.meta.images.map((id) => <img key={id} src={`/api/athena/images/${id}`} alt="Foto del producto" loading="lazy" style={{ width: '100%', aspectRatio: '1', objectFit: 'cover', borderRadius: 8 }} />)}
+                  {(m.meta.images ?? []).map((id) => <img key={id} src={`/api/athena/images/${id}`} alt="Foto del producto" loading="lazy" style={{ width: '100%', aspectRatio: '1', objectFit: 'cover', borderRadius: 8 }} />)}
+                  {(m.meta.videos ?? []).map((id) => <video key={id} src={`/api/athena/videos/${id}`} controls preload="none" aria-label="Video del producto" style={{ gridColumn: '1 / -1', width: '100%', maxWidth: 260, borderRadius: 8, background: '#000' }} />)}
                 </div>
               ) : m.meta.photoIds?.length ? (
                 <>

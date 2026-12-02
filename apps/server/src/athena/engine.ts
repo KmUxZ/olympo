@@ -86,7 +86,7 @@ async function knowledgeOf(companyId: string, lineId: string | null = null): Pro
   const [s, company, products, faqs] = await Promise.all([
     settingsOf(companyId),
     companyInfo(companyId),
-    db.query(`SELECT p.name, p.description, p.price, p.offers, p.category, p.welcome_message AS welcome, (SELECT count(*)::int FROM athena_images i WHERE i.product_id = p.id) AS photos FROM athena_products p WHERE p.company_id = $1 AND p.active AND ${IN_LINE} ORDER BY p.created_at`, [companyId, lineId]),
+    db.query(`SELECT p.name, p.description, p.price, p.offers, p.category, p.welcome_message AS welcome, ((SELECT count(*) FROM athena_images i WHERE i.product_id = p.id) + (SELECT count(*) FROM athena_videos v WHERE v.product_id = p.id))::int AS photos FROM athena_products p WHERE p.company_id = $1 AND p.active AND ${IN_LINE} ORDER BY p.created_at`, [companyId, lineId]),
     db.query(`SELECT question, answer FROM athena_knowledge WHERE company_id = $1 AND active ORDER BY created_at`, [companyId]),
   ]);
   const hermes = company.products.includes('hermes');
@@ -386,8 +386,12 @@ function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: n
     },
     async enviar_fotos(product, again = false) {
       const wanted = plainName(product);
-      const { rows } = await db.query<{ name: string; id: string }>(
-        `SELECT p.name, i.id FROM athena_products p JOIN athena_images i ON i.product_id = p.id WHERE p.company_id = $1 AND p.active AND ${IN_LINE} ORDER BY p.created_at, i.created_at`,
+      // Las fotos y los videos del producto salen juntos: primero las fotos, después los videos.
+      const { rows } = await db.query<{ name: string; id: string; kind: 'foto' | 'video' }>(
+        `SELECT p.name, m.id, m.kind FROM athena_products p
+           JOIN (SELECT product_id, id, created_at, 'foto' AS kind FROM athena_images
+                 UNION ALL SELECT product_id, id, created_at, 'video' AS kind FROM athena_videos) m ON m.product_id = p.id
+          WHERE p.company_id = $1 AND p.active AND ${IN_LINE} ORDER BY p.created_at, m.created_at`,
         [c.company_id, c.line_id],
       );
       const names = [...new Set(rows.map((r) => r.name))];
@@ -396,9 +400,13 @@ function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: n
       const sent = (await db.query(`SELECT count(*)::int AS n FROM athena_messages WHERE conversation_id = $1 AND meta->>'product' = $2`, [c.id, name])).rows[0].n;
       // Se repiten solo si el cliente las vuelve a pedir, y como mucho dos veces más.
       if (sent && (!again || sent >= 3)) return `Ya le enviaste las fotos de ${name} en esta conversación. No las mandes otra vez${again ? '' : ', salvo que el cliente pida verlas de nuevo (repetir en true)'}.`;
-      const images = rows.filter((r) => r.name === name).map((r) => r.id);
-      await addMessage(c, 'athena', `[${images.length} foto${images.length === 1 ? '' : 's'} de ${name}]`, assistantName, { mode: 'ia', images, product: name, ...(c.is_shadow ? { shadow: true } : {}) });
-      return `Se enviaron ${images.length} foto(s) de ${name}. Sigue la conversación sin describirlas una por una.`;
+      const images = rows.filter((r) => r.name === name && r.kind === 'foto').map((r) => r.id);
+      const videos = rows.filter((r) => r.name === name && r.kind === 'video').map((r) => r.id);
+      const what = [images.length ? `${images.length} foto${images.length === 1 ? '' : 's'}` : '', videos.length ? `${videos.length} video${videos.length === 1 ? '' : 's'}` : ''].filter(Boolean).join(' y ');
+      await addMessage(c, 'athena', `[${what} de ${name}]`, assistantName, { mode: 'ia', images, ...(videos.length ? { videos } : {}), product: name, ...(c.is_shadow ? { shadow: true } : {}) });
+      return videos.length
+        ? `Se enviaron ${what} de ${name}. Sigue la conversación sin describirlos uno por uno.`
+        : `Se enviaron ${images.length} foto(s) de ${name}. Sigue la conversación sin describirlas una por una.`;
     },
     async pasar_a_humano(reason) {
       // Sin un motivo de verdad no se pasa: una llamada vacía o por error no debe sacar al cliente de la venta.
@@ -537,16 +545,16 @@ export function liveReply(companyId: string, conversationId: string, at: Date): 
 /** Envía por Pancake lo que Athena dejó escrito desde `since` y aún no ha salido, en orden. */
 async function deliver(c: Conversation, since: Date): Promise<void> {
   const ch = await athenaChannel(c);
-  const pending = (await db.query<{ id: string; body: string; meta: { images?: string[] } }>(
+  const pending = (await db.query<{ id: string; body: string; meta: { images?: string[]; videos?: string[] } }>(
     `SELECT id, body, meta FROM athena_messages WHERE conversation_id = $1 AND role = 'athena' AND created_at >= $2 AND meta->>'sent' IS NULL ORDER BY created_at, id`,
     [c.id, since],
   )).rows;
   for (const m of pending) {
     let res: pancake.SendResult = { ok: false, error: 'La página de Pancake no está conectada' };
-    const isPhotos = Boolean(m.meta.images?.length);
+    const isPhotos = Boolean(m.meta.images?.length || m.meta.videos?.length);
     if (ch && c.external_id) {
       if (isPhotos) {
-        const ids = m.meta.images!.slice(0, LIVE_PHOTOS);
+        const ids = (m.meta.images ?? []).slice(0, LIVE_PHOTOS);
         const stored = (await db.query<{ id: string; mime: string; data: string }>(`SELECT id, mime, data FROM athena_images WHERE company_id = $1 AND id = ANY($2::uuid[])`, [c.company_id, ids])).rows;
         let sent = 0;
         let last: pancake.SendResult = { ok: false, error: 'El producto ya no tiene esas fotos' };
@@ -554,6 +562,13 @@ async function deliver(c: Conversation, since: Date): Promise<void> {
           const img = stored.find((x) => x.id === id);
           if (!img) continue;
           last = await pancake.replyPhoto(ch, c.external_id, img.mime, img.data);
+          if (last.ok) sent++;
+        }
+        // Los videos van después de las fotos y de a uno: cada uno pesa varios megas.
+        for (const id of (m.meta.videos ?? []).slice(0, 2)) {
+          const video = (await db.query<{ mime: string; data: string }>(`SELECT mime, data FROM athena_videos WHERE company_id = $1 AND id = $2`, [c.company_id, id])).rows[0];
+          if (!video) continue;
+          last = await pancake.replyVideo(ch, c.external_id, video.mime, video.data);
           if (last.ok) sent++;
         }
         res = sent ? { ok: true } : last;

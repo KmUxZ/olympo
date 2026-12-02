@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { api, useApi } from '../../lib/api';
 import { Badge, Empty, ErrorNote, Field, FormModal, Loading, PageHero } from '../../components/ui';
 
-interface Product { id: string; name: string; description: string; price: number; offers: string; category: string; active: boolean; images: string[]; adLinks: string[]; formPage: string; extraPages?: { page: string; links: string[] }[]; welcomeMessage: string }
+interface Product { id: string; name: string; description: string; price: number; offers: string; category: string; active: boolean; images: string[]; videos?: string[]; adLinks: string[]; formPage: string; extraPages?: { page: string; links: string[] }[]; welcomeMessage: string }
 interface LineOption { id: string; name: string; pageId: string; formPages: string[] }
 interface Ad { link: string; chats: number; sales: number; lastAt: string; lineName: string | null; lines?: { name: string; chats: number }[]; productId: string | null; productName: string | null; page: string }
 interface Faq { id: string; question: string; answer: string; active: boolean }
@@ -79,7 +79,7 @@ export function AthenaCatalog() {
               <tbody>
                 {list.map((p) => (
                   <tr key={p.id}>
-                    <td style={{ maxWidth: 380 }}><strong>{p.name}</strong><span className="sub">{p.description || 'Sin descripción'}</span><span className="sub">{p.images.length ? `${p.images.length} foto${p.images.length === 1 ? '' : 's'}` : 'Sin fotos'}{p.adLinks?.length ? ` · ${p.adLinks.length} anuncio${p.adLinks.length === 1 ? '' : 's'}` : ''}</span>{pagesOf(p).length > 0 && <span className="sub">{pagesOf(p).length > 1 ? `Páginas: ${pagesOf(p).join(', ')} (principal: ${p.formPage || 'la general'})` : `Página: ${pagesOf(p)[0]}`}</span>}{p.welcomeMessage && <span className="sub">Con bienvenida propia</span>}{lines.length > 0 && p.active && (linesOf(p).length
+                    <td style={{ maxWidth: 380 }}><strong>{p.name}</strong><span className="sub">{p.description || 'Sin descripción'}</span><span className="sub">{p.images.length ? `${p.images.length} foto${p.images.length === 1 ? '' : 's'}` : 'Sin fotos'}{p.videos?.length ? ` · ${p.videos.length} video${p.videos.length === 1 ? '' : 's'}` : ''}{p.adLinks?.length ? ` · ${p.adLinks.length} anuncio${p.adLinks.length === 1 ? '' : 's'}` : ''}</span>{pagesOf(p).length > 0 && <span className="sub">{pagesOf(p).length > 1 ? `Páginas: ${pagesOf(p).join(', ')} (principal: ${p.formPage || 'la general'})` : `Página: ${pagesOf(p)[0]}`}</span>}{p.welcomeMessage && <span className="sub">Con bienvenida propia</span>}{lines.length > 0 && p.active && (linesOf(p).length
                       ? <span className="sub">Sale en: {linesOf(p).join(', ')}</span>
                       : <span className="sub" style={{ color: 'var(--color-warn, #b45309)' }}>{pagesOf(p).length ? 'Ninguna línea atiende esta página: no se está ofreciendo' : 'Sin página: no se está ofreciendo en ninguna línea'}</span>)}</td>
                     <td className="nowrap">{money(p.price)}</td>
@@ -244,7 +244,7 @@ function ProductModal({ product, onClose, onSaved, onChanged }: { product: Produ
         <span className="hint">Para cuando varias páginas con nombres distintos venden lo mismo. La venta se registra con la página del anuncio por el que llegó el cliente; si llegó sin anuncio, con la principal. Pon aquí los enlaces de los anuncios de cada página.</span>
       </div>
       <label className="check"><input type="checkbox" checked={f.active} onChange={(e) => setF({ ...f, active: e.target.checked })} /> Athena puede ofrecerlo</label>
-      {product ? <ProductPhotos product={product} onChanged={onChanged} /> : <p className="xs muted">Guarda el producto y ábrelo de nuevo para añadirle fotos.</p>}
+      {product ? <><ProductPhotos product={product} onChanged={onChanged} /><ProductVideos product={product} onChanged={onChanged} /></> : <p className="xs muted">Guarda el producto y ábrelo de nuevo para añadirle fotos y videos.</p>}
     </FormModal>
   );
 }
@@ -272,11 +272,80 @@ export async function shrink(file: File): Promise<{ mime: string; data: string }
   canvas.width = Math.round(bitmap.width * scale);
   canvas.height = Math.round(bitmap.height * scale);
   canvas.getContext('2d')!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-  for (const quality of [0.82, 0.7, 0.55]) {
+  // Pancake recibe imágenes de hasta 500 KB: en base64 son unas 660.000 letras.
+  for (const quality of [0.82, 0.7, 0.55, 0.4]) {
     const data = canvas.toDataURL('image/jpeg', quality).split(',')[1];
-    if (data.length <= 900_000) return { mime: 'image/jpeg', data };
+    if (data.length <= 660_000) return { mime: 'image/jpeg', data };
   }
   throw new Error('La foto es demasiado grande incluso reducida. Prueba con otra.');
+}
+
+/** Lee un archivo y lo devuelve en base64, sin el encabezado «data:». */
+const fileBase64 = (file: File) => new Promise<string>((resolve, reject) => {
+  const reader = new FileReader();
+  reader.onload = () => resolve(String(reader.result).split(',')[1] ?? '');
+  reader.onerror = () => reject(new Error('No se pudo leer el archivo.'));
+  reader.readAsDataURL(file);
+});
+
+/** Videos que Athena le envía al cliente junto con las fotos del producto. */
+function ProductVideos({ product, onChanged }: { product: Product; onChanged: () => Promise<void> }) {
+  const [ids, setIds] = useState(product.videos ?? []);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const MAX = 2, MAX_MB = 15;
+
+  async function add(file: File | undefined) {
+    if (!file) return;
+    setError(null);
+    if (file.type !== 'video/mp4') return setError(`«${file.name}» no es un video MP4. Guárdalo o expórtalo como MP4 y vuelve a subirlo.`);
+    if (file.size > MAX_MB * 1024 * 1024) return setError(`«${file.name}» pesa ${(file.size / 1024 / 1024).toFixed(1)} MB y el máximo es ${MAX_MB} MB. Recórtalo o bájale la calidad.`);
+    setBusy(true);
+    try {
+      const res = await api<{ id: string }>('POST', `/api/athena/products/${product.id}/videos`, { mime: 'video/mp4', data: await fileBase64(file) });
+      setIds([...ids, res.id]);
+      await onChanged();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function drop(id: string) {
+    setBusy(true);
+    setError(null);
+    try {
+      await api('DELETE', `/api/athena/videos/${id}`);
+      setIds(ids.filter((x) => x !== id));
+      await onChanged();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="field" role="group" aria-label="Videos del producto">
+      <span>{`Videos (${ids.length} de ${MAX})`}</span>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))', gap: 8 }}>
+        {ids.map((id) => (
+          <div key={id} style={{ position: 'relative' }}>
+            <video src={`/api/athena/videos/${id}`} controls preload="metadata" aria-label="Video del producto" style={{ width: '100%', borderRadius: 8, display: 'block', background: '#000' }} />
+            <button type="button" className="btn sm" disabled={busy} onClick={() => void drop(id)} aria-label="Quitar video" style={{ position: 'absolute', top: 4, right: 4, padding: '0 6px', lineHeight: '20px' }}>×</button>
+          </div>
+        ))}
+      </div>
+      {ids.length < MAX && (
+        <label className="btn sm" style={{ marginTop: 8, display: 'inline-block', cursor: busy ? 'wait' : 'pointer' }}>
+          {busy ? 'Subiendo…' : 'Añadir video'}
+          <input type="file" accept="video/mp4" className="sr-only" disabled={busy} onChange={(e) => { void add(e.target.files?.[0]); e.target.value = ''; }} />
+        </label>
+      )}
+      <span className="hint">En MP4 y de hasta {MAX_MB} MB cada uno. Athena los envía después de las fotos cuando el cliente pregunta por este producto. Se guardan al instante, sin necesidad de pulsar Guardar.</span>
+      <ErrorNote error={error} />
+    </div>
+  );
 }
 
 /** Fotos que Athena le envía al cliente cuando pregunta por el producto. */
