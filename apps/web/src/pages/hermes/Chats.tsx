@@ -20,6 +20,8 @@ interface Chat {
   isReturn: boolean;
   /** Devolución rectificada: cuándo se pistoleó la guía del paquete que volvió, y quién. */
   returnReceivedAt: string | null; returnReceivedBy: string;
+  /** Bandeja de gestión en la que lo apartó quien lo revisó ('' = ninguna). */
+  reviewTag: string; reviewNote: string;
   id: string; code: string; customerName: string; phone: string; city: string; status: string; awaiting: string | null;
   attention: boolean; attentionReason: string; botPaused: boolean; ball: 'persona' | 'cliente' | 'proceso' | 'cerrado';
   waitingSince: string | null; unread: boolean; lastBody: string | null; lastDirection: 'in' | 'out' | null; lastSender: string | null; lastAt: string;
@@ -37,12 +39,18 @@ const RETURNS: [string, string, string][] = [
   ['devolucion', 'Faltan por llegar', 'Pedidos en devolución cuyo paquete todavía no se ha pistoleado: no han llegado.'],
   ['rectificada', 'Rectificadas', 'Devoluciones que ya llegaron: se pistoleó su guía.'],
 ];
+/** Gestión: lo que el equipo apartó al revisar, para pedírselo a la transportadora y bajarlo en Excel. */
+const REVIEWS: [string, string, string][] = [
+  ['modificacion', 'Modificación', 'Pedidos apartados para pedir que se modifique un dato del envío (dirección, teléfono…).'],
+  ['nuevo_intento', 'Nuevo intento', 'Pedidos apartados para pedir un nuevo intento de entrega.'],
+];
+const REVIEW_LABEL: Record<string, string> = Object.fromEntries(REVIEWS.map(([k, label]) => [k, label]));
 /** Día local de hace `n` días, como lo pide un campo de fecha (AAAA-MM-DD). */
 const dayAgo = (n: number) => { const d = new Date(Date.now() - n * 86400_000); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 interface Scan { code: string; result: 'ok' | 'ya' | 'no_encontrada'; order?: { id: string; code: string; customerName: string; trackingNumber: string; isReturn: boolean } }
 const MAIN_STAGES = ['activa', 'transito', 'bodega', 'reparto', 'finalizada'];
 // Hitos del pedido que se intercalan en la conversación.
-const STREAM_EVENTS = new Set(['creado', 'confirmado', 'cancelado', 'despachado', 'en_reparto', 'novedad', 'novedad_gestionada', 'entregado', 'devuelto', 'atencion', 'atendido', 'devolucion_recibida', 'direccion_corregida', 'direccion_incompleta', 'bot_pausado', 'bot_reanudado']);
+const STREAM_EVENTS = new Set(['creado', 'confirmado', 'cancelado', 'despachado', 'en_reparto', 'novedad', 'novedad_gestionada', 'entregado', 'devuelto', 'atencion', 'atendido', 'gestion', 'gestion_retirada', 'devolucion_recibida', 'direccion_corregida', 'direccion_incompleta', 'bot_pausado', 'bot_reanudado']);
 const EVENT_TONE: Record<string, string> = { entregado: 'ok', confirmado: 'ok', novedad: 'danger', atencion: 'danger', devuelto: 'warn', cancelado: 'warn', bot_pausado: 'info', bot_reanudado: 'info' };
 
 /** Etapa de la guía según el último estado que informó Hoko. */
@@ -118,6 +126,14 @@ export function HermesChats() {
   const pickStage = (value: string) => { setStage(stage === value ? '' : value); if (stage !== value) setBall(''); setSelected(null); };
 
   const inReturns = !stage && (ball === 'devolucion' || ball === 'rectificada');
+  const inReview = !stage && !search.trim() && (ball === 'modificacion' || ball === 'nuevo_intento');
+  /** Ya se le pasó la lista a la transportadora: la bandeja queda en cero. */
+  async function clearReview() {
+    if (!window.confirm(`¿Vaciar la bandeja «${REVIEW_LABEL[ball]}»? Los pedidos no se borran: solo salen de esta bandeja. Descarga primero el Excel si lo necesitas.`)) return;
+    await api('POST', '/api/hermes/review/clear', { tag: ball }).catch(() => undefined);
+    setSelected(null);
+    await list.reload();
+  }
   /** Pistolear una guía (o pegar varias): el paquete devuelto queda confirmado como recibido. */
   async function scan(e: FormEvent) {
     e.preventDefault();
@@ -212,6 +228,16 @@ export function HermesChats() {
             </div>
           </div>
           <div className="inbox-group">
+            <span className="inbox-group-title">Gestión</span>
+            <div className="inbox-counts">
+              {REVIEWS.map(([v, label, hint]) => (
+                <button key={v} type="button" className="inbox-count" aria-pressed={!stage && ball === v} title={hint} onClick={() => pickBall(v)}>
+                  <b>{counts[v] ?? 0}</b><span>{label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="inbox-group">
             <span className="inbox-group-title">Devoluciones</span>
             <div className="inbox-counts">
               {RETURNS.map(([v, label, hint]) => (
@@ -230,6 +256,17 @@ export function HermesChats() {
           <div className="inbox-filters">
             <input aria-label="Buscar conversación" placeholder="Buscar cliente, teléfono, pedido o guía" value={search} onChange={(e) => setSearch(e.target.value)} />
             {search.trim() && <span className="xs muted">Buscando en <strong>todos</strong> los pedidos, sin importar la bandeja ni las fechas. <button type="button" className="link" onClick={() => setSearch('')}>Quitar búsqueda</button></span>}
+            {inReview && (
+              <div className="scan-box">
+                <span className="xs"><strong>{REVIEW_LABEL[ball]}</strong> · {chats.length ? `${counts[ball] ?? chats.length} ${(counts[ball] ?? chats.length) === 1 ? 'pedido apartado' : 'pedidos apartados'}` : 'nada apartado'}{from || to ? ' en esos días' : ''}</span>
+                {chats.length > 0 && (
+                  <div className="actions">
+                    <a className="btn sm primary" download href={`/api/hermes/chats?ball=${ball}&format=xlsx${from ? `&from=${from}` : ''}${to ? `&to=${to}` : ''}`}>Descargar Excel</a>
+                    <button type="button" className="btn sm" onClick={() => void clearReview()} title="Cuando ya le pasaste la lista a la transportadora">Vaciar bandeja</button>
+                  </div>
+                )}
+              </div>
+            )}
             {inReturns && (
               <form className="scan-box" onSubmit={scan}>
                 <label className="xs" htmlFor="scan-guide"><strong>Rectificar devoluciones</strong> · pistolea la guía del paquete que llegó</label>
@@ -265,11 +302,12 @@ export function HermesChats() {
                     <span className="xs muted">{c.code} · {ORDER_STATUS[c.status]?.label}</span>
                     {c.stage && c.stage !== 'devolucion' && <span className={`badge ${STAGE_TONE[c.stage] ?? 'plain'}`} title="Estado de la guía en Hoko">Hoko: {STAGE_LABEL[c.stage]}</span>}
                     {c.returnReceivedAt ? <span className="badge ok" title={`La pistoleó ${c.returnReceivedBy || 'el equipo'}`}>Rectificada · {fmtDateTime(c.returnReceivedAt)}</span> : c.isReturn ? <span className="badge danger">Devolución · no ha llegado</span> : null}
+                    {c.reviewTag && <span className="badge info" title={c.reviewNote || 'Apartado para gestión'}>{REVIEW_LABEL[c.reviewTag] ?? c.reviewTag}</span>}
                     {c.botPaused && <span className="xs" title="Una persona tomó esta conversación">· bot en pausa</span>}
                   </span>
                 </span>
               </button>
-            )) : <Empty>{search ? 'No hay ningún pedido con ese nombre, celular, código o guía. Se buscó en todos los pedidos.' : ball === 'persona' ? 'Nada pendiente: ninguna conversación te espera.' : ball === 'devolucion' && !stage ? 'Ninguna devolución pendiente por llegar' + (from || to ? ' en esos días.' : '.') : ball === 'rectificada' && !stage ? 'Aún no se ha rectificado ninguna devolución. Pistolea la guía del paquete que llegó.' : from || to ? 'No hay conversaciones de pedidos de esos días aquí.' : 'No hay conversaciones aquí.'}</Empty>}
+            )) : <Empty>{search ? 'No hay ningún pedido con ese nombre, celular, código o guía. Se buscó en todos los pedidos.' : ball === 'persona' ? 'Nada pendiente: ninguna conversación te espera.' : inReview ? 'Nada apartado aquí. Abre un chat y usa «Mandar a» para apartarlo.' : ball === 'devolucion' && !stage ? 'Ninguna devolución pendiente por llegar' + (from || to ? ' en esos días.' : '.') : ball === 'rectificada' && !stage ? 'Aún no se ha rectificado ninguna devolución. Pistolea la guía del paquete que llegó.' : from || to ? 'No hay conversaciones de pedidos de esos días aquí.' : 'No hay conversaciones aquí.'}</Empty>}
           </div>
         </aside>
 
@@ -291,6 +329,7 @@ function Conversation({ orderId, agent, onChanged }: { orderId: string; agent: s
   const [manage, setManage] = useState(false);
   const [blocking, setBlocking] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [reviewNote, setReviewNote] = useState('');
   const scroller = useRef<HTMLDivElement>(null);
   const messageCount = detail.data?.messages.length ?? 0;
   const lastInbound = detail.data?.messages.filter((m: Message) => m.direction === 'in').length ?? 0;
@@ -346,6 +385,7 @@ function Conversation({ orderId, agent, onChanged }: { orderId: string; agent: s
     }
   };
   const act = (body: Record<string, unknown>) => run(() => api('POST', `/api/hermes/orders/${orderId}/action`, body));
+  const review = (tag: string) => run(() => api('POST', `/api/hermes/orders/${orderId}/review`, { tag, note: tag ? reviewNote.trim() : '' })).then(() => setReviewNote(''));
   const simulate = (body: { text?: string; payload?: string }) => run(() => api('POST', `/api/hermes/orders/${orderId}/simulate-reply`, body));
 
   return (
@@ -374,6 +414,20 @@ function Conversation({ orderId, agent, onChanged }: { orderId: string; agent: s
             <button className="btn sm" disabled={busy} onClick={() => void act({ action: 'atendido' })}>Marcar atendido</button>
           </div>
         )}
+        <div className="thread-review">
+          {o.reviewTag ? (
+            <>
+              <span><strong>Apartado: {REVIEW_LABEL[o.reviewTag] ?? o.reviewTag}</strong>{o.reviewNote ? ` · ${o.reviewNote}` : ''}{o.reviewBy ? ` · ${o.reviewBy}` : ''}</span>
+              <button className="btn sm" disabled={busy} onClick={() => void review('')}>Sacar de la bandeja</button>
+            </>
+          ) : (
+            <>
+              <span className="xs muted">Mandar a:</span>
+              <input aria-label="Nota para la gestión (opcional)" placeholder="Nota opcional: qué hay que cambiar o pedir" value={reviewNote} onChange={(e) => setReviewNote(e.target.value)} maxLength={300} />
+              {REVIEWS.map(([v, label, hint]) => <button key={v} className="btn sm" disabled={busy} title={hint} onClick={() => void review(v)}>{label}</button>)}
+            </>
+          )}
+        </div>
         {o.botPaused && <div className="thread-note">El bot está en pausa en esta conversación{o.takenBy ? ` (la tomó ${o.takenBy})` : ''}. Los mensajes del cliente no reciben respuesta automática.</div>}
         <ErrorNote error={error} />
 

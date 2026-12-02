@@ -45,12 +45,16 @@ const orderBody = z.object({
   externalRef: z.string().trim().max(120).default(''),
 });
 
+/** Bandejas de gestión: lo que se le va a pedir a la transportadora por un pedido ya revisado. */
+const REVIEW_LABEL: Record<string, string> = { modificacion: 'Modificación', nuevo_intento: 'Nuevo intento de entrega' };
+
 const ORDER_COLUMNS = `o.id, o.code, o.customer_name AS "customerName", o.phone, o.address, o.city, o.department, o.notes, o.items, o.total, o.payment,
   o.status, o.awaiting, o.attention, o.attention_reason AS "attentionReason", o.seller_user_id AS "sellerUserId", u.name AS "sellerName",
   o.source, o.external_ref AS "externalRef", o.operator_id AS "operatorId", o.operator_ref AS "operatorRef",
   (SELECT op.name FROM hermes_operators op WHERE op.id = o.operator_id) AS "operatorName", o.carrier, o.tracking_number AS "trackingNumber", o.tracking_url AS "trackingUrl",
   o.address_check AS "addressCheck", o.customer_risk AS "customerRisk",
   o.bot_paused AS "botPaused", o.taken_by AS "takenBy", o.attention_at AS "attentionAt",
+  o.review_tag AS "reviewTag", o.review_note AS "reviewNote", o.review_by AS "reviewBy", o.review_at AS "reviewAt",
   o.reminders_sent AS "remindersSent", o.created_at AS "createdAt", o.confirmed_at AS "confirmedAt", o.dispatched_at AS "dispatchedAt",
   o.out_for_delivery_at AS "outForDeliveryAt", o.delivered_at AS "deliveredAt", o.returned_at AS "returnedAt", o.cancelled_at AS "cancelledAt", o.cancel_reason AS "cancelReason",
   o.correction_note AS "correctionNote", o.correction_requested_at AS "correctionRequestedAt", o.correction_by AS "correctionBy", o.corrected_at AS "correctedAt"`;
@@ -590,7 +594,7 @@ export function hermesRoutes(app: FastifyInstance): void {
 
   app.get('/api/hermes/chats', guard('admin', 'supervisor'), async (req, reply) => {
     const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional();
-    const q = parse(z.object({ format: z.enum(['xlsx']).optional(), from: day, to: day, ball: z.enum(['persona', 'cliente', 'proceso', 'cerrado', 'cancelado', 'devolucion', 'rectificada', 'novedad']).optional(), stage: z.enum(['activa', 'transito', 'bodega', 'reparto', 'finalizada', 'novedad', 'oficina', 'devolucion']).optional(), q: z.string().trim().max(80).optional() }), req.query);
+    const q = parse(z.object({ format: z.enum(['xlsx']).optional(), from: day, to: day, ball: z.enum(['persona', 'cliente', 'proceso', 'cerrado', 'cancelado', 'devolucion', 'rectificada', 'novedad', 'modificacion', 'nuevo_intento']).optional(), stage: z.enum(['activa', 'transito', 'bodega', 'reparto', 'finalizada', 'novedad', 'oficina', 'devolucion']).optional(), q: z.string().trim().max(80).optional() }), req.query);
     const FINAL = `('entregado', 'devuelto', 'cancelado')`;
     const BALL = `CASE WHEN o.attention THEN 'persona' WHEN o.status IN ${FINAL} THEN 'cerrado' WHEN o.awaiting IS NOT NULL THEN 'cliente' ELSE 'proceso' END`;
     // Etapa de la guía según el último estado que informó el operador (Hoko). Solo aplica a pedidos enlazados a una orden suya.
@@ -624,6 +628,8 @@ export function hermesRoutes(app: FastifyInstance): void {
     else if (q.ball === 'rectificada') where += ` AND o.return_received_at IS NOT NULL`;
     // Novedades: lo dice el pedido o lo dice la guía en Hoko. Es lo que baja el botón «Descargar novedades».
     else if (q.ball === 'novedad') where += ` AND ${NOVELTY}`;
+    // Bandejas de gestión: lo que el equipo apartó al revisar. Un pedido que ya se cerró sale solo de la lista.
+    else if (q.ball === 'modificacion' || q.ball === 'nuevo_intento') where += ` AND o.review_tag = '${q.ball}' AND o.status NOT IN ${FINAL}`;
     else if (q.ball) {
       params.push(q.ball);
       where += ` AND ${BALL} = $${params.length}`;
@@ -645,8 +651,9 @@ export function hermesRoutes(app: FastifyInstance): void {
       const { rows: list } = await db.query<{
         code: string; customer_name: string; phone: string; address: string; city: string; carrier: string; tracking_number: string; operator_ref: string; operator_state: string;
         status: string; items: { name?: string; qty?: number }[]; total: number; created_at: Date; confirmed_at: Date | null; incident: string | null;
+        review_tag: string; review_note: string; review_by: string;
       }>(
-        `SELECT o.code, o.customer_name, o.phone, o.address, o.city, o.carrier, o.tracking_number, o.operator_ref, o.operator_state, o.status, o.items, o.total, o.created_at, o.confirmed_at,
+        `SELECT o.code, o.customer_name, o.phone, o.address, o.city, o.carrier, o.tracking_number, o.operator_ref, o.operator_state, o.status, o.items, o.total, o.created_at, o.confirmed_at, o.review_tag, o.review_note, o.review_by,
                 (SELECT nullif(i.description, '') FROM hermes_incidents i WHERE i.order_id = o.id ORDER BY i.created_at DESC LIMIT 1) AS incident
            FROM hermes_orders o WHERE o.company_id = $1 ${where} ORDER BY o.created_at DESC LIMIT 5000`,
         params,
@@ -655,7 +662,9 @@ export function hermesRoutes(app: FastifyInstance): void {
       // Fecha y hora local como las guarda Excel (días desde 1899-12-30, con la hora en la fracción).
       const when = (d: Date | null): Cell => { if (!d) return null; const p = localParts(tz, new Date(d)); return { datetime: Math.round((Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) / 86_400_000 + 25569) * 1e5) / 1e5 }; };
       const ORDER_LABEL: Record<string, string> = { por_confirmar: 'Por confirmar', confirmado: 'Confirmado', despachado: 'Despachado', en_reparto: 'En reparto', novedad: 'En novedad', entregado: 'Entregado', devuelto: 'Devuelto', cancelado: 'Cancelado' };
-      const sheet: Cell[][] = [['Número de guía', 'ID del pedido', 'Qué contiene', 'Cantidad', 'Nombre del comprador', 'Teléfono', 'Dirección', 'Ciudad', 'Transportadora', 'Estado de la guía', 'Fecha de creación', 'Fecha de confirmación', 'Total']];
+      // En las bandejas de gestión el Excel dice además qué se pide, la nota de quien revisó y quién fue.
+      const managing = !q.q && (q.ball === 'modificacion' || q.ball === 'nuevo_intento');
+      const sheet: Cell[][] = [['Número de guía', 'ID del pedido', 'Qué contiene', 'Cantidad', 'Nombre del comprador', 'Teléfono', 'Dirección', 'Ciudad', 'Transportadora', 'Estado de la guía', 'Fecha de creación', 'Fecha de confirmación', 'Total', ...(managing ? ['Qué se pide', 'Nota', 'Revisó'] : [])]];
       for (const o of list) {
         const items = Array.isArray(o.items) ? o.items : [];
         // Con una novedad, lo que dijo la transportadora es más útil que el estado genérico.
@@ -669,9 +678,10 @@ export function hermesRoutes(app: FastifyInstance): void {
           o.customer_name, digits ? `+${digits}` : '',
           o.address,
           o.city, o.carrier.toUpperCase(), state, when(o.created_at), when(o.confirmed_at), Number(o.total) || 0,
+          ...(managing ? [REVIEW_LABEL[o.review_tag] ?? '', o.review_note, o.review_by] : []),
         ]);
       }
-      const NAME: Record<string, string> = { novedad: 'novedad-logistica', devolucion: 'devolucion', rectificada: 'devoluciones-rectificadas', persona: 'te-toca', cliente: 'esperando-al-cliente', proceso: 'en-curso', cancelado: 'cancelados', cerrado: 'cerrados' };
+      const NAME: Record<string, string> = { novedad: 'novedad-logistica', devolucion: 'devolucion', rectificada: 'devoluciones-rectificadas', modificacion: 'para-modificacion', nuevo_intento: 'nuevo-intento', persona: 'te-toca', cliente: 'esperando-al-cliente', proceso: 'en-curso', cancelado: 'cancelados', cerrado: 'cerrados' };
       const what = NAME[q.stage ?? ''] ?? (q.stage || NAME[q.ball ?? ''] || q.ball || 'todos');
       const today = localParts(tz, new Date());
       const stamp = `${today.year}-${String(today.month).padStart(2, '0')}-${String(today.day).padStart(2, '0')}`;
@@ -684,7 +694,7 @@ export function hermesRoutes(app: FastifyInstance): void {
     const [rows, counts, stages] = await Promise.all([
       db.query(
         `SELECT o.id, o.code, o.customer_name AS "customerName", o.phone, o.city, o.status, o.awaiting, o.attention, o.attention_reason AS "attentionReason",
-                o.bot_paused AS "botPaused", o.taken_by AS "takenBy", o.total, o.tracking_number AS "trackingNumber", ${BALL} AS ball, ${STAGE} AS stage, o.created_at AS "createdAt", ${RETURN} AS "isReturn", o.return_received_at AS "returnReceivedAt", o.return_received_by AS "returnReceivedBy",
+                o.bot_paused AS "botPaused", o.taken_by AS "takenBy", o.total, o.tracking_number AS "trackingNumber", ${BALL} AS ball, ${STAGE} AS stage, o.created_at AS "createdAt", ${RETURN} AS "isReturn", o.return_received_at AS "returnReceivedAt", o.return_received_by AS "returnReceivedBy", o.review_tag AS "reviewTag", o.review_note AS "reviewNote",
                 CASE WHEN o.attention THEN o.attention_at WHEN o.awaiting IS NOT NULL THEN o.last_outbound_at END AS "waitingSince",
                 (o.last_inbound_at IS NOT NULL AND (o.seen_at IS NULL OR o.last_inbound_at > o.seen_at)) AS unread,
                 m.body AS "lastBody", m.direction AS "lastDirection", m.sender AS "lastSender", coalesce(m.created_at, o.created_at) AS "lastAt"
@@ -699,10 +709,37 @@ export function hermesRoutes(app: FastifyInstance): void {
                 UNION ALL SELECT 'cancelado', count(*)::int FROM hermes_orders o WHERE o.company_id = $1 ${dates} AND o.status = 'cancelado'
                 UNION ALL SELECT 'devolucion', count(*)::int FROM hermes_orders o WHERE o.company_id = $1 ${dates} AND ${RETURN} AND o.return_received_at IS NULL
                 UNION ALL SELECT 'rectificada', count(*)::int FROM hermes_orders o WHERE o.company_id = $1 ${dates} AND o.return_received_at IS NOT NULL
-                UNION ALL SELECT 'novedad', count(*)::int FROM hermes_orders o WHERE o.company_id = $1 ${dates} AND ${NOVELTY}`, base),
+                UNION ALL SELECT 'novedad', count(*)::int FROM hermes_orders o WHERE o.company_id = $1 ${dates} AND ${NOVELTY}
+                UNION ALL SELECT o.review_tag, count(*)::int FROM hermes_orders o WHERE o.company_id = $1 ${dates} AND o.review_tag <> '' AND o.status NOT IN ${FINAL} GROUP BY 1`, base),
       db.query(`SELECT ${STAGE} AS stage, count(*)::int AS n FROM hermes_orders o WHERE o.company_id = $1 ${dates} AND o.operator_ref <> '' GROUP BY 1`, base),
     ]);
     return { serverTime: new Date(), chats: rows.rows, counts: Object.fromEntries(counts.rows.map((c) => [c.ball, c.n])), stages: Object.fromEntries(stages.rows.filter((c) => c.stage).map((c) => [c.stage, c.n])) };
+  });
+
+  /**
+   * Al revisar un chat, se aparta el pedido en una bandeja de gestión (para modificación o para pedir nuevo intento)
+   * o se saca de ella. Apartarlo cuenta como atendido: sale de «Te toca».
+   */
+  app.post('/api/hermes/orders/:id/review', guard('admin', 'supervisor'), async (req) => {
+    const { id } = parse(idParam, req.params);
+    const b = parse(z.object({ tag: z.enum(['modificacion', 'nuevo_intento', '']), note: z.string().trim().max(300).default('') }), req.body);
+    const o = await loadOrder(req.ctx, id);
+    if (!b.tag) {
+      await db.query(`UPDATE hermes_orders SET review_tag = '', review_note = '', review_by = '', review_at = NULL, updated_at = now() WHERE id = $1`, [id]);
+      await bot.logEvent(o, 'gestion_retirada', '', req.ctx.name);
+      return { ok: true };
+    }
+    await db.query(`UPDATE hermes_orders SET review_tag = $2, review_note = $3, review_by = $4, review_at = now(), attention = false, attention_reason = '', updated_at = now() WHERE id = $1`, [id, b.tag, b.note, req.ctx.name]);
+    await bot.logEvent(o, 'gestion', `${REVIEW_LABEL[b.tag]}${b.note ? `: ${b.note}` : ''}`, req.ctx.name);
+    return { ok: true };
+  });
+
+  /** Vacía una bandeja de gestión cuando ya se le pasó la lista a la transportadora. */
+  app.post('/api/hermes/review/clear', guard('admin', 'supervisor'), async (req) => {
+    const b = parse(z.object({ tag: z.enum(['modificacion', 'nuevo_intento']) }), req.body);
+    const r = await db.query(`UPDATE hermes_orders SET review_tag = '', review_note = '', review_by = '', review_at = NULL, updated_at = now() WHERE company_id = $1 AND review_tag = $2 RETURNING id`, [req.ctx.companyId, b.tag]);
+    await auditBy(req.ctx, { action: 'hermes.gestion_vaciada', entityType: 'empresa', entityId: req.ctx.companyId, summary: `Vació la bandeja «${REVIEW_LABEL[b.tag]}» (${r.rows.length} pedidos)` });
+    return { ok: true, cleared: r.rows.length };
   });
 
   /** Marca la conversación como vista por el equipo. */

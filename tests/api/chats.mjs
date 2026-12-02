@@ -49,4 +49,26 @@ const before = (await call('GET', `/api/hermes/orders/${b}`, sup)).json.messages
 check('reenviar confirmación', (await call('POST', `/api/hermes/orders/${b}/resend-confirmation`, sup)).status === 200 && (await call('GET', `/api/hermes/orders/${b}`, sup)).json.messages.filter((m) => m.template === 'hermes_confirmacion').length === before + 1);
 check('no se reenvía si ya está confirmado', (await call('POST', `/api/hermes/orders/${a}/resend-confirmation`, sup)).status === 400);
 check('vendedora no entra a la bandeja', (await call('GET', '/api/hermes/chats', v1)).status === 403 && (await call('POST', `/api/hermes/orders/${a}/takeover`, v1, { paused: true })).status === 403);
+
+// Bandejas de gestión: apartar lo revisado para modificación o nuevo intento, y bajarlo en Excel
+const e = await mk('Elsa Cinco', '3000000005');
+await reply(e, { text: 'me cambié de casa' });
+check('antes de apartarlo, te toca', find(await chats(), e).ball === 'persona');
+check('apartar para modificación', (await call('POST', `/api/hermes/orders/${e}/review`, sup, { tag: 'modificacion', note: 'Nueva dirección: Cra 8 # 2-10' })).status === 200);
+all = await chats();
+check('apartado sale de Te toca y cuenta en su bandeja', find(all, e).ball !== 'persona' && find(all, e).reviewTag === 'modificacion' && all.counts.modificacion === 1 && !all.counts.nuevo_intento, [find(all, e), all.counts]);
+check('la bandeja lista solo lo apartado', (await chats('?ball=modificacion')).chats.length === 1 && (await chats('?ball=nuevo_intento')).chats.length === 0);
+d = (await call('GET', `/api/hermes/orders/${e}`, sup)).json;
+check('queda quién lo apartó, la nota y el hito', d.order.reviewTag === 'modificacion' && d.order.reviewBy === 'Supervisora Demo' && d.order.reviewNote.includes('Cra 8') && d.events.some((x) => x.type === 'gestion' && x.detail.includes('Modificación')), d.order);
+const xl = await fetch(`${BASE}/api/hermes/chats?ball=modificacion&format=xlsx`, { headers: { cookie: sup } });
+check('Excel de la bandeja', xl.status === 200 && xl.headers.get('x-hermes-count') === '1' && xl.headers.get('content-disposition').includes('para-modificacion'), [xl.status, xl.headers.get('content-disposition')]);
+await call('POST', `/api/hermes/orders/${e}/review`, sup, { tag: 'nuevo_intento' });
+all = await chats();
+check('cambiar de bandeja', all.counts.nuevo_intento === 1 && !all.counts.modificacion, all.counts);
+await call('POST', `/api/hermes/orders/${e}/review`, sup, { tag: '' });
+check('sacar de la bandeja', !(await chats()).counts.nuevo_intento && (await call('GET', `/api/hermes/orders/${e}`, sup)).json.order.reviewTag === '');
+await call('POST', `/api/hermes/orders/${e}/review`, sup, { tag: 'nuevo_intento' });
+const cleared = await call('POST', '/api/hermes/review/clear', sup, { tag: 'nuevo_intento' });
+check('vaciar la bandeja', cleared.json.cleared === 1 && !(await chats()).counts.nuevo_intento, cleared.json);
+check('vendedora no aparta ni vacía', (await call('POST', `/api/hermes/orders/${e}/review`, v1, { tag: 'modificacion' })).status === 403 && (await call('POST', '/api/hermes/review/clear', v1, { tag: 'modificacion' })).status === 403);
 console.log(f ? `\n${f} FALLOS` : '\nTODO OK'); process.exit(f ? 1 : 0);

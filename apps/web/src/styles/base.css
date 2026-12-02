@@ -476,6 +476,9 @@ button.inbox-count[aria-pressed="true"] { border-color: var(--color-text); box-s
 .thread-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--color-border); }
 .thread-alert { display: flex; align-items: center; gap: 8px; padding: 8px var(--space-4); background: var(--color-danger-bg); color: var(--color-danger); font-size: var(--text-sm); }
 .thread-alert span { flex: 1; }
+.thread-review { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px var(--space-4); border-bottom: 1px solid var(--color-border); font-size: var(--text-sm); }
+.thread-review > span:first-child:not(.xs) { flex: 1; min-width: 0; }
+.thread-review input { flex: 1; min-width: 140px; padding: 4px 8px; font-size: var(--text-sm); }
 .thread-note { padding: 6px var(--space-4); background: var(--color-info-bg); color: var(--color-info); font-size: var(--text-xs); }
 .thread-scroll { max-height: none; flex: 1; min-height: 0; }
 .bubble.out.human { background: var(--brand-blue); }
