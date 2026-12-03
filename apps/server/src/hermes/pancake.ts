@@ -89,7 +89,7 @@ async function replyFile(ch: Channel, conversation: string, mime: string, base64
 const photoName = (mime: string) => `foto.${mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : 'jpg'}`;
 
 /**
- * Responde con varias fotos en un solo mensaje: se suben todas y se envían juntas, que es mucho más rápido que de a una.
+ * Responde con varias fotos: se suben todas a la vez y se envían en orden, cada una en su mensaje.
  * Si Pancake no acepta el mensaje con varias, las que ya se subieron se envían una por una.
  */
 export async function replyPhotos(ch: Channel, conversation: string, photos: { mime: string; data: string }[]): Promise<SendResult & { sent: number; together: boolean }> {
@@ -115,7 +115,9 @@ export async function replyPhotos(ch: Channel, conversation: string, photos: { m
   }));
   const ids = uploaded.filter((x): x is string => !!x);
   if (!ids.length) return { ok: false, error, sent: 0, together: false };
-  if (ids.length > 1) {
+  // WhatsApp solo entrega la primera foto de un mensaje con varias (Pancake lo acepta, pero al cliente le llega una):
+  // por eso cada foto va en su mensaje. Solo se mandan juntas si se pide expresamente, para otros canales.
+  if (ids.length > 1 && process.env.ATHENA_PHOTOS_TOGETHER === '1') {
     const all = await post(ch, conversation, { action: 'reply_inbox', content_ids: ids });
     if (all.ok) return { ...all, sent: ids.length, together: true };
   }

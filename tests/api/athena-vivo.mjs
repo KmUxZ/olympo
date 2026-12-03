@@ -147,7 +147,7 @@ write(C1, 'mándame fotos', null);
 await poll();
 d = await conv(c1.id);
 const afterPhotos = sentTo(C1).slice(1);
-check('las fotos se suben a Pancake y salen juntas en un solo mensaje, antes del texto', uploads === 2 && afterPhotos.length === 2 && afterPhotos[0].content_ids?.length === 2 && afterPhotos[0].content_ids?.[1] === 'content_2' && afterPhotos[0].message === undefined && typeof afterPhotos[1].message === 'string', afterPhotos);
+check('las fotos se suben a Pancake y salen una por mensaje, antes del texto', uploads === 2 && afterPhotos.length === 3 && afterPhotos[0].content_ids?.length === 1 && afterPhotos[1].content_ids?.[0] === 'content_2' && afterPhotos[0].message === undefined && typeof afterPhotos[2].message === 'string', afterPhotos);
 await poll();
 d = await conv(c1.id);
 check('el eco de las fotos tampoco se toma por una persona', d.conversation.status === 'bot' && !d.messages.some((m) => m.role === 'persona'), d.messages.map((m) => [m.role, m.body]));
@@ -314,7 +314,7 @@ write(C3, 'mándame fotos', null);
 await poll();
 const outV = sentTo(C3).slice(sentBeforeVideo);
 const dV = await conv((await byPhone('3001114455')).id);
-check('Athena manda las fotos juntas y después el video en su mensaje', uploads - uploadsBefore === 3 && uploadNames.slice(-3).join() === 'foto.png,foto.png,video.mp4' && outV.filter((s) => s.content_ids?.length === 2).length === 1 && outV.filter((s) => s.content_ids?.length === 1).length === 1 && typeof outV.at(-1).message === 'string', [uploadNames.slice(-3), outV]);
+check('Athena manda las fotos y después el video, cada uno en su mensaje', uploads - uploadsBefore === 3 && uploadNames.slice(-3).join() === 'foto.png,foto.png,video.mp4' && outV.filter((s) => s.content_ids?.length === 1).length === 3 && typeof outV.at(-1).message === 'string', [uploadNames.slice(-3), outV]);
 check('y en el chat queda anotado con el video', dV.messages.some((m) => m.body === '[2 fotos y 1 video de Camisetas Básicas]' && m.meta.videos?.[0] === videoId && m.meta.sent === true), dV.messages.slice(-4));
 
 // ── Apagar ──
