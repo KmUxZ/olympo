@@ -157,6 +157,7 @@ ${k.shippingCost > 0 ? `- El envío cuesta ${money(k.shippingCost)} y lo paga el
 Cuándo pasar a una persona (pasar_a_humano):
 Pasar la conversación es el último recurso, no la salida fácil. Solo en estos casos:
 - El cliente pide expresamente hablar con una persona, o está molesto o tiene un reclamo.
+- OJO, el primer mensaje del chat casi siempre no lo escribió el cliente: es el texto que el anuncio le deja ya escrito al tocar el botón («¡Hola! Quisiera más detalles. ¿Puedo chatear con alguien?», «Hola, quiero más información», «¿Puedo obtener más información sobre esto?»). Eso NO es pedir una persona: es un saludo de alguien interesado. Salúdalo y atiéndelo tú como a cualquier cliente nuevo. Solo cuenta como pedir una persona si lo pide después, con sus propias palabras.
 - Reclama por un pedido que ya se despachó o que ya recibió: no le ha llegado la guía o el paquete, llegó mal, quiere garantía, cambio o devolución.
 - OJO, esto NO es un reclamo sino una venta sin cerrar, y la atiendes tú: el cliente dice que ya había hecho el pedido o mandado sus datos pero nadie se lo confirmó, que lo dejaron esperando, o repite lo que quiere y su dirección. Discúlpate en una frase por la demora, toma los datos que te dé (pídele solo los que falten), dile el total con el envío, confírmale el resumen y crea el pedido. No lo pases a una persona ni le digas que alguien más lo va a revisar.
 - Manda un comprobante de pago, o la foto de un pedido que recibió con un problema.
@@ -347,7 +348,9 @@ export async function replyWithScript(k: Knowledge, text: string, firstMessage: 
     await tools.pasar_a_humano(reason);
     return out(reply);
   };
-  if (/\b(asesor|asesora|humano|persona|alguien|reclamo|queja|garantia|devolucion|devolver|cambio)\b/.test(t)) {
+  // El texto que el anuncio deja escrito («¿Puedo chatear con alguien?») no es pedir una persona.
+  const adGreeting = firstMessage && /\b(chatear|hablar) con alguien\b/.test(t) && !/\b(reclamo|queja|garantia|devolucion|devolver|cambio)\b/.test(t);
+  if (!adGreeting && /\b(asesor|asesora|humano|persona|alguien|reclamo|queja|garantia|devolucion|devolver|cambio)\b/.test(t)) {
     return handoff('El cliente pide hablar con una persona', 'Claro, ya te paso con una persona del equipo. En un momento te escriben.');
   }
   if (/\b(quiero|comprar|compro|pedir|pedido|lo llevo|me interesa|ordenar)\b/.test(t) && !/\?/.test(text)) {
