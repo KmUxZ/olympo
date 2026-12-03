@@ -37,7 +37,7 @@ if (AI) {
         out = /asesor/i.test(said) ? tool('pasar_a_humano', { motivo: 'El cliente pide una persona' })
           : /^s[ií]/i.test(said) ? tool('crear_pedido', {})
           : /quiero/i.test(said) ? tool('guardar_datos', { nombre: 'Laura Gómez', direccion: 'Calle 10 # 5-20', barrio: 'Centro', ciudad: 'Cali', productos: '2 fajas talla M', total: 180000 })
-          : /incompleta/i.test(said) ? tool('guardar_datos', { nombre: 'Pepe Ruiz', direccion: 'por el parque', ciudad: 'Cali', productos: '1 faja', total: 90000 })
+          : /incompleta/i.test(said) ? msg([{ type: 'text', text: 'Para el envío me falta un dato.' }, { type: 'tool_use', id: `toolu_${seen.length}`, name: 'guardar_datos', input: { nombre: 'Pepe Ruiz', direccion: 'por el parque', ciudad: 'Cali', productos: '1 faja', total: 90000 } }], 'tool_use')
           : text('¡Hola! Soy Athena. ¿En qué te ayudo?');
       }
       res.end(JSON.stringify(out));
@@ -143,6 +143,8 @@ if (!AI) {
   s = await call('POST', '/api/athena/inbound', adm, { phone: '3005559999', text: 'direccion incompleta' });
   const tr2 = seen.at(-1).body.messages.at(-1).content[0].content;
   check('con dirección incompleta la herramienta explica qué falta', tr2.includes('Falta o hay que corregir') && /v[ií]a|barrio/i.test(tr2), tr2);
+  // La IA escribió lo mismo antes y después de usar la herramienta: al cliente le llega una sola vez.
+  check('si la IA repite su respuesta tras usar una herramienta, llega una sola vez', (JSON.stringify((await conv(s.json.conversationId)).messages).match(/falta un dato/g) ?? []).length === 1, (await conv(s.json.conversationId)).messages);
   // Pasar a una persona
   s = await call('POST', '/api/athena/inbound', adm, { phone: '3005558888', text: 'quiero hablar con un asesor' });
   d = await conv(s.json.conversationId);

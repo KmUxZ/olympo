@@ -242,6 +242,22 @@ export function cleanReply(text: string): string {
   return out.replace(/\n{3,}/g, '\n\n').trim();
 }
 
+/**
+ * A veces la IA escribe la respuesta, usa una herramienta y la vuelve a escribir casi igual: al cliente le llegaría dos veces.
+ * De los párrafos que dicen lo mismo (mismas palabras, aunque cambie el orden) solo queda el último.
+ */
+export function withoutRepeats(text: string): string {
+  const paras = text.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean);
+  const words = paras.map((p) => new Set(plain(p).split(/[^a-z0-9]+/).filter(Boolean)));
+  const same = (a: Set<string>, b: Set<string>) => {
+    if (!a.size || !b.size) return false;
+    let both = 0;
+    for (const w of a) if (b.has(w)) both++;
+    return both / (a.size + b.size - both) >= 0.8;
+  };
+  return paras.filter((_, i) => !words.slice(i + 1).some((later) => same(words[i], later))).join('\n\n');
+}
+
 /** Respuesta con IA. Lanza si la API falla o el modelo no pudo responder: el motor decide qué hacer. */
 /** Foto de un producto del catálogo, para que la IA compare con ella la foto que mandó el cliente. */
 export interface CatalogPhoto { name: string; mime: string; data: string }
@@ -309,7 +325,7 @@ export async function replyWithAI(k: Knowledge, model: string, history: Turn[], 
     for (const block of response.content) if (block.type === 'text' && block.text.trim()) said.push(block.text.trim());
 
     const calls = response.content.filter((b): b is Anthropic.Beta.BetaToolUseBlock => b.type === 'tool_use');
-    if (response.stop_reason !== 'tool_use' || !calls.length) return { reply: cleanReply(said.join('\n\n')), mode: 'ia', usage };
+    if (response.stop_reason !== 'tool_use' || !calls.length) return { reply: cleanReply(withoutRepeats(said.join('\n\n'))), mode: 'ia', usage };
 
     messages.push({ role: 'assistant', content: response.content });
     const results: Anthropic.Beta.BetaToolResultBlockParam[] = [];
