@@ -22,6 +22,21 @@ export function AthenaCatalog() {
   const [faq, setFaq] = useState<Faq | 'new' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const list = products.data?.products ?? [];
+  // Filtros de la lista de anuncios.
+  const [adSearch, setAdSearch] = useState('');
+  const [adLine, setAdLine] = useState('');
+  const [adProduct, setAdProduct] = useState('');
+  const [adPage, setAdPage] = useState('');
+  const allAds = ads.data?.ads ?? [];
+  const adLinesOf = (a: Ad) => (a.lines?.length ? a.lines.map((l) => l.name) : a.lineName ? [a.lineName] : []);
+  const adLineNames = [...new Set(allAds.flatMap(adLinesOf))].sort((x, y) => x.localeCompare(y));
+  const adPageNames = [...new Set(allAds.map((a) => a.page).filter(Boolean))].sort((x, y) => x.localeCompare(y));
+  const adFiltering = Boolean(adSearch.trim() || adLine || adProduct || adPage);
+  const shownAds = allAds.filter((a) =>
+    (!adSearch.trim() || a.link.toLowerCase().includes(adSearch.trim().toLowerCase().replace(/^https?:\/\//, '')))
+    && (!adLine || adLinesOf(a).includes(adLine))
+    && (!adProduct || (adProduct === '-' ? !a.productId : a.productId === adProduct))
+    && (!adPage || a.page === adPage));
   const items = faqs.data?.items ?? [];
 
   const [toggling, setToggling] = useState<string | null>(null);
@@ -106,12 +121,32 @@ export function AthenaCatalog() {
           Cuando un cliente escribe desde un anuncio de Meta, Athena guarda de cuál vino. Dile aquí de qué producto es cada anuncio y, desde el siguiente chat, arranca con ese producto aunque el cliente solo diga «hola».
           Abre el enlace para ver cuál anuncio es.
         </p>
-        {!ads.data ? <Loading /> : ads.data.ads.length ? (
+        {allAds.length > 0 && (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', margin: '0 16px 12px' }}>
+            <input aria-label="Buscar anuncio" placeholder="Buscar por enlace" value={adSearch} onChange={(e) => setAdSearch(e.target.value)} style={{ maxWidth: 220 }} />
+            <select aria-label="Filtrar por línea" value={adLine} onChange={(e) => setAdLine(e.target.value)}>
+              <option value="">Todas las líneas</option>
+              {adLineNames.map((n) => <option key={n} value={n}>{n}</option>)}
+            </select>
+            <select aria-label="Filtrar por producto" value={adProduct} onChange={(e) => setAdProduct(e.target.value)}>
+              <option value="">Todos los productos</option>
+              <option value="-">Sin asignar</option>
+              {list.filter((p) => allAds.some((a) => a.productId === p.id)).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+            <select aria-label="Filtrar por página" value={adPage} onChange={(e) => setAdPage(e.target.value)}>
+              <option value="">Todas las páginas</option>
+              {adPageNames.map((n) => <option key={n} value={n}>{n}</option>)}
+            </select>
+            {adFiltering && <button className="btn sm ghost" onClick={() => { setAdSearch(''); setAdLine(''); setAdProduct(''); setAdPage(''); }}>Quitar filtros</button>}
+            {adFiltering && <span className="small muted">{shownAds.length} de {allAds.length} anuncios · {shownAds.reduce((n, a) => n + a.chats, 0)} chats · {shownAds.reduce((n, a) => n + a.sales, 0)} ventas</span>}
+          </div>
+        )}
+        {!ads.data ? <Loading /> : ads.data.ads.length && !shownAds.length ? <Empty>Ningún anuncio coincide con esos filtros.</Empty> : ads.data.ads.length ? (
           <div className="table-wrap">
             <table>
               <thead><tr><th>Anuncio</th><th>Línea</th><th>Chats</th><th>Ventas</th><th>Último chat</th><th>Producto</th><th>Página</th></tr></thead>
               <tbody>
-                {ads.data.ads.map((a) => (
+                {shownAds.map((a) => (
                   <tr key={a.link}>
                     <td><a href={`https://${a.link}`} target="_blank" rel="noreferrer noopener">{a.link}</a></td>
                     <td>{(a.lines?.length ?? 0) > 1 ? a.lines!.map((l) => <span key={l.name} style={{ display: 'block' }}>{l.name} ({l.chats})</span>) : (a.lineName || <span className="muted">—</span>)}</td>
