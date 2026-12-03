@@ -14,10 +14,10 @@ const COLUMNS: Record<string, string[]> = {
   address: ['direccion', 'direccion completa', 'domicilio'],
   neighborhood: ['barrio'],
   city: ['ciudad', 'municipio'],
-  products: ['productos', 'producto', 'pedido', 'articulos', 'descripcion'],
+  products: ['productos', 'producto', 'pedido', 'articulos', 'descripcion', 'dice contener'],
   total: ['valor', 'total', 'valor total', 'valor a cobrar', 'precio', 'recaudo'],
   payment: ['pago', 'forma de pago', 'metodo de pago'],
-  notes: ['indicaciones', 'notas', 'observaciones'],
+  notes: ['indicaciones', 'notas', 'observaciones', 'informacion adicional', 'informacion adicional (opcional)'],
   seller: ['vendedora', 'vendedor', 'asesora', 'asesor'],
   externalRef: ['referencia', 'ref', 'id', 'numero de pedido'],
 };
@@ -44,7 +44,37 @@ function splitLine(line: string, sep: string): string[] {
 
 /** Convierte lo pegado (Excel usa tabulaciones; un CSV, comas o punto y coma) en filas con campos del pedido. */
 export function parseSheet(text: string): { rows: Row[]; usedHeader: boolean } {
-  return parseColumns(text, COLUMNS, DEFAULT_ORDER, 3);
+  const parsed = parseColumns(text, COLUMNS, DEFAULT_ORDER, 3);
+  return parsed.usedHeader ? { ...parsed, rows: withHokoTotals(text, parsed.rows) } : parsed;
+}
+
+const amount = (s: string | undefined) => Number(String(s ?? '').replace(/[^\d.,]/g, '').replace(/[.,](?=\d{3}(\D|$))/g, '').replace(',', '.')) || 0;
+
+/**
+ * La plantilla de carga masiva de Hoko no trae una columna de valor a cobrar: trae «CANTIDAD STOCK n» y
+ * «PRECIO POR UNIDAD STOCK n» por cada producto. El valor del pedido es la suma de cantidad × precio;
+ * si no hay precios, se usa «VALOR DECLARADO». Solo se llena cuando la hoja no trae su propia columna de valor.
+ */
+function withHokoTotals(text: string, rows: Row[]): Row[] {
+  const lines = text.replace(/^﻿/, '').split(/\r?\n/).filter((l) => l.trim());
+  const sep = lines[0].includes('\t') ? '\t' : (lines[0].split(';').length > lines[0].split(',').length ? ';' : ',');
+  const header = splitLine(lines[0], sep).map(plain);
+  const qty = new Map<string, number>(), price = new Map<string, number>();
+  header.forEach((h, i) => {
+    const q = /^cantidad stock (\d+)$/.exec(h), p = /^precio por unidad stock (\d+)$/.exec(h);
+    if (q) qty.set(q[1], i);
+    if (p) price.set(p[1], i);
+  });
+  const declared = header.findIndex((h) => h === 'valor declarado' || h === 'valor declarado (opcional)');
+  if (!price.size && declared < 0) return rows;
+  return rows.map((row, r) => {
+    if (row.total) return row;
+    const cells = splitLine(lines[r + 1] ?? '', sep);
+    let sum = 0;
+    for (const [n, i] of price) sum += amount(cells[i]) * (qty.has(n) ? amount(cells[qty.get(n)!]) || 1 : 1);
+    if (!sum && declared >= 0) sum = amount(cells[declared]);
+    return sum ? { ...row, total: String(Math.round(sum)) } : row;
+  });
 }
 
 /** Lo mismo para cualquier hoja: `columns` dice qué títulos corresponden a cada campo. */
