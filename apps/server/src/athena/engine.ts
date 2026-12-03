@@ -502,6 +502,8 @@ export function shadowReply(companyId: string, conversationId: string, at: Date)
 
 /** Cuántas fotos de un producto se le envían de verdad al cliente: en WhatsApp cada foto es un mensaje. */
 const LIVE_PHOTOS = 35;
+/** Cuántas fotos van en cada mensaje de WhatsApp. Con 1 se mandan de a una, como antes. */
+const photosPerMessage = () => Math.min(30, Math.max(1, Math.floor(Number(process.env.ATHENA_PHOTOS_PER_MESSAGE ?? 10)) || 1));
 
 /**
  * En vivo: responde el turno del cliente que terminó en `at` y le envía la respuesta por WhatsApp (a través de Pancake).
@@ -563,11 +565,12 @@ async function deliver(c: Conversation, since: Date): Promise<void> {
         const stored = (await db.query<{ id: string; mime: string; data: string }>(`SELECT id, mime, data FROM athena_images WHERE company_id = $1 AND id = ANY($2::uuid[])`, [c.company_id, ids])).rows;
         let sent = 0;
         let last: pancake.SendResult = { ok: false, error: 'El producto ya no tiene esas fotos' };
-        for (const id of ids) {
-          const img = stored.find((x) => x.id === id);
-          if (!img) continue;
-          last = await pancake.replyPhoto(ch, c.external_id, img.mime, img.data);
-          if (last.ok) sent++;
+        const photos = ids.map((id) => stored.find((x) => x.id === id)).filter((x) => !!x);
+        // Varias fotos por mensaje: de a una, 35 fotos tardan minutos en llegar y frenan los demás chats de la página.
+        for (let i = 0; i < photos.length; i += photosPerMessage()) {
+          const out = await pancake.replyPhotos(ch, c.external_id, photos.slice(i, i + photosPerMessage()));
+          last = out;
+          sent += out.sent;
         }
         // Los videos van después de las fotos y de a uno: cada uno pesa varios megas.
         for (const id of (m.meta.videos ?? []).slice(0, 2)) {

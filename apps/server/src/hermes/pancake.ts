@@ -82,9 +82,45 @@ async function replyFile(ch: Channel, conversation: string, mime: string, base64
   }
 }
 
+const photoName = (mime: string) => `foto.${mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : 'jpg'}`;
+
+/**
+ * Responde con varias fotos en un solo mensaje: se suben todas y se envían juntas, que es mucho más rápido que de a una.
+ * Si Pancake no acepta el mensaje con varias, las que ya se subieron se envían una por una.
+ */
+export async function replyPhotos(ch: Channel, conversation: string, photos: { mime: string; data: string }[]): Promise<SendResult & { sent: number }> {
+  const ids: string[] = [];
+  let error = 'Pancake no recibió las fotos';
+  for (const p of photos) {
+    try {
+      const form = new FormData();
+      form.append('file', new Blob([Buffer.from(p.data, 'base64')], { type: p.mime }), photoName(p.mime));
+      const url = `${base()}/pages/${encodeURIComponent(ch.pageId)}/upload_contents?page_access_token=${encodeURIComponent(ch.token)}`;
+      const res = await inLane(ch.pageId, () => fetch(url, { method: 'POST', body: form, signal: AbortSignal.timeout(30_000) }));
+      const json: any = await res.json().catch(() => ({}));
+      if (res.status === 200 && json?.id && json.success !== false) ids.push(String(json.id));
+      else error = `Pancake no recibió la foto (respuesta ${res.status})`;
+    } catch {
+      error = 'No se pudo subir la foto a Pancake';
+    }
+  }
+  if (!ids.length) return { ok: false, error, sent: 0 };
+  if (ids.length > 1) {
+    const all = await post(ch, conversation, { action: 'reply_inbox', content_ids: ids });
+    if (all.ok) return { ...all, sent: ids.length };
+  }
+  let sent = 0;
+  let last: SendResult = { ok: false, error };
+  for (const id of ids) {
+    last = await post(ch, conversation, { action: 'reply_inbox', content_ids: [id] });
+    if (last.ok) sent++;
+  }
+  return sent ? { ok: true, sent } : { ...last, sent: 0 };
+}
+
 /** Responde con una foto: primero se sube a Pancake y después se envía. */
 export const replyPhoto = (ch: Channel, conversation: string, mime: string, base64: string): Promise<SendResult> =>
-  replyFile(ch, conversation, mime, base64, `foto.${mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : 'jpg'}`, 'la foto', 30_000);
+  replyFile(ch, conversation, mime, base64, photoName(mime), 'la foto', 30_000);
 
 /** Responde con un video (MP4 de hasta 15 MB, que es lo que Pancake recibe). Un video tarda más en subir que una foto. */
 export const replyVideo = (ch: Channel, conversation: string, mime: string, base64: string): Promise<SendResult> =>
