@@ -65,6 +65,8 @@ function withHokoTotals(text: string, rows: Row[]): Row[] {
     if (q) qty.set(q[1], i);
     if (p) price.set(p[1], i);
   });
+  // Si alguien dañó el título de una cantidad (pasa al editar la plantilla), es la columna que va justo antes de su precio.
+  for (const [n, i] of price) if (!qty.has(n) && i > 0 && /^id stock \d+$/.test(header[i - 2] ?? '')) qty.set(n, i - 1);
   const declared = header.findIndex((h) => h === 'valor declarado' || h === 'valor declarado (opcional)');
   if (!price.size && declared < 0) return rows;
   return rows.map((row, r) => {
