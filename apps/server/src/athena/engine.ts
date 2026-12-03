@@ -564,6 +564,8 @@ async function deliver(c: Conversation, since: Date): Promise<void> {
         const ids = (m.meta.images ?? []).slice(0, LIVE_PHOTOS);
         const stored = (await db.query<{ id: string; mime: string; data: string }>(`SELECT id, mime, data FROM athena_images WHERE company_id = $1 AND id = ANY($2::uuid[])`, [c.company_id, ids])).rows;
         let sent = 0;
+        let together = 0, apart = 0;
+        const began = Date.now();
         let last: pancake.SendResult = { ok: false, error: 'El producto ya no tiene esas fotos' };
         const photos = ids.map((id) => stored.find((x) => x.id === id)).filter((x) => !!x);
         // Varias fotos por mensaje: de a una, 35 fotos tardan minutos en llegar y frenan los demás chats de la página.
@@ -571,7 +573,10 @@ async function deliver(c: Conversation, since: Date): Promise<void> {
           const out = await pancake.replyPhotos(ch, c.external_id, photos.slice(i, i + photosPerMessage()));
           last = out;
           sent += out.sent;
+          if (out.together) together += out.sent; else apart += out.sent;
         }
+        // Queda anotado cómo salieron (juntas en un mensaje o sueltas) y cuánto tardó, para poder revisarlo.
+        await db.query(`UPDATE athena_messages SET meta = meta || $2::jsonb WHERE id = $1`, [m.id, JSON.stringify({ photoSend: { together, apart, seconds: Math.round((Date.now() - began) / 1000) } })]);
         // Los videos van después de las fotos y de a uno: cada uno pesa varios megas.
         for (const id of (m.meta.videos ?? []).slice(0, 2)) {
           const video = (await db.query<{ mime: string; data: string }>(`SELECT mime, data FROM athena_videos WHERE company_id = $1 AND id = $2`, [c.company_id, id])).rows[0];

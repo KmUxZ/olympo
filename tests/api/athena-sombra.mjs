@@ -75,7 +75,7 @@ createServer((req, res) => {
 const adm = await login('admin'), sup = await login('supervisora'), v1 = await login('vendedora1');
 const conv = async (id) => (await call('GET', `/api/athena/conversations/${id}`, sup)).json;
 const shadowList = async () => (await call('GET', '/api/athena/conversations?view=sombra', sup)).json;
-const poll = async () => (await call('POST', '/api/athena/shadow/poll', sup, {})).json;
+const poll = async () => { for (;;) { const j = (await call('POST', '/api/athena/shadow/poll', sup, {})).json; if (j.status !== 'ocupado') return j; await new Promise((r) => setTimeout(r, 400)); } };
 const settings = { enabled: false, assistantName: 'Camila', businessAbout: 'Ropa.', tone: '', shippingPolicy: 'Todo el país.', paymentPolicy: 'Contraentrega.', extraRules: '', model: 'claude-haiku-5-5', createOrders: true };
 await call('PUT', '/api/athena/settings', adm, { ...settings, orderDestination: 'formulario', formHomeUrl: `https://docs.google.com/forms/d/e/${HOME}/viewform`, formSeller: 'asesora numero 4', formPage: 'tienda 35' });
 await call('POST', '/api/athena/products', sup, { name: 'Camisetas Básicas', price: 39900, offers: '5 x $99.900', category: 'Camisetas Basicas' });

@@ -185,6 +185,8 @@ check('en una línea marcada como de despachos tampoco atiende al cliente con pe
 await call('PUT', `/api/athena/lines/${LB}`, adm, { skipHermes: false });
 write(HB, 'hola?');
 await poll();
+// Si la lectura automática iba andando con el ajuste anterior, la respuesta sale en la siguiente.
+for (let i = 0; i < 10 && athenaTo(HB).length === 0; i++) { await wait(500); await poll(); }
 check('sin esa marca, en una línea de ventas sí lo atiende', athenaTo(HB).length === 1, athenaTo(HB));
 
 // ── Límite de gasto de la IA ──

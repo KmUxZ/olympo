@@ -20,14 +20,18 @@ export const parseDate = (value: unknown): Date | null => {
 
 // Pancake admite 5 llamadas por segundo por página. Todas las llamadas de una página pasan por una fila con una pausa entre ellas.
 const SPACING_MS = 260;
-const lanes = new Map<string, Promise<unknown>>();
+const lanes = new Map<string, number>();
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/**
+ * Pancake admite 5 llamadas por segundo por página. Las llamadas de una página salen separadas por SPACING_MS,
+ * pero no esperan a que termine la anterior: así subir una foto (que tarda) no deja esperando a los demás chats.
+ */
 function inLane<T>(pageId: string, task: () => Promise<T>): Promise<T> {
-  const run = (lanes.get(pageId) ?? Promise.resolve()).then(task, task);
-  const tail = run.then(() => sleep(SPACING_MS), () => sleep(SPACING_MS));
-  lanes.set(pageId, tail);
-  void tail.then(() => lanes.get(pageId) === tail && lanes.delete(pageId));
-  return run;
+  const now = Date.now();
+  const at = Math.max(now, lanes.get(pageId) ?? 0);
+  lanes.set(pageId, at + SPACING_MS);
+  if (lanes.size > 500) for (const [k, v] of lanes) if (v < now) lanes.delete(k);
+  return at > now ? sleep(at - now).then(task) : task();
 }
 
 async function request(ch: Channel, method: 'GET' | 'POST', path: string, body?: unknown, root = base()): Promise<{ status: number; json: any }> {
@@ -88,26 +92,32 @@ const photoName = (mime: string) => `foto.${mime === 'image/png' ? 'png' : mime 
  * Responde con varias fotos en un solo mensaje: se suben todas y se envían juntas, que es mucho más rápido que de a una.
  * Si Pancake no acepta el mensaje con varias, las que ya se subieron se envían una por una.
  */
-export async function replyPhotos(ch: Channel, conversation: string, photos: { mime: string; data: string }[]): Promise<SendResult & { sent: number }> {
-  const ids: string[] = [];
+export async function replyPhotos(ch: Channel, conversation: string, photos: { mime: string; data: string }[]): Promise<SendResult & { sent: number; together: boolean }> {
   let error = 'Pancake no recibió las fotos';
-  for (const p of photos) {
+  const url = `${base()}/pages/${encodeURIComponent(ch.pageId)}/upload_contents?page_access_token=${encodeURIComponent(ch.token)}`;
+  // Se suben todas a la vez (la fila de la página las separa) y se conserva el orden del catálogo.
+  const uploaded = await Promise.all(photos.map(async (p) => {
     try {
-      const form = new FormData();
-      form.append('file', new Blob([Buffer.from(p.data, 'base64')], { type: p.mime }), photoName(p.mime));
-      const url = `${base()}/pages/${encodeURIComponent(ch.pageId)}/upload_contents?page_access_token=${encodeURIComponent(ch.token)}`;
-      const res = await inLane(ch.pageId, () => fetch(url, { method: 'POST', body: form, signal: AbortSignal.timeout(30_000) }));
-      const json: any = await res.json().catch(() => ({}));
-      if (res.status === 200 && json?.id && json.success !== false) ids.push(String(json.id));
-      else error = `Pancake no recibió la foto (respuesta ${res.status})`;
+      for (let attempt = 0; ; attempt++) {
+        const form = new FormData();
+        form.append('file', new Blob([Buffer.from(p.data, 'base64')], { type: p.mime }), photoName(p.mime));
+        const res = await inLane(ch.pageId, () => fetch(url, { method: 'POST', body: form, signal: AbortSignal.timeout(30_000) }));
+        if (res.status === 429 && attempt < 2) { await sleep(1500 * (attempt + 1)); continue; }
+        const json: any = await res.json().catch(() => ({}));
+        if (res.status === 200 && json?.id && json.success !== false) return String(json.id);
+        error = `Pancake no recibió la foto (respuesta ${res.status})`;
+        return null;
+      }
     } catch {
       error = 'No se pudo subir la foto a Pancake';
+      return null;
     }
-  }
-  if (!ids.length) return { ok: false, error, sent: 0 };
+  }));
+  const ids = uploaded.filter((x): x is string => !!x);
+  if (!ids.length) return { ok: false, error, sent: 0, together: false };
   if (ids.length > 1) {
     const all = await post(ch, conversation, { action: 'reply_inbox', content_ids: ids });
-    if (all.ok) return { ...all, sent: ids.length };
+    if (all.ok) return { ...all, sent: ids.length, together: true };
   }
   let sent = 0;
   let last: SendResult = { ok: false, error };
@@ -115,7 +125,7 @@ export async function replyPhotos(ch: Channel, conversation: string, photos: { m
     last = await post(ch, conversation, { action: 'reply_inbox', content_ids: [id] });
     if (last.ok) sent++;
   }
-  return sent ? { ok: true, sent } : { ...last, sent: 0 };
+  return sent ? { ok: true, sent, together: false } : { ...last, sent: 0, together: false };
 }
 
 /** Responde con una foto: primero se sube a Pancake y después se envía. */
