@@ -295,7 +295,7 @@ function LineCard({ line, problem, canEdit, pages, open, onChanged, onCancel }: 
             <Field label="Chats nuevos por día" hint="Tope para controlar el gasto."><input type="number" min={1} max={500} style={{ width: 120 }} value={f.dailyLimit} onChange={(e) => set('dailyLimit', Math.max(1, Math.min(500, Math.round(Number(e.target.value) || 1))))} /></Field>
           </div>
           <div className="field" role="group" aria-label="Páginas que atiende esta línea">
-            <span>Páginas que atiende esta línea{f.formPages.length ? ` · ${f.formPages.length} marcada${f.formPages.length === 1 ? '' : 's'}` : ''}</span>
+            <span>Páginas que atiende esta línea (opcional){f.formPages.length ? ` · ${f.formPages.length} marcada${f.formPages.length === 1 ? '' : 's'}` : ''}</span>
             {pages.length ? (
               <>
                 {pages.length > 12 && <input value={pageFilter} onChange={(e) => setPageFilter(e.target.value)} placeholder="Buscar una página…" aria-label="Buscar una página" style={{ maxWidth: 320 }} />}
@@ -307,7 +307,7 @@ function LineCard({ line, problem, canEdit, pages, open, onChanged, onCancel }: 
                   ))}
                 </div>
               </>
-            ) : <input value={f.formPages.join(', ')} onChange={(e) => set('formPages', e.target.value.split(',').map((x) => x.trim()).filter(Boolean))} placeholder="Configura primero los formularios en «Ventas y pedidos»" />}
+            ) : <input value={f.formPages.join(', ')} onChange={(e) => set('formPages', e.target.value.split(',').map((x) => x.trim()).filter(Boolean))} placeholder="Opcional. Sin formularios, esta línea ofrece todo el catálogo" />}
             <span className="xs muted">
               Marca todas las páginas del formulario que se venden por este WhatsApp. Athena ofrece en esta línea <strong>solo los productos del catálogo que tengan una de esas páginas</strong>, y registra cada venta con la página de su producto.
               En el catálogo, a cada producto se le pone su página en «Página en el formulario de ventas».
