@@ -14,7 +14,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 // ── Pancake imitado ──
 const PAGE = 'waba_tienda', TOKEN = 'tok-vivo-1234567890';
 const stamp = (d = new Date()) => d.toISOString().replace('Z', '000'); // como Pancake: UTC, sin zona
-const convs = {}; const updated = {}; const sent = []; const unread = []; let uploads = 0; let seq = 0; const uploadNames = [];
+const convs = {}; const updated = {}; const tagsOf = {}; const sent = []; const unread = []; let uploads = 0; let seq = 0; const uploadNames = [];
 createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
   const chunks = [];
@@ -28,7 +28,7 @@ createServer((req, res) => {
     if (m[3] === 'upload_contents') { uploads++; uploadNames.push(/filename="([^"]+)"/.exec(Buffer.concat(chunks).toString('latin1'))?.[1] ?? ''); return reply(200, { success: true, id: `content_${uploads}`, attachment_type: 'PHOTO' }); }
     if (m[3] === 'conversations') {
       const since = Number(url.searchParams.get('since')) * 1000;
-      return reply(200, { success: true, conversations: Object.entries(updated).filter(([, at]) => at.getTime() >= since).map(([id, at]) => ({ id, type: 'INBOX', updated_at: stamp(at) })) });
+      return reply(200, { success: true, conversations: Object.entries(updated).filter(([, at]) => at.getTime() >= since).map(([id, at]) => ({ id, type: 'INBOX', updated_at: stamp(at), tags: tagsOf[id] ?? [] })) });
     }
     const conv = decodeURIComponent(m[4]);
     if (m[5] === 'unread') { unread.push(conv); return reply(200, { success: true }); }
@@ -74,6 +74,8 @@ createServer((req, res) => {
     const tool = (name, input) => msg([{ type: 'tool_use', id: `toolu_${seen.length}`, name, input }], 'tool_use');
     const last = b.messages.at(-1);
     res.setHeader('content-type', 'application/json');
+    // El filtro de reclamos (chats con la etiqueta de venta): no es una respuesta al cliente.
+    if (JSON.stringify(b.system ?? '').includes('filtro del equipo')) return res.end(JSON.stringify(msg([{ type: 'text', text: /dañad|devoluci/i.test(last.content.split('</chat>')[0].split('\n').filter((l) => l.startsWith('Cliente:')).at(-1) ?? '') ? 'RECLAMO: el pedido llegó dañado' : 'NO' }], 'end_turn')));
     if (Array.isArray(last.content) && last.content[0]?.type === 'tool_result') return res.end(JSON.stringify(msg([{ type: 'text', text: `RESULTADO: ${last.content[0].content}` }], 'end_turn')));
     const said = b.messages.filter((x) => x.role === 'user' && typeof x.content === 'string' && !x.content.startsWith('<estado>')).at(-1)?.content ?? '';
     if (typeof last.content === 'string' && last.content.includes('Indicación del equipo') && /registra la venta/i.test(last.content)) return res.end(JSON.stringify(tool('crear_pedido', {})));
@@ -316,6 +318,51 @@ const outV = sentTo(C3).slice(sentBeforeVideo);
 const dV = await conv((await byPhone('3001114455')).id);
 check('Athena manda las fotos y después el video, cada uno en su mensaje', uploads - uploadsBefore === 3 && uploadNames.slice(-3).join() === 'foto.png,foto.png,video.mp4' && outV.filter((s) => s.content_ids?.length === 1).length === 3 && typeof outV.at(-1).message === 'string', [uploadNames.slice(-3), outV]);
 check('y en el chat queda anotado con el video', dV.messages.some((m) => m.body === '[2 fotos y 1 video de Camisetas Básicas]' && m.meta.videos?.[0] === videoId && m.meta.sent === true), dV.messages.slice(-4));
+
+// ── Chats con la etiqueta de venta: Athena no responde; un reclamo queda para una persona ──
+const filterCalls = () => seen.filter((b) => JSON.stringify(b.system ?? '').includes('filtro del equipo')).length;
+const lineId = (await call('GET', '/api/athena/lines', adm)).json.lines[0].id;
+r = await call('PUT', `/api/athena/lines/${lineId}`, adm, { quietTag: 'Venta' });
+check('la línea guarda la etiqueta con la que Athena no responde', r.status === 200 && r.json.quietTag === 'Venta' && r.json.liveEnabled === true, r.json);
+const Q1 = `${PAGE}_573001118801`, Q2 = `${PAGE}_573001118802`, Q3 = `${PAGE}_573001118803`;
+tagsOf[Q1] = [{ id: 7, text: 'VENTA ✅', color: '#0a0' }];
+tagsOf[Q2] = [null, { id: 7, text: 'venta' }];
+tagsOf[Q3] = [{ id: 9, text: 'Preventa' }, { id: 7, text: 'venta', is_deactive: true }];
+await wait(1100);
+write(Q1, 'hola, cuándo me llega?', null);
+write(Q2, 'buenas', null); await wait(20); write(Q2, 'me llegó dañado el pedido', null);
+write(Q3, 'Hola, info', null);
+const filtersBefore = filterCalls(), unreadBefore = unread.length;
+await poll();
+check('a un chat con la etiqueta de venta Athena no le escribe', sentTo(Q1).length === 0 && sentTo(Q2).length === 0, [sentTo(Q1), sentTo(Q2)]);
+const q3 = (await byPhone('3001118803')) ?? (await byPhone('3001118803', 'sombra'));
+check('una etiqueta parecida o desactivada no cuenta: ese chat se atiende normal', Boolean(q3) && (await conv(q3.id)).messages.some((m) => m.role === 'athena' && m.body.includes('RESPUESTA a: Hola, info')), q3);
+check('una pregunta común no se guarda ni pide atención: la ve el equipo en Pancake', !(await byPhone('3001118801')), await byPhone('3001118801'));
+let q2 = await byPhone('3001118802');
+let dq = q2 ? await conv(q2.id) : null;
+check('un reclamo queda en «Te toca» con el motivo, sin responderle', Boolean(dq) && dq.conversation.attention === true && dq.conversation.status === 'humano' && /Reclamo de un cliente que ya compró: .*dañado/.test(dq.conversation.handoffReason ?? '') && !dq.messages.some((m) => m.role === 'athena'), dq?.conversation);
+for (let i = 0; i < 20 && !unread.slice(unreadBefore).includes(Q2); i++) await wait(150);
+check('…con lo que escribió el cliente a la vista y resaltado en Pancake', Boolean(dq) && dq.messages.some((m) => m.role === 'cliente' && m.body === 'me llegó dañado el pedido') && unread.slice(unreadBefore).includes(Q2), [dq?.messages.map((m) => m.body), unread]);
+check('cada chat se revisa una sola vez', filterCalls() === filtersBefore + 2, filterCalls() - filtersBefore);
+await poll();
+check('…y no se vuelve a revisar si no hay mensajes nuevos', filterCalls() === filtersBefore + 2 && sentTo(Q1).length === 0 && sentTo(Q2).length === 0, filterCalls() - filtersBefore);
+write(Q1, 'quiero la devolución de mi plata', null);
+await poll();
+const q1 = await byPhone('3001118801');
+check('si después escribe un reclamo, ahí sí queda para una persona', Boolean(q1) && q1.attention === true && sentTo(Q1).length === 0, q1);
+// Un chat que Athena venía atendiendo y al que le ponen la etiqueta
+const sentQ = sentTo(C3).length;
+tagsOf[C3] = [{ id: 7, text: 'Venta' }];
+write(C3, 'listo, gracias', null);
+await poll();
+dq = await conv((await byPhone('3001114455')).id);
+check('si a un chat que Athena atendía le ponen la etiqueta, deja de responderle', sentTo(C3).length === sentQ && dq.messages.some((m) => m.role === 'sistema' && m.body.includes('tiene la etiqueta «Venta»')) && dq.conversation.attention === false, dq.messages.slice(-3));
+delete tagsOf[C3];
+write(C3, 'una pregunta más', null);
+await poll();
+check('y si le quitan la etiqueta, vuelve a atenderlo', sentTo(C3).length === sentQ + 1, sentTo(C3).slice(sentQ));
+r = await call('PUT', `/api/athena/lines/${lineId}`, adm, { quietTag: '' });
+check('la opción se apaga dejando la etiqueta vacía', r.status === 200 && r.json.quietTag === '', r.json);
 
 // ── Apagar ──
 const sentC3 = sentTo(C3).length;

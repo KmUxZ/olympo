@@ -184,7 +184,7 @@ export function AthenaSettings() {
 }
 
 interface Health { spendTodayUsd: number; budgetUsd: number; overBudget: boolean; lines: { id: string; name: string; problem: string }[]; warnings: string[] }
-interface Line { id: string; name: string; pageId: string; hasToken: boolean; enabled: boolean; since: string | null; checkedAt: string | null; status: string; dailyLimit: number; today: number; total: number; liveEnabled: boolean; liveOverStaff: boolean; liveSince: string | null; liveFrom: string; liveTo: string; liveToday: number; liveTotal: number; welcomeMessage: string; formPage: string; formPages: string[]; skipHermes: boolean; adsOnly: boolean; adChats: number; webhookUrl: string | null; webhookAt: string | null }
+interface Line { id: string; name: string; pageId: string; hasToken: boolean; enabled: boolean; since: string | null; checkedAt: string | null; status: string; dailyLimit: number; today: number; total: number; liveEnabled: boolean; liveOverStaff: boolean; liveSince: string | null; liveFrom: string; liveTo: string; liveToday: number; liveTotal: number; welcomeMessage: string; formPage: string; formPages: string[]; skipHermes: boolean; quietTag: string; adsOnly: boolean; adChats: number; webhookUrl: string | null; webhookAt: string | null }
 
 /** Las líneas de WhatsApp que atiende Athena: cada una con su conexión, su modo y su mensaje de bienvenida. */
 function LinesSection({ canEdit, pages }: { canEdit: boolean; pages: string[] }) {
@@ -215,7 +215,7 @@ function LinesSection({ canEdit, pages }: { canEdit: boolean; pages: string[] })
 function LineCard({ line, problem, canEdit, pages, open, onChanged, onCancel }: { problem?: string; line: Line | null; canEdit: boolean; pages: string[]; open: boolean; onChanged: () => Promise<void>; onCancel?: () => void }) {
   const [f, setF] = useState({
     name: line?.name ?? '', pageId: line?.pageId ?? '', token: '', dailyLimit: line?.dailyLimit ?? 50, enabled: line?.enabled ?? true, liveEnabled: line?.liveEnabled ?? false,
-    from: line?.liveFrom ?? '', to: line?.liveTo ?? '', overStaff: line?.liveOverStaff ?? false, formPages: line?.formPages ?? [] as string[], skipHermes: line?.skipHermes ?? false, adsOnly: line?.adsOnly ?? false,
+    from: line?.liveFrom ?? '', to: line?.liveTo ?? '', overStaff: line?.liveOverStaff ?? false, formPages: line?.formPages ?? [] as string[], skipHermes: line?.skipHermes ?? false, quietTag: line?.quietTag ?? '', adsOnly: line?.adsOnly ?? false,
   });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -240,7 +240,7 @@ function LineCard({ line, problem, canEdit, pages, open, onChanged, onCancel }: 
   }
   function save() {
     if (f.liveEnabled && !line?.liveEnabled && !window.confirm(`Athena va a responderles de verdad a los clientes de «${f.name || f.pageId}» por WhatsApp y a registrar las ventas. Toma los chats nuevos desde ahora y los de las últimas 2 horas que nadie ha respondido. ¿La enciendes?`)) return;
-    const body = { name: f.name.trim(), pageId: f.pageId.trim(), ...(f.token.trim() ? { token: f.token.trim() } : {}), dailyLimit: f.dailyLimit, enabled: f.enabled || f.liveEnabled, liveEnabled: f.liveEnabled, from: f.from, to: f.to, overStaff: f.overStaff, formPages: f.formPages, skipHermes: f.skipHermes, adsOnly: f.adsOnly };
+    const body = { name: f.name.trim(), pageId: f.pageId.trim(), ...(f.token.trim() ? { token: f.token.trim() } : {}), dailyLimit: f.dailyLimit, enabled: f.enabled || f.liveEnabled, liveEnabled: f.liveEnabled, from: f.from, to: f.to, overStaff: f.overStaff, formPages: f.formPages, skipHermes: f.skipHermes, quietTag: f.quietTag.trim(), adsOnly: f.adsOnly };
     void run(() => (line ? api('PUT', `/api/athena/lines/${line.id}`, body) : api('POST', '/api/athena/lines', body)), line ? 'Cambios guardados.' : 'Línea conectada.');
   }
   function remove() {
@@ -292,6 +292,9 @@ function LineCard({ line, problem, canEdit, pages, open, onChanged, onCancel }: 
           <div className="row" style={{ flexWrap: 'wrap', alignItems: 'flex-start' }}>
             <Field label="Toma chats nuevos desde" hint="Opcional. Ej.: 22:00"><input type="time" value={f.from} onChange={(e) => set('from', e.target.value)} /></Field>
             <Field label="Hasta" hint="Vacío = todo el día."><input type="time" value={f.to} onChange={(e) => set('to', e.target.value)} /></Field>
+            <Field label="No responder a chats con la etiqueta" hint="Opcional. Ej.: venta. Athena no les escribe; si es un reclamo, lo deja en «Te toca».">
+              <input value={f.quietTag} maxLength={60} placeholder="Etiqueta de Pancake" style={{ width: 200 }} onChange={(e) => set('quietTag', e.target.value)} />
+            </Field>
             <Field label="Chats nuevos por día" hint="Tope para controlar el gasto."><input type="number" min={1} max={500} style={{ width: 120 }} value={f.dailyLimit} onChange={(e) => set('dailyLimit', Math.max(1, Math.min(500, Math.round(Number(e.target.value) || 1))))} /></Field>
           </div>
           <div className="field" role="group" aria-label="Páginas que atiende esta línea">

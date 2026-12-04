@@ -6,7 +6,7 @@ import * as pancake from '../hermes/pancake.ts';
 import { normalizePhone } from '../hermes/bot.ts';
 import { checkAddress, composeAddress } from '../hermes/address.ts';
 import { createOrder, inspectOrder, parseOrder } from '../hermes/routes.ts';
-import { aiReady, replyWithAI, replyWithScript } from './brain.ts';
+import { aiReady, complaintByWords, looksLikeComplaint, replyWithAI, replyWithScript } from './brain.ts';
 import { MAX_SEEN_PHOTOS } from './brain.ts';
 import type { CatalogPhoto, Knowledge, Tools, Turn } from './brain.ts';
 import { categoriesOf, missingForForm, sendSale } from './form-orders.ts';
@@ -25,6 +25,8 @@ export interface Conversation {
   is_shadow: boolean;
   status: 'bot' | 'humano' | 'cerrada';
   attention: boolean;
+  /** Desde cuándo se vio en este chat la etiqueta de Pancake con la que Athena no responde. */
+  quiet_at?: Date | null;
   draft: Draft;
   order_id: string | null;
   order_code: string;
@@ -172,6 +174,33 @@ export async function handoff(c: Conversation, reason: string, by = 'Athena'): P
   c.attention = true;
   await addMessage(c, 'sistema', `${by} pasó la conversación a una persona: ${reason}`);
   // En vivo, además queda como no leída en Pancake para que el equipo la vea resaltada.
+  if (c.is_live) void flagUnread(c);
+}
+
+/**
+ * ¿Lo último que escribió el cliente es un reclamo? Se usa en los chats a los que Athena no responde (los que ya tienen
+ * la etiqueta de venta): lee, no contesta. Con la IA apagada, sin saldo del día o si falla, decide por palabras.
+ */
+export async function complaintCheck(companyId: string, turns: { who: 'cliente' | 'equipo'; text: string }[]): Promise<{ complaint: boolean; reason: string; meta: Record<string, unknown> }> {
+  let i = turns.length;
+  while (i > 0 && turns[i - 1].who === 'cliente') i--;
+  const byWords = () => ({ ...complaintByWords(turns.slice(i).map((t) => t.text).join(' ')), meta: {} });
+  if (!aiReady() || (await spendOf(companyId)).overBudget) return byWords();
+  try {
+    const { model } = await settingsOf(companyId);
+    const r = await looksLikeComplaint(model, turns);
+    return { complaint: r.complaint, reason: r.reason, meta: usageMeta(r.usage, model) };
+  } catch {
+    return byWords();
+  }
+}
+
+/** Deja para una persona un chat al que Athena no le respondió (un reclamo en un chat con la etiqueta de venta). */
+export async function quietHandoff(c: Conversation, reason: string, meta: Record<string, unknown> = {}): Promise<void> {
+  await db.query(`UPDATE athena_conversations SET status = 'humano', attention = true, handoff_reason = $2 WHERE id = $1 AND status <> 'cerrada'`, [c.id, reason]);
+  c.status = 'humano';
+  c.attention = true;
+  await addMessage(c, 'sistema', `Athena no le respondió (el chat tiene la etiqueta de venta) y lo deja para una persona: ${reason}`, '', meta);
   if (c.is_live) void flagUnread(c);
 }
 

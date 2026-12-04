@@ -236,6 +236,29 @@ export async function listMessages(ch: Channel, conversation: string): Promise<R
 }
 
 /**
+ * Etiquetas que tiene puestas un chat en Pancake (sus nombres). Se busca entre los chats con actividad alrededor de `around`,
+ * que es cuando llegó su último mensaje. `null` si Pancake no respondió o el chat no apareció: entonces no se sabe.
+ */
+export async function conversationTags(ch: Channel, conversation: string, around: Date): Promise<string[] | null> {
+  try {
+    let last = '';
+    for (let page = 0; page < 4; page++) {
+      const query = `/conversations?type=INBOX&order_by=updated_at&since=${Math.floor(around.getTime() / 1000) - 300}&until=${Math.ceil(Date.now() / 1000) + 300}${last ? `&last_conversation_id=${encodeURIComponent(last)}` : ''}`;
+      const { status, json } = await request(ch, 'GET', query, undefined, baseV2());
+      if (status !== 200 || !Array.isArray(json?.conversations)) return null;
+      const found = json.conversations.find((c: { id?: unknown }) => String(c?.id ?? '') === conversation);
+      if (found) return (Array.isArray(found.tags) ? found.tags : []).filter((t: any) => t && typeof t.text === 'string' && !t.is_deactive).map((t: any) => String(t.text).slice(0, 80));
+      if (json.conversations.length < 60) break;
+      last = String(json.conversations.at(-1)?.id ?? '');
+      if (!last) break;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Conversaciones de la bandeja con actividad desde `since`. `null` si Pancake no respondió como se espera
  * (entonces quien llama consulta pedido a pedido).
  */

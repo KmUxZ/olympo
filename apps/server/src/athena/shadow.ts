@@ -18,7 +18,7 @@ export const NEW_SESSION_MS = 24 * 60 * 60_000;
 /** En una sola pasada se preparan como mucho estas respuestas por conversación (la primera lectura puede traer varios turnos). */
 const MAX_TURNS_PER_RUN = 3;
 
-interface ShadowRow { /** Identificador de la línea. */ id: string; name: string; company_id: string; pancake_page_id: string; pancake_token: string; shadow_since: Date; shadow_cursor: Date | null; shadow_daily_limit: number; live_enabled: boolean; live_since: Date | null; live_from: string; live_to: string; timezone: string; /** Atiende también los chats que ya respondió alguien del equipo desde Pancake. */ live_over_staff: boolean; /** Línea de despachos: no se atiende a quien tiene un pedido en curso en Hermes. */ skip_hermes: boolean; /** Cuándo llegó el último aviso de Pancake para esta línea. */ webhook_at: Date | null; /** La línea solo se lee para anotar anuncios: sin IA y sin guardar conversaciones. */ collect_only: boolean }
+interface ShadowRow { /** Identificador de la línea. */ id: string; name: string; company_id: string; pancake_page_id: string; pancake_token: string; shadow_since: Date; shadow_cursor: Date | null; shadow_daily_limit: number; live_enabled: boolean; live_since: Date | null; live_from: string; live_to: string; timezone: string; /** Atiende también los chats que ya respondió alguien del equipo desde Pancake. */ live_over_staff: boolean; /** Línea de despachos: no se atiende a quien tiene un pedido en curso en Hermes. */ skip_hermes: boolean; /** Cuándo llegó el último aviso de Pancake para esta línea. */ webhook_at: Date | null; /** La línea solo se lee para anotar anuncios: sin IA y sin guardar conversaciones. */ collect_only: boolean; /** Etiqueta de Pancake con la que Athena no responde («venta»). Vacío = apagado. */ quiet_tag: string }
 
 /** ¿Está la hora local dentro del horario en que Athena toma conversaciones nuevas? Vacío = todo el día; «22:00 a 06:00» cruza la medianoche. */
 export function inLiveWindow(from: string, to: string, timezone: string, at = new Date()): boolean {
@@ -30,7 +30,7 @@ export function inLiveWindow(from: string, to: string, timezone: string, at = ne
   return a < b ? now >= a && now < b : now >= a || now < b;
 }
 
-const LINE_SELECT = `SELECT l.id, l.name, l.company_id, l.pancake_page_id, l.pancake_token, l.shadow_since, l.shadow_cursor, l.shadow_daily_limit, l.live_enabled, l.live_since, l.live_from, l.live_to, l.live_over_staff, l.skip_hermes, l.webhook_at, (l.ads_only AND NOT l.shadow_enabled) AS collect_only, c.timezone
+const LINE_SELECT = `SELECT l.id, l.name, l.company_id, l.pancake_page_id, l.pancake_token, l.shadow_since, l.shadow_cursor, l.shadow_daily_limit, l.live_enabled, l.live_since, l.live_from, l.live_to, l.live_over_staff, l.skip_hermes, l.webhook_at, l.quiet_tag, (l.ads_only AND NOT l.shadow_enabled) AS collect_only, c.timezone
        FROM athena_lines l JOIN core_companies c ON c.id = l.company_id
       WHERE (l.shadow_enabled OR l.ads_only) AND l.shadow_since IS NOT NULL AND l.pancake_token IS NOT NULL AND l.pancake_page_id <> '' AND c.status = 'active' AND c.products ? 'athena'`;
 
@@ -316,6 +316,49 @@ async function noteAd(s: ShadowRow, conv: engine.Conversation, dated: pancake.Re
 }
 
 /** Trae los mensajes nuevos de una conversación y prepara las respuestas. `null` = la conversación no entra en la sombra. */
+const plainTag = (s: string) => s.toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu, '').replace(/[^a-z0-9]+/g, ' ').trim();
+/** El último mensaje del cliente que ya se revisó en cada chat con la etiqueta, para no leerlo dos veces. */
+const quietSeen = new Map<string, string>();
+interface Quiet { /** Hay un mensaje nuevo del cliente que se acaba de revisar. */ fresh: boolean; complaint: boolean; reason: string; meta: Record<string, unknown> }
+
+/**
+ * Líneas con la opción «no responder a los chats con la etiqueta…»: si este chat la tiene puesta en Pancake, Athena no responde.
+ * Lee lo que escribió el cliente y dice si es un reclamo. Devuelve null si la opción está apagada o el chat no tiene la etiqueta.
+ */
+async function quietVerdict(s: ShadowRow, ch: pancake.Channel, externalId: string, conv: engine.Conversation | undefined, dated: pancake.RemoteMessage[]): Promise<Quiet | null> {
+  const want = plainTag(s.quiet_tag ?? '');
+  const last = dated.at(-1);
+  if (!want || !last) return null;
+  const tags = await pancake.conversationTags(ch, externalId, last.at!);
+  // Si Pancake no dijo las etiquetas esta vez, vale lo que se vio antes en este chat.
+  const tagged = tags ? tags.some((t) => ` ${plainTag(t)} `.includes(` ${want} `)) : Boolean(conv?.quiet_at);
+  if (!tagged) {
+    if (conv?.quiet_at) await db.query(`UPDATE athena_conversations SET quiet_at = NULL WHERE id = $1`, [conv.id]);
+    return null;
+  }
+  // Tampoco responde una espera que hubiera quedado pendiente.
+  if (conv) await db.query(`UPDATE athena_conversations SET quiet_at = coalesce(quiet_at, now()), hold_until = NULL WHERE id = $1`, [conv.id]);
+  const idle: Quiet = { fresh: false, complaint: false, reason: '', meta: {} };
+  if (last.sender !== 'cliente' || Date.now() - last.at!.getTime() > LIVE_BACKLOG_MS + 30 * 60_000) return idle;
+  const key = `${s.company_id}|${externalId}`;
+  if (quietSeen.get(key) === last.id) return idle;
+  if (conv && (await db.query(`SELECT 1 FROM athena_messages WHERE company_id = $1 AND external_id = $2`, [s.company_id, last.id])).rows.length) return idle;
+  if (quietSeen.size > 5000) quietSeen.clear();
+  quietSeen.set(key, last.id);
+  const turns = dated.slice(-30).map((m) => ({ who: m.sender === 'cliente' ? 'cliente' as const : 'equipo' as const, text: m.text || (m.audio ? '[Audio]' : m.hasAttachment ? '[Foto o archivo]' : '') })).filter((t) => t.text);
+  const v = await engine.complaintCheck(s.company_id, turns);
+  return { fresh: true, complaint: v.complaint, reason: v.reason, meta: v.meta };
+}
+
+/** Lo que queda anotado en un chat con la etiqueta: el reclamo pasa a una persona; lo demás lo ve el equipo en Pancake. */
+async function applyQuiet(s: ShadowRow, conv: engine.Conversation, q: Quiet): Promise<void> {
+  if (!q.fresh) return;
+  if (q.complaint) return engine.quietHandoff(conv, `Reclamo de un cliente que ya compró: ${q.reason}`, q.meta);
+  const note = `Este chat tiene la etiqueta «${s.quiet_tag}» en Pancake: Athena no responde. Si el cliente escribe un reclamo, lo deja para una persona.`;
+  const had = (await db.query(`SELECT 1 FROM athena_messages WHERE conversation_id = $1 AND role = 'sistema' AND body = $2 LIMIT 1`, [conv.id, note])).rows.length;
+  if (!had) await engine.addMessage(conv, 'sistema', note, '', q.meta);
+}
+
 async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string, adopting = false): Promise<number | null> {
   if (s.collect_only && !adopting) return collectAds(s, ch, externalId);
   if (!adopting && (await isTeamPhone(s.company_id, externalId))) return null;
@@ -352,7 +395,9 @@ async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string, ado
   // aunque hubiera empezado antes de encenderla o lo llevara una vendedora. Lee lo hablado en los últimos dos días.
   const lastMessage = dated.at(-1);
   const waiting = Boolean(lastMessage) && lastMessage!.sender === 'cliente' && Date.now() - lastMessage!.at!.getTime() <= LIVE_BACKLOG_MS + 30 * 60_000;
-  if (!adopting && !ofHermes && s.live_enabled && s.live_over_staff && waiting && (!conv || conv.is_shadow) && inLiveWindow(s.live_from, s.live_to, s.timezone, lastMessage!.at!)) {
+  // Chat con la etiqueta de venta en Pancake: Athena no responde; solo revisa si es un reclamo.
+  const quiet = adopting ? null : await quietVerdict(s, ch, externalId, conv, dated);
+  if (!quiet && !adopting && !ofHermes && s.live_enabled && s.live_over_staff && waiting && (!conv || conv.is_shadow) && inLiveWindow(s.live_from, s.live_to, s.timezone, lastMessage!.at!)) {
     conv = await makeLive(s.company_id, externalId, conv, s.id);
     await noteAd(s, conv, dated);
     await engine.addMessage(conv, 'sistema', 'El cliente estaba esperando respuesta: Athena toma este chat (está encendido que atienda todos los chats de la línea).');
@@ -360,7 +405,7 @@ async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string, ado
     const from = new Date(conv.live_from!).getTime();
     return ingestLive(s, conv, dated.filter((m) => m.at!.getTime() >= from), true);
   }
-  if (conv?.is_shadow && live && untouched) {
+  if (!quiet && conv?.is_shadow && live && untouched) {
     // Estaba en sombra esperando respuesta: pasa a en vivo. Lo que Athena «habría dicho» nunca se envió, así que se quita.
     const today = (await db.query(`SELECT count(*)::int AS n FROM athena_conversations WHERE company_id = $1 AND line_id = $2 AND is_live AND created_at >= date_trunc('day', now())`, [s.company_id, s.id])).rows[0].n;
     if (today < s.shadow_daily_limit) {
@@ -368,6 +413,12 @@ async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string, ado
       conv = (await db.query<engine.Conversation>(`UPDATE athena_conversations SET is_shadow = false, is_live = true, status = 'bot', draft = '{}'::jsonb, order_code = '', live_from = $2 WHERE id = $1 RETURNING *`, [conv.id, new Date(first!.getTime() - 1000)])).rows[0];
       await engine.addMessage(conv, 'sistema', 'Estaba esperando respuesta: Athena la toma en vivo.');
     }
+  }
+  if (!conv && quiet) {
+    // No se guarda nada de un chat con la etiqueta, salvo que traiga un reclamo: entonces queda para una persona.
+    if (!quiet.complaint) return null;
+    conv = await makeLive(s.company_id, externalId, undefined, s.id);
+    await db.query(`UPDATE athena_conversations SET quiet_at = now() WHERE id = $1`, [conv.id]);
   }
   if (!conv) {
     // En sombra, solo conversaciones que empezaron con la sombra ya activa: en una a medias, Athena no tendría el contexto.
@@ -389,7 +440,7 @@ async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string, ado
   if (conv.is_live) {
     // Un cliente que Athena ya había atendido vuelve después de más de un día: se le atiende como conversación nueva,
     // aunque la anterior hubiera quedado con una persona. Si trae un reclamo, Athena lo vuelve a pasar.
-    if (!adopting && returning && live && untouched && first && (!conv.live_from || first.getTime() - 1000 > new Date(conv.live_from).getTime())) {
+    if (!quiet && !adopting && returning && live && untouched && first && (!conv.live_from || first.getTime() - 1000 > new Date(conv.live_from).getTime())) {
       conv = (await db.query<engine.Conversation>(
         `UPDATE athena_conversations SET status = 'bot', attention = false, handoff_reason = '', taken_by = '', draft = '{}'::jsonb, order_code = '', order_id = NULL, live_from = $2 WHERE id = $1 RETURNING *`,
         [conv.id, new Date(first.getTime() - 1000)],
@@ -397,7 +448,9 @@ async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string, ado
       await engine.addMessage(conv, 'sistema', 'El cliente volvió a escribir después de más de un día: Athena lo atiende como conversación nueva.');
     }
     const from = conv.live_from ? new Date(conv.live_from).getTime() : 0;
-    return ingestLive(s, conv, dated.filter((m) => m.at!.getTime() >= from), adopting);
+    const made = await ingestLive(s, conv, dated.filter((m) => m.at!.getTime() >= from), adopting, Boolean(quiet));
+    if (quiet) await applyQuiet(s, conv, quiet);
+    return made;
   }
 
   // Lo nuevo se guarda con su hora real, para que la conversación se lea en el orden en que pasó.
@@ -424,6 +477,14 @@ async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string, ado
     }
     lastWasCustomer = role === 'cliente';
   }
+  if (quiet) {
+    // En sombra tampoco se prepara respuesta: queda la nota y, si es un reclamo, el aviso para una persona.
+    if (turns.length) await db.query(`UPDATE athena_conversations SET last_message_at = now() WHERE id = $1`, [conv.id]);
+    if (quiet.fresh && quiet.complaint) await db.query(`UPDATE athena_conversations SET attention = true, handoff_reason = $2 WHERE id = $1`, [conv.id, `Reclamo de un cliente que ya compró: ${quiet.reason}`]);
+    if (quiet.fresh && quiet.complaint) await engine.addMessage(conv, 'sistema', `En sombra: Athena no habría respondido (el chat tiene la etiqueta «${s.quiet_tag}») y lo habría dejado para una persona. Motivo: ${quiet.reason}`, '', quiet.meta);
+    else await applyQuiet(s, conv, quiet);
+    return 0;
+  }
   if (!turns.length) return 0;
   await db.query(`UPDATE athena_conversations SET last_message_at = now() WHERE id = $1`, [conv.id]);
   let made = 0;
@@ -440,7 +501,7 @@ async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string, ado
  * Conversación en vivo: guarda lo nuevo, se aparta si una persona del equipo respondió desde Pancake y, si el cliente
  * fue el último en escribir, responde y envía.
  */
-async function ingestLive(s: ShadowRow, conv: engine.Conversation, dated: pancake.RemoteMessage[], adopting = false): Promise<number> {
+async function ingestLive(s: ShadowRow, conv: engine.Conversation, dated: pancake.RemoteMessage[], adopting = false, quiet = false): Promise<number> {
   // Lo que Athena ya envió vuelve en la lectura como mensaje de la página: no es una persona ni un mensaje nuevo.
   const own = new Set((await db.query<{ body: string }>(`SELECT body FROM athena_messages WHERE conversation_id = $1 AND (role = 'athena' OR (role = 'persona' AND external_id IS NULL))`, [conv.id])).rows.map((r) => r.body.trim()));
   // Si antes se apartó porque alguien respondió desde Pancake y ahora la opción está encendida, la retoma.
@@ -489,7 +550,7 @@ async function ingestLive(s: ShadowRow, conv: engine.Conversation, dated: pancak
     if (conv.status !== 'bot') await db.query(`UPDATE athena_conversations SET attention = true WHERE id = $1 AND status = 'humano'`, [conv.id]);
   }
   // Solo se responde si el cliente fue el último en escribir, hace poco, y el modo en vivo sigue encendido.
-  if (!s.live_enabled || conv.status !== 'bot' || lastRole !== 'cliente' || !lastCustomerAt) return 0;
+  if (quiet || !s.live_enabled || conv.status !== 'bot' || lastRole !== 'cliente' || !lastCustomerAt) return 0;
   if (Date.now() - lastCustomerAt.getTime() > LIVE_BACKLOG_MS + 30 * 60_000) return 0;
   // Si el cliente está escogiendo, se espera a que termine de mandar antes de responder.
   if (!adopting && (await holdFor(conv.id, lastCustomerAt))) return 0;

@@ -243,6 +243,40 @@ export function cleanReply(text: string): string {
   return out.replace(/\n{3,}/g, '\n\n').trim();
 }
 
+const COMPLAINT_PROMPT = `Eres un filtro del equipo de servicio al cliente de una tienda en línea. Vas a leer el chat de un cliente que YA compró. No le respondes a nadie: solo decides si lo último que escribió el cliente es un reclamo o un problema con su pedido que una persona del equipo debe atender.
+
+SÍ es reclamo: dice que el pedido no le ha llegado y ya debería, o que lleva muchos días esperando; llegó dañado, incompleto, usado o equivocado (otra talla, otro color, otro producto); pide cambio, devolución, garantía o que le devuelvan la plata; le cobraron de más o dos veces; quiere cancelar el pedido; está molesto, se siente engañado, o amenaza con quejarse o denunciar.
+
+NO es reclamo: saludos, agradecimientos, «ok», emojis; preguntas comunes hechas sin molestia (cuándo llega, cuál es la guía, cómo va el pedido, horarios, formas de pago); confirmar o corregir un dato; querer comprar otra cosa; mensajes que no se entienden.
+
+Responde con una sola línea y nada más: «RECLAMO: <el motivo en una frase corta>» o «NO».`;
+
+/** Sin IA: palabras que casi siempre son de un reclamo. */
+export function complaintByWords(text: string): { complaint: boolean; reason: string } {
+  const t = plain(text);
+  const hit = /\b(reclamo|queja|quejarme|denuncia\w*|estafa\w*|robo|ladron\w*|garantia|devolucion|devolver\w*|devuelvan|reembols\w*|cambio|cambiar\w*|danad\w*|rot[oa]s?|defectuos\w*|incomplet\w*|equivocad\w*|no me (ha |han )?lleg\w+|nunca (me )?llego|no (he|hemos) recibido|cancelar\w*|pesim\w*|mal servicio|me cobraron|no es lo que pedi)\b/.exec(t);
+  return hit ? { complaint: true, reason: `El cliente escribió «${hit[0]}»` } : { complaint: false, reason: '' };
+}
+
+/** ¿Lo último que escribió el cliente es un reclamo? Lee el chat y no le responde a nadie. Lanza si la API falla. */
+export async function looksLikeComplaint(model: string, turns: { who: 'cliente' | 'equipo'; text: string }[]): Promise<{ complaint: boolean; reason: string; usage: { input: number; output: number; cached: number; write: number } }> {
+  client ??= new Anthropic();
+  const chat = turns.slice(-30).map((t) => `${t.who === 'cliente' ? 'Cliente' : 'Tienda'}: ${t.text.slice(0, 600)}`).join('\n');
+  const response = await client.beta.messages.create({
+    model,
+    max_tokens: 1500,
+    output_config: { effort: 'low' },
+    betas: ['server-side-fallback-2026-07-01'],
+    fallbacks: 'default',
+    system: [{ type: 'text', text: COMPLAINT_PROMPT, cache_control: { type: 'ephemeral' } }],
+    messages: [{ role: 'user', content: `<chat>\n${chat}\n</chat>\n\n¿Lo último que escribió el cliente es un reclamo?` }],
+  });
+  const usage = { input: response.usage.input_tokens, output: response.usage.output_tokens, cached: response.usage.cache_read_input_tokens ?? 0, write: response.usage.cache_creation_input_tokens ?? 0 };
+  const said = response.content.map((b) => (b.type === 'text' ? b.text : '')).join(' ').trim();
+  const m = /RECLAMO\s*:?\s*(.*)/i.exec(said);
+  return m ? { complaint: true, reason: m[1].replace(/[«»"]/g, '').trim().slice(0, 160) || 'El cliente tiene un reclamo', usage } : { complaint: false, reason: '', usage };
+}
+
 /**
  * A veces la IA escribe la respuesta, usa una herramienta y la vuelve a escribir casi igual: al cliente le llegaría dos veces.
  * De los párrafos que dicen lo mismo (mismas palabras, aunque cambie el orden) solo queda el último.

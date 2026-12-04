@@ -14,7 +14,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 // ── Pancake imitado ──
 const PAGE = 'waba_tienda', TOKEN = 'tok-sombra-1234567890';
 const stamp = (d = new Date()) => d.toISOString().replace('Z', '000'); // como Pancake: UTC, sin zona
-const convs = {}; const updated = {}; const writes = []; let seq = 0;
+const convs = {}; const updated = {}; const tagsOf = {}; const writes = []; let seq = 0;
 createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
   const reply = (status, json) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(json)); };
@@ -25,7 +25,7 @@ createServer((req, res) => {
   if (m[3] === 'users') return reply(200, { success: true, users: [] });
   if (m[3] === 'conversations') {
     const since = Number(url.searchParams.get('since')) * 1000;
-    return reply(200, { success: true, conversations: Object.entries(updated).filter(([, at]) => at.getTime() >= since).map(([id, at]) => ({ id, type: 'INBOX', updated_at: stamp(at) })) });
+    return reply(200, { success: true, conversations: Object.entries(updated).filter(([, at]) => at.getTime() >= since).map(([id, at]) => ({ id, type: 'INBOX', updated_at: stamp(at), tags: tagsOf[id] ?? [] })) });
   }
   reply(200, { success: true, messages: convs[decodeURIComponent(m[4])] ?? [] });
 }).listen(4199, '127.0.0.1');
@@ -60,6 +60,8 @@ createServer((req, res) => {
     const tool = (name, input) => msg([{ type: 'tool_use', id: `toolu_${seen.length}`, name, input }], 'tool_use');
     const last = b.messages.at(-1);
     res.setHeader('content-type', 'application/json');
+    // El filtro de reclamos (chats con la etiqueta de venta): no es una respuesta al cliente.
+    if (JSON.stringify(b.system ?? '').includes('filtro del equipo')) return res.end(JSON.stringify(msg([{ type: 'text', text: /dañad/i.test(last.content.split('</chat>')[0].split('\n').filter((l) => l.startsWith('Cliente:')).at(-1) ?? '') ? 'RECLAMO: el pedido llegó dañado' : 'NO' }], 'end_turn')));
     // Una foto que la IA no puede abrir: la API real responde 400.
     if (JSON.stringify(b.messages).includes('foto-rota')) { res.statusCode = 400; return res.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'Unable to download the file.' } })); }
     if (Array.isArray(last.content) && last.content[0]?.type === 'tool_result') return res.end(JSON.stringify(msg([{ type: 'text', text: `RESULTADO: ${last.content[0].content}` }], 'end_turn')));
@@ -267,6 +269,24 @@ check('y al terminar la espera responde una sola vez, con todo lo que el cliente
 write(CE, 'cuánto vale el envío?', null);
 await poll();
 check('si la foto ya quedó atrás, una pregunta se responde de una', seen.length === beforeHold + 2, seen.length - beforeHold);
+
+// ── Chats con la etiqueta de venta: en sombra tampoco se prepara respuesta ──
+const lineQ = (await call('GET', '/api/athena/lines', adm)).json.lines[0].id;
+await call('PUT', `/api/athena/lines/${lineQ}`, adm, { quietTag: 'venta' });
+const CQ = `${PAGE}_573001115151`;
+write(CQ, 'Hola, info', null);
+await poll();
+tagsOf[CQ] = [{ id: 7, text: 'Venta' }];
+const beforeQuiet = seen.length;
+write(CQ, 'gracias, ya lo recibí', null);
+await poll();
+let dq = await conv((await shadowList()).conversations.find((c) => c.phone.endsWith('3001115151')).id);
+check('en sombra, a un chat con la etiqueta de venta no se le prepara respuesta', seen.length === beforeQuiet + 1 && dq.messages.filter((m) => m.role === 'athena').length === 1 && dq.messages.some((m) => m.role === 'sistema' && m.body.includes('tiene la etiqueta «venta»')) && dq.conversation.attention === false, [seen.length - beforeQuiet, dq.messages.slice(-3)]);
+write(CQ, 'pero me llegó dañado', null);
+await poll();
+dq = await conv(dq.conversation.id);
+check('y si es un reclamo queda marcado para una persona, con el motivo', dq.conversation.attention === true && /Reclamo de un cliente que ya compró: .*dañado/.test(dq.conversation.handoffReason ?? '') && dq.messages.filter((m) => m.role === 'athena').length === 1 && dq.messages.some((m) => m.role === 'sistema' && m.body.startsWith('En sombra: Athena no habría respondido')), [dq.conversation, dq.messages.slice(-2)]);
+await call('PUT', `/api/athena/lines/${lineQ}`, adm, { quietTag: '' });
 
 // ── Apagar ──
 r = await call('PUT', '/api/athena/shadow', adm, { pageId: PAGE, enabled: false });
