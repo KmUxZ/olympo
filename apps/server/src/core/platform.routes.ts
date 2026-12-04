@@ -14,6 +14,8 @@ const productsSchema = z.array(z.enum(['argos', 'hermes', 'athena', 'zeus'])).mi
 const limitsSchema = z.object({
   maxSellers: z.number().int().min(1).max(100000).nullable().optional(),
   maxLines: z.number().int().min(1).max(100000).nullable().optional(),
+  /** Athena: cuántos chats de una misma línea atiende a la vez. Vacío = el valor por defecto del servidor. */
+  athenaChats: z.number().int().min(5).max(20).nullable().optional(),
 });
 
 function validTimezone(tz: string): boolean {

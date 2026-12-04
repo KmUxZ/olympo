@@ -18,7 +18,7 @@ export const NEW_SESSION_MS = 24 * 60 * 60_000;
 /** En una sola pasada se preparan como mucho estas respuestas por conversación (la primera lectura puede traer varios turnos). */
 const MAX_TURNS_PER_RUN = 3;
 
-interface ShadowRow { /** Identificador de la línea. */ id: string; name: string; company_id: string; pancake_page_id: string; pancake_token: string; shadow_since: Date; shadow_cursor: Date | null; shadow_daily_limit: number; live_enabled: boolean; live_since: Date | null; live_from: string; live_to: string; timezone: string; /** Atiende también los chats que ya respondió alguien del equipo desde Pancake. */ live_over_staff: boolean; /** Línea de despachos: no se atiende a quien tiene un pedido en curso en Hermes. */ skip_hermes: boolean; /** Cuándo llegó el último aviso de Pancake para esta línea. */ webhook_at: Date | null; /** La línea solo se lee para anotar anuncios: sin IA y sin guardar conversaciones. */ collect_only: boolean; /** Etiqueta de Pancake con la que Athena no responde («venta»). Vacío = apagado. */ quiet_tag: string }
+interface ShadowRow { /** Identificador de la línea. */ id: string; name: string; company_id: string; pancake_page_id: string; pancake_token: string; shadow_since: Date; shadow_cursor: Date | null; shadow_daily_limit: number; live_enabled: boolean; live_since: Date | null; live_from: string; live_to: string; timezone: string; /** Atiende también los chats que ya respondió alguien del equipo desde Pancake. */ live_over_staff: boolean; /** Línea de despachos: no se atiende a quien tiene un pedido en curso en Hermes. */ skip_hermes: boolean; /** Cuándo llegó el último aviso de Pancake para esta línea. */ webhook_at: Date | null; /** La línea solo se lee para anotar anuncios: sin IA y sin guardar conversaciones. */ collect_only: boolean; /** Etiqueta de Pancake con la que Athena no responde («venta»). Vacío = apagado. */ quiet_tag: string; /** Chats en paralelo que fijó la plataforma para la empresa. Vacío = el valor por defecto. */ chats?: string | null }
 
 /** ¿Está la hora local dentro del horario en que Athena toma conversaciones nuevas? Vacío = todo el día; «22:00 a 06:00» cruza la medianoche. */
 export function inLiveWindow(from: string, to: string, timezone: string, at = new Date()): boolean {
@@ -30,7 +30,7 @@ export function inLiveWindow(from: string, to: string, timezone: string, at = ne
   return a < b ? now >= a && now < b : now >= a || now < b;
 }
 
-const LINE_SELECT = `SELECT l.id, l.name, l.company_id, l.pancake_page_id, l.pancake_token, l.shadow_since, l.shadow_cursor, l.shadow_daily_limit, l.live_enabled, l.live_since, l.live_from, l.live_to, l.live_over_staff, l.skip_hermes, l.webhook_at, l.quiet_tag, (l.ads_only AND NOT l.shadow_enabled) AS collect_only, c.timezone
+const LINE_SELECT = `SELECT l.id, l.name, l.company_id, l.pancake_page_id, l.pancake_token, l.shadow_since, l.shadow_cursor, l.shadow_daily_limit, l.live_enabled, l.live_since, l.live_from, l.live_to, l.live_over_staff, l.skip_hermes, l.webhook_at, l.quiet_tag, c.plan_limits->>'athenaChats' AS chats, (l.ads_only AND NOT l.shadow_enabled) AS collect_only, c.timezone
        FROM athena_lines l JOIN core_companies c ON c.id = l.company_id
       WHERE (l.shadow_enabled OR l.ads_only) AND l.shadow_since IS NOT NULL AND l.pancake_token IS NOT NULL AND l.pancake_page_id <> '' AND c.status = 'active' AND c.products ? 'athena'`;
 
@@ -79,6 +79,22 @@ export async function recheck(companyId: string, externalId: string): Promise<vo
 const PUSH_FRESH_MS = 10 * 60_000;
 /** Tras un aviso se espera un momento antes de leer: quien escribe suele mandar dos o tres mensajes seguidos. */
 const pushWaitMs = () => Math.max(0, Number(process.env.ATHENA_WEBHOOK_WAIT_MS ?? 2500) || 0);
+/** La espera que eligió cada empresa en sus ajustes, por línea. Se recuerda unos segundos para no consultarla en cada aviso. */
+const lineWaits = new Map<string, { ms: number; at: number }>();
+export function forgetReplyWait(): void { lineWaits.clear(); }
+async function waitFor(lineId: string): Promise<number> {
+  const known = lineWaits.get(lineId);
+  if (known && Date.now() - known.at < 30_000) return known.ms;
+  let ms = pushWaitMs();
+  try {
+    const r = (await db.query<{ secs: string | null }>(`SELECT s.reply_wait_seconds AS secs FROM athena_lines l LEFT JOIN athena_settings s ON s.company_id = l.company_id WHERE l.id = $1`, [lineId])).rows[0];
+    if (r?.secs != null) ms = Math.max(0, Math.min(10_000, Math.round(Number(r.secs) * 1000)));
+  } catch {
+    // sin el dato se usa la espera por defecto
+  }
+  lineWaits.set(lineId, { ms, at: Date.now() });
+  return ms;
+}
 /** Conversaciones con un aviso pendiente de atender, y si llegó otro mientras se atendía. */
 const pushed = new Map<string, { timer: ReturnType<typeof setTimeout> | null; busy: boolean; again: boolean }>();
 
@@ -92,8 +108,10 @@ export async function onPush(lineId: string, externalId: string): Promise<void> 
   const state = pushed.get(key) ?? { timer: null, busy: false, again: false };
   pushed.set(key, state);
   if (state.busy) { state.again = true; return; }
+  const wait = await waitFor(lineId);
+  if (state.busy) { state.again = true; return; }
   if (state.timer) clearTimeout(state.timer);
-  state.timer = setTimeout(() => { void runPush(lineId, externalId, key); }, pushWaitMs());
+  state.timer = setTimeout(() => { void runPush(lineId, externalId, key); }, wait);
 }
 async function runPush(lineId: string, externalId: string, key: string): Promise<void> {
   const state = pushed.get(key);
@@ -109,7 +127,7 @@ async function runPush(lineId: string, externalId: string, key: string): Promise
     // si falla, la consulta periódica la recoge
   } finally {
     state.busy = false;
-    if (state.again) { state.again = false; state.timer = setTimeout(() => { void runPush(lineId, externalId, key); }, pushWaitMs()); }
+    if (state.again) { state.again = false; const wait = await waitFor(lineId); state.timer = setTimeout(() => { void runPush(lineId, externalId, key); }, wait); }
     else pushed.delete(key);
   }
 }
@@ -176,7 +194,7 @@ export async function onPushForPage(companyId: string, pageId: string, externalI
 }
 
 /** Cuántos chats de una misma línea atiende Athena al tiempo. */
-const lineConcurrency = () => Math.max(1, Math.min(20, Number(process.env.ATHENA_CONCURRENCY) || 10));
+const lineConcurrency = (s?: { chats?: string | null }) => Math.max(1, Math.min(20, Number(s?.chats) || Number(process.env.ATHENA_CONCURRENCY) || 10));
 /** Chats que fallaron al leerse, y cuántas veces seguidas. */
 const stumbles = new Map<string, number>();
 
@@ -254,7 +272,7 @@ async function pollOnce(s: ShadowRow): Promise<PollResult> {
       }
     }
   };
-  await Promise.all(Array.from({ length: Math.min(lineConcurrency(), items.length) }, worker));
+  await Promise.all(Array.from({ length: Math.min(lineConcurrency(s), items.length) }, worker));
   // Si algún chat falló, la próxima lectura vuelve a mirar desde el mismo punto (lo ya respondido no se repite).
   await setStatus(s.id, `Última lectura: ${conversations} conversación(es) con novedad, ${suggestions} respuesta(s) ${s.live_enabled ? 'enviada(s) o preparada(s)' : 'preparada(s)'}${failed ? `, ${failed} por reintentar` : ''}.`, failed ? (s.shadow_cursor ?? s.shadow_since) : until);
   return { conversations, suggestions, status: 'ok' };

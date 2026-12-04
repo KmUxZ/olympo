@@ -45,6 +45,42 @@ export async function spendOf(companyId: string): Promise<{ spendTodayUsd: numbe
   return { spendTodayUsd, budgetUsd, overBudget: budgetUsd > 0 && Number(spent.rows[0]?.usd ?? 0) >= budgetUsd };
 }
 
+export interface Speed { name: string; lineId: string | null; today: SpeedSlice; hour: SpeedSlice }
+/** `total` es desde el último mensaje del cliente hasta que le llegó la respuesta. Todo en segundos; la mitad de las respuestas tarda eso o menos. */
+export interface SpeedSlice { replies: number; total: number; wait: number; ai: number; send: number; late: number }
+/** Una respuesta que tarda más que esto se cuenta como demorada. */
+const LATE_MS = 180_000;
+
+/** Cuánto está tardando Athena en responder en vivo: hoy y en la última hora, en total y por línea. */
+export async function speedOf(companyId: string): Promise<{ all: Speed; lines: Speed[]; replyWaitDefault: number }> {
+  const company = (await db.query<{ timezone: string }>(`SELECT timezone FROM core_companies WHERE id = $1`, [companyId])).rows[0];
+  const since = startOfLocalDay(company?.timezone || 'America/Bogota');
+  const { rows } = await db.query<{ line_id: string | null; name: string | null; at: Date; timing: { wait?: number; ai?: number; send?: number; total?: number } }>(
+    `SELECT c.line_id, l.name, m.created_at AS at, m.meta->'timing' AS timing
+       FROM athena_messages m JOIN athena_conversations c ON c.id = m.conversation_id LEFT JOIN athena_lines l ON l.id = c.line_id
+      WHERE m.company_id = $1 AND m.created_at >= $2 AND m.role = 'athena' AND m.meta ? 'timing' AND NOT c.is_test
+      ORDER BY m.created_at DESC LIMIT 5000`,
+    [companyId, since],
+  );
+  const median = (list: number[]) => { if (!list.length) return 0; const s = [...list].sort((a, b) => a - b); return Math.round(s[Math.floor((s.length - 1) / 2)] / 100) / 10; };
+  const slice = (list: typeof rows): SpeedSlice => ({
+    replies: list.length,
+    total: median(list.map((r) => Number(r.timing.total) || 0)),
+    wait: median(list.map((r) => Number(r.timing.wait) || 0)),
+    ai: median(list.map((r) => Number(r.timing.ai) || 0)),
+    send: median(list.map((r) => Number(r.timing.send) || 0)),
+    late: list.filter((r) => (Number(r.timing.total) || 0) > LATE_MS).length,
+  });
+  const hourAgo = Date.now() - 3_600_000;
+  const of = (name: string, lineId: string | null, list: typeof rows): Speed => ({ name, lineId, today: slice(list), hour: slice(list.filter((r) => new Date(r.at).getTime() >= hourAgo)) });
+  const ids = [...new Set(rows.map((r) => r.line_id))];
+  return {
+    all: of('Todas las líneas', null, rows),
+    lines: ids.map((id) => of(rows.find((r) => r.line_id === id)?.name || 'Sin línea', id, rows.filter((r) => r.line_id === id))),
+    replyWaitDefault: Math.max(0, Number(process.env.ATHENA_WEBHOOK_WAIT_MS ?? 2500) || 0) / 1000,
+  };
+}
+
 export async function healthOf(companyId: string): Promise<Health> {
   const spend = await spendOf(companyId);
   const { rows } = await db.query<{ id: string; name: string; page: string; error_for: number | null; unread_for: number | null; status: string; live: boolean }>(

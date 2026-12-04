@@ -25,7 +25,7 @@ function ProductFields({ value, onChange, own = false }: { value: string[]; onCh
 
 interface Company {
   id: string; name: string; timezone: string; isDemo: boolean; status: 'active' | 'suspended'; suspendedReason: string;
-  limits: { maxSellers?: number | null; maxLines?: number | null }; products: string[]; supportAccessUntil: string | null; createdAt: string;
+  limits: { maxSellers?: number | null; maxLines?: number | null; athenaChats?: number | null }; products: string[]; supportAccessUntil: string | null; createdAt: string;
   users: number; sellers: number; lines: number; activeShifts: number; lastUsedAt: string | null;
   admins: { id: string; name: string; email: string }[];
 }
@@ -153,8 +153,9 @@ export function Platform() {
   );
 }
 
-function LimitFields({ maxSellers, maxLines, onChange }: { maxSellers: string; maxLines: string; onChange: (k: 'maxSellers' | 'maxLines', v: string) => void }) {
+function LimitFields({ maxSellers, maxLines, athenaChats, onChange }: { maxSellers: string; maxLines: string; athenaChats: string; onChange: (k: 'maxSellers' | 'maxLines' | 'athenaChats', v: string) => void }) {
   return (
+    <>
     <div className="row">
       <div className="grow">
         <Field label="Máximo de vendedoras activas" hint="Vacío = sin límite.">
@@ -167,20 +168,24 @@ function LimitFields({ maxSellers, maxLines, onChange }: { maxSellers: string; m
         </Field>
       </div>
     </div>
+    <Field label="Athena: chats en paralelo por línea" hint="Cuántos chats de una misma línea responde Athena al tiempo, de 5 a 20. Más = menos fila cuando llegan muchos juntos, pero más carga y gasto a la vez. Vacío = 10.">
+      <input type="number" min={5} max={20} style={{ maxWidth: 200 }} value={athenaChats} onChange={(e) => onChange('athenaChats', e.target.value)} />
+    </Field>
+    </>
   );
 }
-const toLimits = (maxSellers: string, maxLines: string) => ({ maxSellers: maxSellers ? Number(maxSellers) : null, maxLines: maxLines ? Number(maxLines) : null });
+const toLimits = (l: { maxSellers: string; maxLines: string; athenaChats: string }) => ({ maxSellers: l.maxSellers ? Number(l.maxSellers) : null, maxLines: l.maxLines ? Number(l.maxLines) : null, athenaChats: l.athenaChats ? Math.max(5, Math.min(20, Math.round(Number(l.athenaChats)))) : null });
 
 function CreateModal({ onClose, onSaved }: { onClose: () => void; onSaved: (c: { email: string; password: string }) => Promise<void> }) {
   const [name, setName] = useState('');
   const [timezone, setTimezone] = useState(Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/Bogota');
   const [adminName, setAdminName] = useState('');
   const [adminEmail, setAdminEmail] = useState('');
-  const [limits, setLimits] = useState({ maxSellers: '', maxLines: '' });
+  const [limits, setLimits] = useState({ maxSellers: '', maxLines: '', athenaChats: '' });
   const [products, setProducts] = useState<string[]>(['argos']);
   async function save() {
     if (!products.length) throw new Error('Activa al menos un producto.');
-    const res = await api('POST', '/api/platform/companies', { name, timezone, adminName, adminEmail, products, limits: toLimits(limits.maxSellers, limits.maxLines) });
+    const res = await api('POST', '/api/platform/companies', { name, timezone, adminName, adminEmail, products, limits: toLimits(limits) });
     await onSaved({ email: res.adminEmail, password: res.tempPassword });
   }
   return (
@@ -204,11 +209,11 @@ function ManageModal({ company, onClose, onSaved, onResetAdmin }: { company: Com
   const [name, setName] = useState(company.name);
   const [suspended, setSuspended] = useState(company.status === 'suspended');
   const [reason, setReason] = useState(company.suspendedReason);
-  const [limits, setLimits] = useState({ maxSellers: String(company.limits.maxSellers ?? ''), maxLines: String(company.limits.maxLines ?? '') });
+  const [limits, setLimits] = useState({ maxSellers: String(company.limits.maxSellers ?? ''), maxLines: String(company.limits.maxLines ?? ''), athenaChats: String(company.limits.athenaChats ?? '') });
   const [products, setProducts] = useState<string[]>(company.products);
   async function save() {
     if (!products.length) throw new Error('Activa al menos un producto.');
-    await api('PATCH', `/api/platform/companies/${company.id}`, { name, status: suspended ? 'suspended' : 'active', suspendedReason: reason, products, limits: toLimits(limits.maxSellers, limits.maxLines) });
+    await api('PATCH', `/api/platform/companies/${company.id}`, { name, status: suspended ? 'suspended' : 'active', suspendedReason: reason, products, limits: toLimits(limits) });
     await onSaved();
   }
   return (

@@ -60,6 +60,8 @@ export async function settingsOf(companyId: string) {
     dataRequest: (r.data_request as string) ?? '',
     welcomeMessage: (r.welcome_message as string) ?? '',
     dailyBudgetUsd: Number(r.daily_budget_usd ?? 0) || 0,
+    /** Segundos que espera tras un mensaje antes de responder. null = el valor por defecto del servidor. */
+    replyWaitSeconds: r.reply_wait_seconds == null ? null : Number(r.reply_wait_seconds),
     shippingCost: Number(r.shipping_cost ?? 0) || 0,
     orderDestination: ((r.order_destination as string) === 'formulario' ? 'formulario' : 'hermes') as 'hermes' | 'formulario',
     formHomeUrl: (r.form_home_url as string) ?? '',
@@ -548,6 +550,9 @@ export function liveReply(companyId: string, conversationId: string, at: Date): 
     const lock = await db.query(`UPDATE athena_conversations SET reply_lock = now() + interval '3 minutes' WHERE id = $1 AND (reply_lock IS NULL OR reply_lock < now()) RETURNING id`, [c.id]);
     if (!lock.rows.length) return false;
     const started = new Date(Date.now() - 1000);
+    // Cuánto tarda cada parte, para el medidor de velocidad: la espera antes de empezar, la IA y el envío.
+    const began = Date.now();
+    let aiMs = 0;
     try {
       if ((await spendOf(companyId)).overBudget) {
         // Se alcanzó el límite de gasto de hoy: Athena no responde y el chat queda para una persona.
@@ -561,7 +566,9 @@ export function liveReply(companyId: string, conversationId: string, at: Date): 
       const state = `Teléfono del cliente: ${c.phone || 'no disponible'}\nDatos guardados: ${JSON.stringify(c.draft)}\n${c.order_code ? `Pedido ya registrado: ${c.order_code}` : 'Aún no hay pedido creado.'}${await adState(c)}`;
       let reply = '';
       try {
+        const asked = Date.now();
         const out = await replyWithAI(k, model, history, state, tools, await catalogRefs(companyId, history, c.line_id));
+        aiMs = Date.now() - asked;
         reply = out.reply;
         if (reply) await addMessage(c, 'athena', reply, k.assistantName, { mode: 'ia', turn, ...usageMeta(out.usage, model) });
         else await addMessage(c, 'sistema', 'Athena no escribió respuesta en este turno.', '', { turn });
@@ -570,7 +577,12 @@ export function liveReply(companyId: string, conversationId: string, at: Date): 
         await addMessage(c, 'sistema', 'Athena no pudo preparar la respuesta de este turno.', '', { turn });
         await handoff(c, `Athena no pudo responder (${(err as Error).message.slice(0, 120)})`, 'El sistema');
       }
+      const sending = Date.now();
       await deliver(c, started);
+      if (reply) {
+        const timing = { wait: Math.max(0, began - at.getTime()), ai: aiMs, send: Date.now() - sending, total: Math.max(0, Date.now() - at.getTime()) };
+        await db.query(`UPDATE athena_messages SET meta = meta || $3::jsonb WHERE conversation_id = $1 AND role = 'athena' AND meta->>'turn' = $2`, [c.id, turn, JSON.stringify({ timing })]).catch(() => undefined);
+      }
       return Boolean(reply);
     } finally {
       await db.query(`UPDATE athena_conversations SET reply_lock = NULL WHERE id = $1`, [c.id]);

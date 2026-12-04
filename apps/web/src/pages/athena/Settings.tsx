@@ -5,7 +5,7 @@ import { useAuth } from '../../auth';
 import { api, useApi } from '../../lib/api';
 import { Badge, ErrorNote, Field, Loading, PageHero } from '../../components/ui';
 
-interface S { enabled: boolean; assistantName: string; businessAbout: string; tone: string; shippingPolicy: string; paymentPolicy: string; extraRules: string; dataRequest: string; welcomeMessage: string; dailyBudgetUsd: number; shippingCost: number; model: string; createOrders: boolean; orderDestination: 'hermes' | 'formulario'; formHomeUrl: string; formOfficeUrl: string; formSeller: string; formPage: string }
+interface S { enabled: boolean; assistantName: string; businessAbout: string; tone: string; shippingPolicy: string; paymentPolicy: string; extraRules: string; dataRequest: string; welcomeMessage: string; dailyBudgetUsd: number; replyWaitSeconds: number | null; shippingCost: number; model: string; createOrders: boolean; orderDestination: 'hermes' | 'formulario'; formHomeUrl: string; formOfficeUrl: string; formSeller: string; formPage: string }
 interface FormsCheck { forms: { kind: 'domicilio' | 'oficina'; ok: boolean; title: string; problems: string[] }[]; categories: string[]; pages: string[] }
 const MODEL_LABEL: Record<string, string> = {
   'claude-opus-5-5': 'Claude Opus 5.5 · el más capaz (recomendado)',
@@ -80,6 +80,7 @@ export function AthenaSettings() {
         </div>
       </div>
 
+      <SpeedCard />
       <LinesSection canEdit={canEdit} pages={forms.data?.pages ?? []} />
       <AlertsCard canEdit={canEdit} lines={lineList.data?.lines ?? []} />
       </div>
@@ -166,7 +167,10 @@ export function AthenaSettings() {
           </div>
           <div className="row">
             <div className="grow">
-              <Field label="Modelo de IA"><select value={f.model} onChange={(e) => set('model', e.target.value)}>{data.data.models.map((m) => <option key={m} value={m}>{MODEL_LABEL[m] ?? m}</option>)}</select></Field>
+              <Field label="Modelo de IA" hint="Es lo que más cambia el tiempo de respuesta: Sonnet contesta más rápido y cuesta la mitad; Opus sigue mejor las reglas."><select value={f.model} onChange={(e) => set('model', e.target.value)}>{data.data.models.map((m) => <option key={m} value={m}>{MODEL_LABEL[m] ?? m}</option>)}</select></Field>
+              <Field label="Espera antes de responder (segundos)" hint="Athena espera este tiempo por si el cliente manda varios mensajes seguidos, y así contesta una sola vez. De 1 a 10. Vacío = 2,5. Aplica en las líneas que tienen pegada la dirección de avisos en Pancake.">
+                <input type="number" min={1} max={10} step={0.5} style={{ maxWidth: 200 }} placeholder="2.5" value={f.replyWaitSeconds ?? ''} onChange={(e) => set('replyWaitSeconds', e.target.value === '' ? null : Math.max(1, Math.min(10, Number(e.target.value) || 1)))} />
+              </Field>
             </div>
             <div className="grow stack" style={{ justifyContent: 'center' }}>
               <label className="check">
@@ -350,6 +354,41 @@ function LineCard({ line, problem, canEdit, pages, open, onChanged, onCancel }: 
 }
 
 /** Avisos por WhatsApp: a quién se le escribe cuando una línea se cae o se alcanza el límite de gasto. */
+interface SpeedSlice { replies: number; total: number; wait: number; ai: number; send: number; late: number }
+interface SpeedRow { name: string; lineId: string | null; today: SpeedSlice; hour: SpeedSlice }
+const secs = (n: number) => (n >= 90 ? `${Math.floor(n / 60)} min ${Math.round(n % 60)} s` : `${Math.round(n)} s`);
+
+/** Cuánto tarda Athena en responderle al cliente en vivo, y en qué se va ese tiempo. */
+function SpeedCard() {
+  const speed = useApi<{ all: SpeedRow; lines: SpeedRow[] }>('/api/athena/speed', 60_000);
+  if (!speed.data) return null;
+  const { all, lines } = speed.data;
+  const rows = lines.length > 1 ? [all, ...lines] : lines.length ? lines : [all];
+  const cell = (s: SpeedSlice) => (s.replies ? <><strong>{secs(s.total)}</strong><span className="sub">{s.replies} respuesta(s){s.late ? ` · ${s.late} de más de 3 min` : ''}</span></> : <span className="muted">Sin respuestas</span>);
+  return (
+    <div className="card card-pad stack">
+      <div className="row"><h3 className="grow">Tiempo de respuesta</h3>{all.hour.replies ? <Badge tone={all.hour.total <= 60 ? 'ok' : all.hour.total <= 120 ? 'info' : 'warn'}>{secs(all.hour.total)} en la última hora</Badge> : <Badge tone="info">Sin respuestas en la última hora</Badge>}</div>
+      <p className="small muted" style={{ margin: 0 }}>Desde el último mensaje del cliente hasta que le llega la respuesta de Athena, en vivo. Es el tiempo típico: la mitad de las respuestas tarda eso o menos.</p>
+      {all.today.replies ? (
+        <div className="table-wrap">
+          <table>
+            <thead><tr><th>Línea</th><th>Última hora</th><th>Hoy</th><th>Antes de empezar</th><th>La IA pensando</th><th>Enviar por WhatsApp</th></tr></thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.lineId ?? 'todas'}>
+                  <td>{r.name}</td><td>{cell(r.hour)}</td><td>{cell(r.today)}</td>
+                  <td>{secs(r.today.wait)}</td><td>{secs(r.today.ai)}</td><td>{secs(r.today.send)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : <p className="small" style={{ margin: 0 }}>Hoy Athena aún no ha respondido en vivo. Los tiempos aparecen aquí con la primera respuesta.</p>}
+      <p className="small muted" style={{ margin: 0 }}>«Antes de empezar» es la espera por si el cliente manda varios mensajes seguidos, más la fila cuando llegan muchos chats a la vez. La espera y el modelo de IA se cambian en «Ventas y pedidos».</p>
+    </div>
+  );
+}
+
 function AlertsCard({ canEdit, lines }: { canEdit: boolean; lines: Line[] }) {
   const state = useApi<{ phones: string[]; lineId: string | null; templateId: string; status: string }>('/api/athena/alerts');
   const [phones, setPhones] = useState('');

@@ -69,6 +69,7 @@ const bRow = list.find((c) => c.id === bId);
 check('lista refleja límites y cifras de B', bRow.sellers === 1 && bRow.lines === 1 && bRow.limits.maxSellers === 1 && bRow.status === 'active', JSON.stringify(bRow));
 const reset = await call('POST', `/api/platform/companies/${bId}/reset-admin`, plat, { userId: bRow.admins[0].id });
 check('restablecer admin de B', reset.status === 200 && (await login('admin@clienteb.test', reset.json.tempPassword)).status === 200);
+check('los chats en paralelo de Athena se fijan por empresa, de 5 a 20', (await call('PATCH', `/api/platform/companies/${bId}`, plat, { limits: { maxSellers: 1, maxLines: 1, athenaChats: 15 } })).status === 200 && (await call('PATCH', `/api/platform/companies/${bId}`, plat, { limits: { maxSellers: 1, maxLines: 1, athenaChats: 50 } })).status === 400 && (await call('GET', '/api/platform/companies', plat)).json.companies.find((c) => c.id === bId).limits.athenaChats === 15);
 check('ampliar límite permite otra vendedora', (await call('PATCH', `/api/platform/companies/${bId}`, plat, { limits: { maxSellers: 5, maxLines: 1 } })).status === 200);
 b = (await login('admin@clienteb.test', reset.json.tempPassword)).cookie;
 await call('POST', '/api/auth/change-password', b, { current: reset.json.tempPassword, next: 'otra-clave-b-456' });
