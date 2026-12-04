@@ -387,10 +387,12 @@ function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: n
         await handoff(c, 'Pedido listo para crear: los datos están en la conversación');
         return 'El pedido lo registra una persona del equipo. La conversación ya se le pasó: dile al cliente que en un momento le confirman.';
       }
+      // El pedido sigue ligado al número del chat (por ahí le escribe Hermes); los celulares que dio para la entrega van en las notas.
+      // Hay chats de Pancake que no traen el número del cliente: ahí el pedido va con el celular que él dio.
+      const orderPhone = c.phone || contactPhone(c, d);
       const parsed = parseOrder({
-        // El pedido sigue ligado al número del chat (por ahí le escribe Hermes); los celulares que dio para la entrega van en las notas.
-        customerName: d.nombre, phone: c.phone, address: d.direccion, neighborhood: d.barrio ?? '', city: d.ciudad,
-        notes: [d.indicaciones ?? '', contactPhone(c, d) !== c.phone ? `Celular de entrega: ${contactPhone(c, d)}` : '', d.celular2 ? `Segundo celular: ${d.celular2}` : ''].filter(Boolean).join(' · ').slice(0, 300),
+        customerName: d.nombre, phone: orderPhone, address: d.direccion, neighborhood: d.barrio ?? '', city: d.ciudad,
+        notes: [d.indicaciones ?? '', contactPhone(c, d) !== orderPhone ? `Celular de entrega: ${contactPhone(c, d)}` : '', d.celular2 ? `Segundo celular: ${d.celular2}` : ''].filter(Boolean).join(' · ').slice(0, 300),
         items: [{ free: true, name: d.productos, qty: 1, price: d.total }, ...(shipping > 0 ? [{ name: 'Envío', qty: 1, price: shipping }] : [])], externalRef: '',
       });
       if (!parsed.success) return `No se puede crear: revisa ${parsed.error.issues.map((i) => String(i.path[0])).join(', ')}.`;
