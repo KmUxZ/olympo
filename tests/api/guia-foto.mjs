@@ -131,7 +131,7 @@ await guideReady(9204, '3005550004');
 check('sin ventana abierta sale la plantilla con la foto de la guía', await until(() => to('3005550004').some((x) => x.template_id === 'tpl_guia_foto')), to('3005550004'));
 const eSent = to('3005550004').find((x) => x.template_id === 'tpl_guia_foto');
 const imageUrl = eSent?.template_params?.HEADER_PARAMS?.IMAGE?.url ?? '';
-check('la foto va en el encabezado como una dirección pública y el texto lleva la guía', /\/g\/[A-Za-z0-9_-]{12,40}\/foto\.jpg$/.test(imageUrl) && eSent.template_params.BODY_PARAMS.tracking_number === '24009204' && !('guide_url' in eSent.template_params.BODY_PARAMS), eSent);
+check('la foto va en el encabezado como una dirección pública y la plantilla no lleva variables', /\/g\/[A-Za-z0-9_-]{12,40}\/foto\.jpg$/.test(imageUrl) && !('BODY_PARAMS' in eSent.template_params), eSent);
 check('es un solo mensaje y no se sube nada aparte', to('3005550004').filter((x) => String(x.template_id ?? '').startsWith('tpl_guia') || Array.isArray(x.content_ids)).length === 1 && uploads.length === before, to('3005550004'));
 const pic = await fetch(BASE + new URL(imageUrl || 'http://x/nada').pathname);
 const picBytes = Buffer.from(await pic.arrayBuffer());
@@ -140,7 +140,7 @@ check('una dirección de foto que no existe no entrega nada', (await fetch(`${BA
 const sample = await fetch(`${BASE}/g/muestra/foto.jpg`);
 check('hay una foto de muestra para el envío de prueba', sample.status === 200 && sample.headers.get('content-type') === 'image/jpeg');
 d = await get(e.id);
-check('en el pedido queda como plantilla enviada con la foto', d.messages.some((m) => m.kind === 'plantilla' && m.template === 'hermes_guia_foto' && m.status === 'enviado' && m.body.includes('Foto de la guía') && m.body.includes('24009204')), d.messages.map((m) => [m.kind, m.template, m.status, m.body.slice(0, 40)]));
+check('en el pedido queda como plantilla enviada con la foto', d.messages.some((m) => m.kind === 'plantilla' && m.template === 'hermes_guia_foto' && m.status === 'enviado' && m.body.includes('Foto de la guía') && m.body.includes('Te adjunto la foto de tu guía')), d.messages.map((m) => [m.kind, m.template, m.status, m.body.slice(0, 40)]));
 
 // ── La foto no se puede sacar: sale la plantilla con el enlace, como antes ──
 const g = await order('Eli Sin Foto', '3005550005');

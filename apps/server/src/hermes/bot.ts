@@ -114,10 +114,10 @@ export const TEMPLATES: { key: string; title: string; required: boolean; when: s
     sample: { order_code: 'H-000123', carrier: 'Interrapidísimo', tracking_number: '240012345678', guide_url: `${publicUrl()}/g/Ab3xK9pQ2mZt7LwD` },
   },
   {
-    key: 'hermes_guia_foto', title: 'Pedido despachado, con la foto de la guía', required: false, when: 'Al despachar, cuando el operador tiene su cuenta conectada. El cliente recibe la foto de la guía arriba del mensaje. Al crearla en Meta ponle encabezado de tipo imagen (sube cualquier foto de una guía como muestra). Si está aprobada, se usa en lugar de las otras dos de despacho.',
-    text: '¡Buenas noticias! 📦 Tu pedido {{order_code}} ya va en camino.\n\n🚚 Transportadora: {{carrier}}\n🔢 Guía: {{tracking_number}}\n\nTe aviso apenas salga a reparto.',
+    key: 'hermes_guia_foto', title: 'Pedido despachado, con la foto de la guía', required: false, when: 'Al despachar, cuando el operador tiene su cuenta conectada. El cliente recibe la foto de la guía arriba del mensaje. Al crearla en Meta ponle encabezado de tipo imagen (sube cualquier foto de una guía como muestra) y un texto corto sin variables. Si está aprobada, se usa en lugar de las otras dos de despacho.',
+    text: 'Tu pedido ya va en camino 📦 Te adjunto la foto de tu guía.',
     buttons: [],
-    sample: { order_code: 'H-000123', carrier: 'Interrapidísimo', tracking_number: '240012345678' },
+    sample: {},
   },
   {
     key: 'hermes_novedad', title: 'Novedad de entrega', required: true, when: 'Cuando la transportadora reporta un problema.',
@@ -606,7 +606,7 @@ export async function dispatch(o: Order, data: { carrier: string; trackingNumber
   const usual = MESSAGES.guia(o, photo ? '' : link, Boolean(!photo && link && ch.templates.hermes_guia_pdf));
   // Si el cliente no ha escrito, WhatsApp solo deja mandar plantillas: la foto va arriba de la plantilla que la lleva, si la empresa la tiene aprobada.
   const withPhoto = !photo && Boolean(link) && ch.driver === 'pancake' && Boolean(ch.channel) && !isWindowOpen(o) && Boolean(ch.templates.hermes_guia_foto) && process.env.HERMES_GUIDE_PHOTO !== '0';
-  await send(o, withPhoto ? { ...MESSAGES.guia(o), template: 'hermes_guia_foto', image: `${link}/foto.jpg`, fallback: usual } : usual);
+  await send(o, withPhoto ? { ...MESSAGES.guia(o), template: 'hermes_guia_foto', params: {}, image: `${link}/foto.jpg`, fallback: usual } : usual);
   if (!photo) return;
   await db.query(
     `INSERT INTO hermes_messages (company_id, order_id, phone, direction, kind, template, body, buttons, status, sender, delivery)
