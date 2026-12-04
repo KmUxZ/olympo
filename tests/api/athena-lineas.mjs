@@ -14,7 +14,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const A = 'waba_boxer', B = 'waba_gadgets';
 const TOKENS = { [A]: 'tok-linea-a-1234567890', [B]: 'tok-linea-b-1234567890' };
 const stamp = (d = new Date()) => d.toISOString().replace('Z', '000');
-const convs = {}; const updated = {}; const sent = []; const broken = {}; let seq = 0;
+const convs = {}; const reads = {}; const updated = {}; const sent = []; const broken = {}; let seq = 0;
 createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
   const chunks = [];
@@ -33,7 +33,7 @@ createServer((req, res) => {
     }
     const conv = decodeURIComponent(m[4]);
     if (m[5] === 'unread') return reply(200, { success: true });
-    if (req.method === 'GET') return reply(200, { success: true, messages: convs[conv] ?? [] });
+    if (req.method === 'GET') { reads[conv] = (reads[conv] ?? 0) + 1; return reply(200, { success: true, messages: convs[conv] ?? [] }); }
     const body = JSON.parse(Buffer.concat(chunks).toString() || '{}');
     if (conv.endsWith('573008887766') && body.message) return reply(200, { success: false, message_code: 'outside_24h_window' });
     const id = `out_${++seq}`;
@@ -299,6 +299,19 @@ const CW4 = `${A}_573001110024`;
 write(CW4, 'hola por la dirección de Hermes');
 await call('POST', hermesHook, null, { page_id: A, event_type: 'messaging', data: { conversation: { id: CW4, type: 'INBOX' }, message: { id: 'y', conversation_id: CW4, page_id: A, type: 'INBOX', from: { id: 'cliente' } } } });
 check('si la página ya le avisa a Hermes, Athena se entera por ahí sin otra configuración', await until(() => athenaTo(CW4).length === 1), athenaTo(CW4));
+
+// ── Un chat que no ha cambiado no se vuelve a abrir en cada revisión ──
+const R1 = `${A}_573001110901`;
+write(R1, 'hola, una pregunta');
+await poll();
+await wait(2600); await poll();
+await wait(2600); await poll();
+const readsR1 = reads[R1];
+await poll(); await poll();
+check('un chat sin cambios no se vuelve a leer de Pancake en cada revisión', athenaTo(R1).length === 1 && readsR1 >= 1 && reads[R1] === readsR1, [athenaTo(R1).length, readsR1, reads[R1]]);
+write(R1, 'otra pregunta');
+await poll();
+check('y cuando el cliente vuelve a escribir, se lee y se le responde', athenaTo(R1).length === 2 && reads[R1] > readsR1, [athenaTo(R1), reads[R1]]);
 
 // ── Un chat lento no deja esperando a los demás de la línea (líneas sin avisos de Pancake) ──
 const S1 = `${A}_573001110801`, S2 = `${A}_573001110802`;

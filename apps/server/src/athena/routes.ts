@@ -494,6 +494,7 @@ export function athenaRoutes(app: FastifyInstance): void {
       await db.query(`UPDATE athena_lines SET live_products = (SELECT coalesce(jsonb_agg(p.id::text), '[]'::jsonb) FROM athena_products p WHERE p.company_id = $2 AND p.id::text = ANY($3::text[])) WHERE id = $1 AND company_id = $2`, [id, ctx.companyId, b.onlyProducts]);
     }
     if (liveOn || (live && b.overStaff)) shadow.forgetSkipped(ctx.companyId);
+    shadow.forgetSeen(ctx.companyId);
     const label = (b.name ?? prev?.name) || pageId;
     if (!prev) await auditBy(ctx, { action: 'athena.linea', entityType: 'empresa', entityId: ctx.companyId, summary: `Conectó la línea «${label}» en Athena` });
     if (prev && enabled !== prev.shadow_enabled) await auditBy(ctx, { action: 'athena.sombra', entityType: 'empresa', entityId: ctx.companyId, summary: enabled ? `Encendió el modo sombra de Athena en la línea «${label}»` : `Apagó el modo sombra de Athena en la línea «${label}»` });

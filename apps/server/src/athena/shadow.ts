@@ -208,7 +208,19 @@ const skipped = new Set<string>();
 /** Al encender el modo en vivo se vuelven a mirar: algunas de las descartadas ahora sí entran. */
 export function forgetSkipped(companyId: string): void {
   for (const key of skipped) if (key.startsWith(`${companyId}|`)) skipped.delete(key);
+  forgetSeen(companyId);
 }
+/**
+ * Hasta qué momento de cada chat ya se leyó (la fecha de su último cambio en Pancake). Un chat que no ha cambiado desde
+ * entonces no se vuelve a abrir: así cada pasada solo lee lo que de verdad tiene algo nuevo. Se olvida al reiniciar.
+ */
+const seenUpdate = new Map<string, number>();
+/** Al cambiar la configuración de una línea se vuelve a leer todo: lo que antes no entraba ahora puede entrar. */
+export function forgetSeen(companyId: string): void {
+  for (const key of seenUpdate.keys()) if (key.startsWith(`${companyId}|`)) seenUpdate.delete(key);
+}
+/** Un chat se da por leído solo si llevaba este tiempo quieto al listarlo: si cambió hace nada, pudo entrar otro mensaje en el mismo instante. */
+const SETTLED_MS = 2000;
 
 const setStatus = (lineId: string, status: string, cursor?: Date) =>
   // Con cursor = la lectura salió bien. Sin él, algo falló: se anota desde cuándo, para avisar si no se arregla sola.
@@ -261,7 +273,10 @@ async function pollOnce(s: ShadowRow): Promise<PollResult> {
     return { conversations: 0, suggestions: 0, status: 'error' };
   }
   let conversations = 0, suggestions = 0, failed = 0;
-  const items = list.slice(0, MAX_CONVERSATIONS_PER_RUN).filter((item) => !skipped.has(`${s.company_id}|${item.id}`));
+  const items = list.slice(0, MAX_CONVERSATIONS_PER_RUN).filter((item) => {
+    const key = `${s.company_id}|${item.id}`;
+    return !skipped.has(key) && !(item.updatedAt && (seenUpdate.get(key) ?? 0) >= item.updatedAt.getTime());
+  });
   // Varios chats a la vez: cada uno es independiente, así que el que tarda no deja esperando a los demás.
   let next = 0;
   const worker = async () => {
@@ -278,6 +293,10 @@ async function pollOnce(s: ShadowRow): Promise<PollResult> {
       try {
         const n = await ingest(s, ch, item.id, false, item.tags);
         stumbles.delete(key);
+        if (item.updatedAt && item.updatedAt.getTime() < until.getTime() - SETTLED_MS) {
+          if (seenUpdate.size > 20_000) seenUpdate.clear();
+          seenUpdate.set(key, item.updatedAt.getTime());
+        }
         if (n === null) continue;
         conversations++;
         suggestions += n;

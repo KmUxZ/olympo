@@ -350,8 +350,8 @@ function LineCard({ line, problem, canEdit, pages, products, open, onChanged, on
               {line.webhookAt && Date.now() - new Date(line.webhookAt).getTime() < 10 * 60_000
                 ? <><strong style={{ color: 'var(--color-ok)' }}>Pancake está avisando.</strong> Athena lee cada chat apenas llega el mensaje.</>
                 : line.webhookAt
-                  ? 'Hace rato no llega un aviso de Pancake: mientras tanto Athena consulta la línea cada 15 segundos.'
-                  : 'Aún no ha llegado ningún aviso: Athena consulta la línea cada 15 segundos. Para que sea al instante, pega esta dirección en Pancake → configuración de esa página → Webhook. No la compartas: quien la tenga puede hacer que Athena lea la línea.'}
+                  ? 'Hace rato no llega un aviso de Pancake: mientras tanto Athena consulta la línea cada 5 segundos.'
+                  : 'Aún no ha llegado ningún aviso: Athena consulta la línea cada 5 segundos. Para que sea al instante, pega esta dirección en Pancake → configuración de esa página → Webhook. No la compartas: quien la tenga puede hacer que Athena lea la línea.'}
             </span>
           </div>
         )}
