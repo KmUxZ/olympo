@@ -219,6 +219,17 @@ const seenUpdate = new Map<string, number>();
 export function forgetSeen(companyId: string): void {
   for (const key of seenUpdate.keys()) if (key.startsWith(`${companyId}|`)) seenUpdate.delete(key);
 }
+/** El cliente escribió hace poco en un chat que lleva Athena y todavía no tiene respuesta. */
+async function leftWaiting(companyId: string, externalId: string): Promise<boolean> {
+  const { rows } = await db.query(
+    `SELECT 1 FROM athena_conversations c
+      WHERE c.company_id = $1 AND c.external_id = $2 AND c.is_live AND c.status = 'bot' AND c.hold_until IS NULL AND c.quiet_at IS NULL
+        AND (SELECT m.role FROM athena_messages m WHERE m.conversation_id = c.id AND m.role <> 'sistema' AND m.created_at > now() - interval '10 minutes'
+              ORDER BY m.created_at DESC, m.id DESC LIMIT 1) = 'cliente'`,
+    [companyId, externalId],
+  );
+  return rows.length > 0;
+}
 /** Un chat se da por leído solo si llevaba este tiempo quieto al listarlo: si cambió hace nada, pudo entrar otro mensaje en el mismo instante. */
 const SETTLED_MS = 2000;
 
@@ -293,7 +304,8 @@ async function pollOnce(s: ShadowRow): Promise<PollResult> {
       try {
         const n = await ingest(s, ch, item.id, false, item.tags);
         stumbles.delete(key);
-        if (item.updatedAt && item.updatedAt.getTime() < until.getTime() - SETTLED_MS) {
+        // Si el cliente quedó sin respuesta (otra respuesta iba en curso, un fallo pasajero), no se da por leído: se vuelve a mirar.
+        if (item.updatedAt && item.updatedAt.getTime() < until.getTime() - SETTLED_MS && !(await leftWaiting(s.company_id, item.id))) {
           if (seenUpdate.size > 20_000) seenUpdate.clear();
           seenUpdate.set(key, item.updatedAt.getTime());
         }
