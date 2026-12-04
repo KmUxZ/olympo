@@ -246,6 +246,9 @@ export function cleanReply(text: string): string {
   return out.replace(/\n{3,}/g, '\n\n').trim();
 }
 
+/** Si la IA no responde en este tiempo, la llamada se da por perdida (por defecto la librería espera 10 minutos y reintenta dos veces). */
+const AI_TIMEOUT_MS = 120_000;
+
 const COMPLAINT_PROMPT = `Eres un filtro del equipo de servicio al cliente de una tienda en línea. Vas a leer el chat de un cliente que YA compró. No le respondes a nadie: solo decides si lo último que escribió el cliente es un reclamo o un problema con su pedido que una persona del equipo debe atender.
 
 SÍ es reclamo: dice que el pedido no le ha llegado y ya debería, o que lleva muchos días esperando; llegó dañado, incompleto, usado o equivocado (otra talla, otro color, otro producto); pide cambio, devolución, garantía o que le devuelvan la plata; le cobraron de más o dos veces; quiere cancelar el pedido; está molesto, se siente engañado, o amenaza con quejarse o denunciar.
@@ -263,7 +266,7 @@ export function complaintByWords(text: string): { complaint: boolean; reason: st
 
 /** ¿Lo último que escribió el cliente es un reclamo? Lee el chat y no le responde a nadie. Lanza si la API falla. */
 export async function looksLikeComplaint(model: string, turns: { who: 'cliente' | 'equipo'; text: string }[]): Promise<{ complaint: boolean; reason: string; usage: { input: number; output: number; cached: number; write: number } }> {
-  client ??= new Anthropic();
+  client ??= new Anthropic({ timeout: AI_TIMEOUT_MS, maxRetries: 1 });
   const chat = turns.slice(-30).map((t) => `${t.who === 'cliente' ? 'Cliente' : 'Tienda'}: ${t.text.slice(0, 600)}`).join('\n');
   const response = await client.beta.messages.create({
     model,
@@ -301,7 +304,7 @@ export function withoutRepeats(text: string): string {
 export interface CatalogPhoto { name: string; mime: string; data: string }
 
 export async function replyWithAI(k: Knowledge, model: string, history: Turn[], state: string, tools: Tools, refs: CatalogPhoto[] = []): Promise<BrainOutput> {
-  client ??= new Anthropic();
+  client ??= new Anthropic({ timeout: AI_TIMEOUT_MS, maxRetries: 1 });
   // El primer mensaje debe ser del cliente; lo que diga una persona del equipo cuenta como turno de la asesora.
   const start = history.findIndex((t) => t.role === 'cliente');
   const turns = history.slice(Math.max(0, start)).slice(-40);

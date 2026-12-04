@@ -135,7 +135,10 @@ try {
   check('12 pedidos a la vez: todos quedan creados sin esperar a WhatsApp', burst.every(Boolean));
   check('la cola los entrega todos', await until(() => sent.length === s0 + 12, 15000), sent.length - s0);
   const gaps = postTimes.slice(t0).map((t, i, a) => (i ? t - a[i - 1] : 999));
-  check(`…a un ritmo que Pancake acepta (pausa mínima ${Math.min(...gaps)} ms)`, Math.min(...gaps) >= 200, gaps);
+  // Pancake admite 5 llamadas por segundo: eso es lo que se mide. (La primera puede tardar en conectar y llegar pegada a la segunda.)
+  const burstTimes = postTimes.slice(t0);
+  const perSecond = Math.max(...burstTimes.map((t) => burstTimes.filter((x) => x >= t && x < t + 1000).length));
+  check(`…a un ritmo que Pancake acepta (máximo ${perSecond} por segundo)`, perSecond <= 5 && gaps.slice(2).every((g) => g >= 200), gaps);
 
   // ── Pancake pide esperar ──
   state.throttle = 1;

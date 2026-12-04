@@ -235,6 +235,10 @@ export async function listMessages(ch: Channel, conversation: string): Promise<R
   }
 }
 
+/** Nombres de las etiquetas activas de un chat, tal como las entrega Pancake (puede traer huecos de etiquetas borradas). */
+const tagNames = (tags: unknown): string[] =>
+  (Array.isArray(tags) ? tags : []).filter((t: any) => t && typeof t.text === 'string' && !t.is_deactive).map((t: any) => String(t.text).slice(0, 80));
+
 /**
  * Etiquetas que tiene puestas un chat en Pancake (sus nombres). Se busca entre los chats con actividad alrededor de `around`,
  * que es cuando llegó su último mensaje. `null` si Pancake no respondió o el chat no apareció: entonces no se sabe.
@@ -247,7 +251,7 @@ export async function conversationTags(ch: Channel, conversation: string, around
       const { status, json } = await request(ch, 'GET', query, undefined, baseV2());
       if (status !== 200 || !Array.isArray(json?.conversations)) return null;
       const found = json.conversations.find((c: { id?: unknown }) => String(c?.id ?? '') === conversation);
-      if (found) return (Array.isArray(found.tags) ? found.tags : []).filter((t: any) => t && typeof t.text === 'string' && !t.is_deactive).map((t: any) => String(t.text).slice(0, 80));
+      if (found) return tagNames(found.tags);
       if (json.conversations.length < 60) break;
       last = String(json.conversations.at(-1)?.id ?? '');
       if (!last) break;
@@ -262,15 +266,15 @@ export async function conversationTags(ch: Channel, conversation: string, around
  * Conversaciones de la bandeja con actividad desde `since`. `null` si Pancake no respondió como se espera
  * (entonces quien llama consulta pedido a pedido).
  */
-export async function listUpdatedConversations(ch: Channel, since: Date, until: Date): Promise<{ id: string; updatedAt: Date | null }[] | null> {
+export async function listUpdatedConversations(ch: Channel, since: Date, until: Date): Promise<{ id: string; updatedAt: Date | null; /** Nombres de sus etiquetas, si Pancake las entregó. */ tags?: string[] }[] | null> {
   try {
-    const out: { id: string; updatedAt: Date | null }[] = [];
+    const out: { id: string; updatedAt: Date | null; tags?: string[] }[] = [];
     let last = '';
     for (let page = 0; page < 6; page++) {
       const query = `/conversations?type=INBOX&order_by=updated_at&since=${Math.floor(since.getTime() / 1000)}&until=${Math.ceil(until.getTime() / 1000)}${last ? `&last_conversation_id=${encodeURIComponent(last)}` : ''}`;
       const { status, json } = await request(ch, 'GET', query, undefined, baseV2());
       if (status !== 200 || !Array.isArray(json?.conversations)) return null;
-      for (const c of json.conversations) if (c?.id) out.push({ id: String(c.id), updatedAt: parseDate(c.updated_at) });
+      for (const c of json.conversations) if (c?.id) out.push({ id: String(c.id), updatedAt: parseDate(c.updated_at), ...(Array.isArray(c.tags) ? { tags: tagNames(c.tags) } : {}) });
       if (json.conversations.length < 60) break;
       last = String(json.conversations.at(-1)?.id ?? '');
       if (!last) break;

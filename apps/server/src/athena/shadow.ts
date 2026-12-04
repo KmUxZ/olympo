@@ -176,7 +176,7 @@ export async function onPushForPage(companyId: string, pageId: string, externalI
 }
 
 /** Cuántos chats de una misma línea atiende Athena al tiempo. */
-const lineConcurrency = () => Math.max(1, Math.min(20, Number(process.env.ATHENA_CONCURRENCY) || 5));
+const lineConcurrency = () => Math.max(1, Math.min(20, Number(process.env.ATHENA_CONCURRENCY) || 10));
 /** Chats que fallaron al leerse, y cuántas veces seguidas. */
 const stumbles = new Map<string, number>();
 
@@ -242,7 +242,7 @@ async function pollOnce(s: ShadowRow): Promise<PollResult> {
       const item = items[next++];
       const key = `${s.company_id}|${item.id}`;
       try {
-        const n = await ingest(s, ch, item.id);
+        const n = await ingest(s, ch, item.id, false, item.tags);
         stumbles.delete(key);
         if (n === null) continue;
         conversations++;
@@ -325,11 +325,12 @@ interface Quiet { /** Hay un mensaje nuevo del cliente que se acaba de revisar. 
  * Líneas con la opción «no responder a los chats con la etiqueta…»: si este chat la tiene puesta en Pancake, Athena no responde.
  * Lee lo que escribió el cliente y dice si es un reclamo. Devuelve null si la opción está apagada o el chat no tiene la etiqueta.
  */
-async function quietVerdict(s: ShadowRow, ch: pancake.Channel, externalId: string, conv: engine.Conversation | undefined, dated: pancake.RemoteMessage[]): Promise<Quiet | null> {
+async function quietVerdict(s: ShadowRow, ch: pancake.Channel, externalId: string, conv: engine.Conversation | undefined, dated: pancake.RemoteMessage[], knownTags?: string[]): Promise<Quiet | null> {
   const want = plainTag(s.quiet_tag ?? '');
   const last = dated.at(-1);
   if (!want || !last) return null;
-  const tags = await pancake.conversationTags(ch, externalId, last.at!);
+  // La lectura periódica ya trae las etiquetas de cada chat; solo se consultan aparte cuando el aviso llegó por otro lado.
+  const tags = knownTags ?? (await pancake.conversationTags(ch, externalId, last.at!));
   // Si Pancake no dijo las etiquetas esta vez, vale lo que se vio antes en este chat.
   const tagged = tags ? tags.some((t) => ` ${plainTag(t)} `.includes(` ${want} `)) : Boolean(conv?.quiet_at);
   if (!tagged) {
@@ -359,7 +360,7 @@ async function applyQuiet(s: ShadowRow, conv: engine.Conversation, q: Quiet): Pr
   if (!had) await engine.addMessage(conv, 'sistema', note, '', q.meta);
 }
 
-async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string, adopting = false): Promise<number | null> {
+async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string, adopting = false, knownTags?: string[]): Promise<number | null> {
   if (s.collect_only && !adopting) return collectAds(s, ch, externalId);
   if (!adopting && (await isTeamPhone(s.company_id, externalId))) return null;
   const messages = await pancake.listMessages(ch, externalId);
@@ -396,7 +397,7 @@ async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string, ado
   const lastMessage = dated.at(-1);
   const waiting = Boolean(lastMessage) && lastMessage!.sender === 'cliente' && Date.now() - lastMessage!.at!.getTime() <= LIVE_BACKLOG_MS + 30 * 60_000;
   // Chat con la etiqueta de venta en Pancake: Athena no responde; solo revisa si es un reclamo.
-  const quiet = adopting ? null : await quietVerdict(s, ch, externalId, conv, dated);
+  const quiet = adopting ? null : await quietVerdict(s, ch, externalId, conv, dated, knownTags);
   if (!quiet && !adopting && !ofHermes && s.live_enabled && s.live_over_staff && waiting && (!conv || conv.is_shadow) && inLiveWindow(s.live_from, s.live_to, s.timezone, lastMessage!.at!)) {
     conv = await makeLive(s.company_id, externalId, conv, s.id);
     await noteAd(s, conv, dated);
