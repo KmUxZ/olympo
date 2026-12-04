@@ -238,6 +238,8 @@ export function cleanReply(text: string): string {
   if (note) out = out.slice(0, note.index);
   // Párrafos que hablan de las herramientas o del sistema por dentro.
   out = out.split(/\n{2,}/).filter((p) => !/pasar_a_humano|guardar_datos|enviar_fotos|crear_pedido|<\/?estado>|\bherramientas?\b|\bprompt\b|\binstrucciones del sistema\b/i.test(p)).join('\n\n');
+  // Marcas con las que viene organizada la información por dentro («<bienvenida producto="…">», «</bienvenida>»): al cliente le llega solo el texto.
+  out = out.replace(/<\/?[a-zA-ZáéíóúñÁÉÍÓÚÑ_][\wáéíóúñÁÉÍÓÚÑ-]*(\s[^<>\n]*)?>/g, '').replace(/^[ \t]+$/gm, '');
   // Separadores sueltos al final (el «---» que iba antes de la nota).
   out = out.replace(/(\n[ \t]*[-_*]{3,}[ \t]*)+\s*$/g, '').replace(/^[ \t]*[-_*]{3,}[ \t]*$/gm, '');
   return out.replace(/\n{3,}/g, '\n\n').trim();

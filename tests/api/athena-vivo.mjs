@@ -81,7 +81,7 @@ createServer((req, res) => {
     if (typeof last.content === 'string' && last.content.includes('Indicación del equipo') && /registra la venta/i.test(last.content)) return res.end(JSON.stringify(tool('crear_pedido', {})));
     if (/despacio/i.test(said)) await wait(1500);
     const out = /^s[ií]$/i.test(said.trim()) ? tool('crear_pedido', {})
-      : /nota interna/i.test(said) ? msg([{ type: 'text', text: 'Hola, bienvenido 😊\n¿En qué ciudad te ubicas? 📍\n\n---\n\nNota para el equipo: por error llamé a pasar_a_humano con un motivo inválido, así que la conversación quedó transferida.' }], 'end_turn')
+      : /nota interna/i.test(said) ? msg([{ type: 'text', text: '<bienvenida producto="Camisetas Básicas">\nHola, bienvenido 😊\n¿En qué ciudad te ubicas? 📍\n</bienvenida>\n\n---\n\nNota para el equipo: por error llamé a pasar_a_humano con un motivo inválido, así que la conversación quedó transferida.' }], 'end_turn')
       : /sin motivo/i.test(said) ? tool('pasar_a_humano', { motivo: ' - ' })
       : /asesor/i.test(said) ? tool('pasar_a_humano', { motivo: 'El cliente pide una persona' })
       : /fotos/i.test(said) ? tool('enviar_fotos', { producto: 'Camisetas Básicas' })
