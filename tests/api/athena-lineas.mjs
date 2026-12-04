@@ -60,6 +60,7 @@ createServer((req, res) => {
     seen.push(b);
     const said = b.messages.filter((x) => x.role === 'user' && typeof x.content === 'string' && !x.content.startsWith('<estado>')).at(-1)?.content ?? '';
     // Una respuesta lenta, para ver cuántas se atienden a la vez.
+    if (/lentisimo/.test(said)) await wait(12000);
     if (/despacio/.test(said)) { inFlight++; peak = Math.max(peak, inFlight); await wait(900); inFlight--; }
     res.setHeader('content-type', 'application/json');
     res.end(JSON.stringify({ id: 'msg_test', type: 'message', role: 'assistant', model: 'claude-haiku-5-5', content: [{ type: 'text', text: `RESPUESTA a: ${said}` }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: /cara/.test(said) ? 200_000_000 : 100, output_tokens: 20 } }));
@@ -298,6 +299,22 @@ const CW4 = `${A}_573001110024`;
 write(CW4, 'hola por la dirección de Hermes');
 await call('POST', hermesHook, null, { page_id: A, event_type: 'messaging', data: { conversation: { id: CW4, type: 'INBOX' }, message: { id: 'y', conversation_id: CW4, page_id: A, type: 'INBOX', from: { id: 'cliente' } } } });
 check('si la página ya le avisa a Hermes, Athena se entera por ahí sin otra configuración', await until(() => athenaTo(CW4).length === 1), athenaTo(CW4));
+
+// ── Un chat lento no deja esperando a los demás de la línea (líneas sin avisos de Pancake) ──
+const S1 = `${A}_573001110801`, S2 = `${A}_573001110802`;
+write(S1, 'respóndeme lentisimo');
+const slowPass = call('POST', '/api/athena/shadow/poll', sup, { overlap: true });
+// Se espera a que esa pasada termine de leer los demás chats y solo le quede el lento.
+await wait(4000);
+write(S2, 'yo llegué después');
+const tSlow = Date.now();
+const pass2 = (await call('POST', '/api/athena/shadow/poll', sup, { overlap: true })).json;
+check('mientras un chat tarda en responderse, el cliente que escribe después recibe su respuesta sin esperarlo', athenaTo(S2).length === 1 && athenaTo(S1).length === 0 && pass2.status === 'ok', [athenaTo(S1).length, athenaTo(S2).length, Date.now() - tSlow, pass2.status, pass2.conversations, pass2.suggestions, pass2.error]);
+await slowPass;
+check('y el chat lento recibe la suya al terminar', await until(() => athenaTo(S1).length === 1, 15000), athenaTo(S1));
+await wait(1500);
+await poll();
+check('sin que nadie reciba una respuesta repetida', athenaTo(S1).length === 1 && athenaTo(S2).length === 1, [athenaTo(S1), athenaTo(S2)]);
 
 // ── Athena responde solo los productos escogidos; los demás chats son del vendedor ──
 const viaAd = (code) => [{ type: 'ad_click', url: `https://fb.me/${code}` }];

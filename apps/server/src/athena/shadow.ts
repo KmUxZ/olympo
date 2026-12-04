@@ -198,8 +198,10 @@ const lineConcurrency = (s?: { chats?: string | null }) => Math.max(1, Math.min(
 /** Chats que fallaron al leerse, y cuántas veces seguidas. */
 const stumbles = new Map<string, number>();
 
-/** Una línea a la vez: si su pasada anterior sigue respondiendo, la siguiente no se monta encima. */
-const running = new Set<string>();
+/** Cuántas pasadas tiene en curso cada línea. */
+const running = new Map<string, number>();
+/** Cuántos chats de cada línea se están leyendo o respondiendo ahora mismo. */
+const inFlight = new Map<string, number>();
 
 /** Conversaciones que ya se revisaron y no entran en la sombra (venían de antes de activarla). Se olvida al reiniciar. */
 const skipped = new Set<string>();
@@ -215,25 +217,32 @@ const setStatus = (lineId: string, status: string, cursor?: Date) =>
 type PollResult = { conversations: number; suggestions: number; status: string };
 
 /** Una pasada por todas las líneas de una empresa. Cada línea se lee por su cuenta y a la vez: un pico en una no deja esperando a las demás. */
-export async function pollCompany(companyId: string, lineId?: string, onlyUnpushed = false): Promise<PollResult> {
+/**
+ * `overlap`: la consulta frecuente no espera a que la pasada anterior termine de responder. Así un chat lento (muchas fotos,
+ * una respuesta larga) no deja esperando a los clientes que escriben mientras tanto: la pasada nueva los atiende y salta los que siguen ocupados.
+ */
+export async function pollCompany(companyId: string, lineId?: string, onlyUnpushed = false, overlap = false): Promise<PollResult> {
   // Las líneas a las que Pancake ya les está avisando no necesitan la consulta rápida: basta la de cada minuto como respaldo.
   const lines = (await linesOf(companyId)).filter((l) => (!lineId || l.id === lineId) && !(onlyUnpushed && l.webhook_at && Date.now() - new Date(l.webhook_at).getTime() < PUSH_FRESH_MS));
   if (!lines.length) return { conversations: 0, suggestions: 0, status: 'apagado' };
-  const results = await Promise.all(lines.map((l) => pollLine(l)));
+  const results = await Promise.all(lines.map((l) => pollLine(l, overlap)));
   const status = results.every((r) => r.status === 'ocupado') ? 'ocupado' : (results.find((r) => r.status !== 'ok' && r.status !== 'ocupado')?.status ?? 'ok');
   return { conversations: results.reduce((n, r) => n + r.conversations, 0), suggestions: results.reduce((n, r) => n + r.suggestions, 0), status };
 }
 
-async function pollLine(s: ShadowRow): Promise<PollResult> {
-  if (running.has(s.id)) return { conversations: 0, suggestions: 0, status: 'ocupado' };
-  running.add(s.id);
+async function pollLine(s: ShadowRow, overlap = false): Promise<PollResult> {
+  const busy = { conversations: 0, suggestions: 0, status: 'ocupado' };
+  // Sin `overlap`, una línea a la vez. Con él, otra pasada entra mientras queden cupos de chats libres.
+  if (running.get(s.id) && (!overlap || (inFlight.get(s.id) ?? 0) >= lineConcurrency(s))) return busy;
+  running.set(s.id, (running.get(s.id) ?? 0) + 1);
   try {
     return await pollOnce(s);
   } catch (err) {
     await setStatus(s.id, `Error al leer la página: ${(err as Error).message.slice(0, 120)}`).catch(() => undefined);
     return { conversations: 0, suggestions: 0, status: 'error' };
   } finally {
-    running.delete(s.id);
+    const left = (running.get(s.id) ?? 1) - 1;
+    if (left > 0) running.set(s.id, left); else running.delete(s.id);
   }
 }
 
@@ -259,6 +268,13 @@ async function pollOnce(s: ShadowRow): Promise<PollResult> {
     while (next < items.length) {
       const item = items[next++];
       const key = `${s.company_id}|${item.id}`;
+      // Si otra pasada (o un aviso) ya tiene este chat, no se toca: al terminar se vuelve a leer por si llegó algo más.
+      const pkey = `${s.id}|${item.id}`;
+      const state = pushed.get(pkey) ?? { timer: null, busy: false, again: false };
+      if (state.busy) { state.again = true; continue; }
+      pushed.set(pkey, state);
+      state.busy = true;
+      inFlight.set(s.id, (inFlight.get(s.id) ?? 0) + 1);
       try {
         const n = await ingest(s, ch, item.id, false, item.tags);
         stumbles.delete(key);
@@ -269,10 +285,17 @@ async function pollOnce(s: ShadowRow): Promise<PollResult> {
         // Un chat que falla no frena a los demás. Se reintenta en la siguiente lectura; si sigue fallando, se deja de lado.
         const times = (stumbles.get(key) ?? 0) + 1;
         if (times >= 3) { stumbles.delete(key); skipped.add(key); } else { stumbles.set(key, times); failed++; }
+      } finally {
+        state.busy = false;
+        const left = (inFlight.get(s.id) ?? 1) - 1;
+        if (left > 0) inFlight.set(s.id, left); else inFlight.delete(s.id);
+        if (state.again) { state.again = false; if (!state.timer) state.timer = setTimeout(() => { void runPush(s.id, item.id, pkey); }, 0); }
+        else if (!state.timer) pushed.delete(pkey);
       }
     }
   };
-  await Promise.all(Array.from({ length: Math.min(lineConcurrency(s), items.length) }, worker));
+  // Los cupos son de la línea, no de la pasada: dos pasadas a la vez no atienden más chats de los permitidos.
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(lineConcurrency(s) - (inFlight.get(s.id) ?? 0), items.length)) }, worker));
   // Si algún chat falló, la próxima lectura vuelve a mirar desde el mismo punto (lo ya respondido no se repite).
   await setStatus(s.id, `Última lectura: ${conversations} conversación(es) con novedad, ${suggestions} respuesta(s) ${s.live_enabled ? 'enviada(s) o preparada(s)' : 'preparada(s)'}${failed ? `, ${failed} por reintentar` : ''}.`, failed ? (s.shadow_cursor ?? s.shadow_since) : until);
   return { conversations, suggestions, status: 'ok' };
@@ -653,7 +676,7 @@ export async function adopt(companyId: string, chat: string, by: string, lineId?
 export async function pollLive(): Promise<void> {
   await releaseHolds().catch(() => undefined);
   const { rows } = await db.query<{ company_id: string }>(`SELECT DISTINCT company_id FROM athena_lines WHERE shadow_enabled AND live_enabled AND pancake_token IS NOT NULL`);
-  for (const r of rows) await pollCompany(r.company_id, undefined, true).catch(() => undefined);
+  for (const r of rows) await pollCompany(r.company_id, undefined, true, true).catch(() => undefined);
 }
 
 /** Tarea periódica: una pasada por cada empresa con la sombra encendida. */

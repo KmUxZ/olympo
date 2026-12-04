@@ -584,8 +584,8 @@ export function athenaRoutes(app: FastifyInstance): void {
 
   /** Lee la página ahora, sin esperar a la consulta de cada minuto. */
   app.post('/api/athena/shadow/poll', guard('admin', 'supervisor'), async (req) => {
-    const b = parse(z.object({ lineId: z.uuid().optional() }), req.body ?? {});
-    return { ...(await shadow.pollCompany(req.ctx.companyId, b.lineId)), state: await shadowState(req.ctx.companyId) };
+    const b = parse(z.object({ lineId: z.uuid().optional(), overlap: z.boolean().optional() }), req.body ?? {});
+    return { ...(await shadow.pollCompany(req.ctx.companyId, b.lineId, false, b.overlap === true)), state: await shadowState(req.ctx.companyId) };
   });
 
   /** Una persona escribe en la conversación. Al hacerlo la toma: Athena deja de responder ahí. */
