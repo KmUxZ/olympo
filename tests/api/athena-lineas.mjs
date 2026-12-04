@@ -299,6 +299,32 @@ write(CW4, 'hola por la dirección de Hermes');
 await call('POST', hermesHook, null, { page_id: A, event_type: 'messaging', data: { conversation: { id: CW4, type: 'INBOX' }, message: { id: 'y', conversation_id: CW4, page_id: A, type: 'INBOX', from: { id: 'cliente' } } } });
 check('si la página ya le avisa a Hermes, Athena se entera por ahí sin otra configuración', await until(() => athenaTo(CW4).length === 1), athenaTo(CW4));
 
+// ── Athena responde solo los productos escogidos; los demás chats son del vendedor ──
+const viaAd = (code) => [{ type: 'ad_click', url: `https://fb.me/${code}` }];
+const pickedId = (await call('POST', '/api/athena/products', sup, { name: 'Pijama Escogida', price: 50000, formPage: 'King Boxer', adLinks: ['https://fb.me/Escogida1'] })).json.id;
+await call('POST', '/api/athena/products', sup, { name: 'Pijama No Escogida', price: 50000, formPage: 'King Boxer', adLinks: ['https://fb.me/NoEscogida1'] });
+r = await call('PUT', `/api/athena/lines/${LA}`, adm, { onlyProducts: [pickedId, '11111111-1111-4111-8111-111111111111'] });
+check('una línea guarda los productos que Athena responde, y solo los que existen', r.status === 200 && JSON.stringify(r.json.onlyProducts) === JSON.stringify([pickedId]), r.json);
+const P1 = `${A}_573001110701`, P2 = `${A}_573001110702`, P3 = `${A}_573001110703`;
+write(P1, 'hola, vengo por la escogida', new Date(), viaAd('Escogida1'));
+write(P2, 'hola, vengo por la otra', new Date(), viaAd('NoEscogida1'));
+write(P3, 'hola, escribo sin anuncio');
+const aiPicked = seen.length;
+await poll(); await poll();
+check('Athena responde el chat que llega por el anuncio de un producto escogido', athenaTo(P1).length === 1, athenaTo(P1));
+check('y no responde, ni guarda, ni gasta IA en los de otro producto o sin anuncio', athenaTo(P2).length === 0 && athenaTo(P3).length === 0 && !JSON.stringify(seen.slice(aiPicked)).includes('vengo por la otra') && !JSON.stringify(seen.slice(aiPicked)).includes('escribo sin anuncio') && !(await inbox()).some((c) => c.phone.endsWith('1110702') || c.phone.endsWith('1110703')), [athenaTo(P2), athenaTo(P3), seen.length - aiPicked]);
+write(P1, 'y también quiero la otra', new Date(), viaAd('NoEscogida1'));
+await poll();
+const p1 = (await inbox()).find((c) => c.phone.endsWith('1110701'));
+check('si el cliente que Athena llevaba vuelve a entrar por otro producto, Athena se calla y lo deja al equipo', athenaTo(P1).length === 1 && p1?.status === 'humano', [athenaTo(P1), p1]);
+r = await call('PUT', `/api/athena/lines/${LA}`, adm, { onlyProducts: [] });
+write(P3, 'sigo aquí sin anuncio');
+await poll();
+check('sin productos marcados, Athena vuelve a responder todos los chats', r.json.onlyProducts.length === 0 && athenaTo(P3).length === 1, athenaTo(P3));
+await call('PUT', `/api/athena/lines/${LA}`, adm, { onlyProducts: [pickedId] });
+await call('DELETE', `/api/athena/products/${pickedId}`, sup);
+check('al borrar un producto escogido sale de la lista de la línea', (await call('GET', '/api/athena/lines', sup)).json.lines.find((l) => l.id === LA).onlyProducts.length === 0);
+
 // ── Solo leer anuncios: recolecta sin gastar IA ──
 r = await call('PUT', `/api/athena/lines/${LB}`, adm, { enabled: false, liveEnabled: false, adsOnly: true });
 check('una línea se puede dejar solo leyendo anuncios, sin sombra ni en vivo', r.status === 200 && r.json.adsOnly === true && !r.json.enabled && !r.json.liveEnabled, r.json);

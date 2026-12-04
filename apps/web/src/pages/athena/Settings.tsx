@@ -188,13 +188,14 @@ export function AthenaSettings() {
 }
 
 interface Health { spendTodayUsd: number; budgetUsd: number; overBudget: boolean; lines: { id: string; name: string; problem: string }[]; warnings: string[] }
-interface Line { id: string; name: string; pageId: string; hasToken: boolean; enabled: boolean; since: string | null; checkedAt: string | null; status: string; dailyLimit: number; today: number; total: number; liveEnabled: boolean; liveOverStaff: boolean; liveSince: string | null; liveFrom: string; liveTo: string; liveToday: number; liveTotal: number; welcomeMessage: string; formPage: string; formPages: string[]; skipHermes: boolean; quietTag: string; adsOnly: boolean; adChats: number; webhookUrl: string | null; webhookAt: string | null }
+interface Line { id: string; name: string; pageId: string; hasToken: boolean; enabled: boolean; since: string | null; checkedAt: string | null; status: string; dailyLimit: number; today: number; total: number; liveEnabled: boolean; liveOverStaff: boolean; liveSince: string | null; liveFrom: string; liveTo: string; liveToday: number; liveTotal: number; welcomeMessage: string; formPage: string; formPages: string[]; skipHermes: boolean; quietTag: string; onlyProducts: string[]; adsOnly: boolean; adChats: number; webhookUrl: string | null; webhookAt: string | null }
 
 /** Las líneas de WhatsApp que atiende Athena: cada una con su conexión, su modo y su mensaje de bienvenida. */
 function LinesSection({ canEdit, pages }: { canEdit: boolean; pages: string[] }) {
   const state = useApi<{ lines: Line[] }>('/api/athena/lines', 60_000);
   const problems = useApi<Health>('/api/athena/health', 60_000).data?.lines ?? [];
   const [adding, setAdding] = useState(false);
+  const products = (useApi<{ products: { id: string; name: string; active: boolean }[] }>('/api/athena/products').data?.products ?? []).filter((p) => p.active);
   if (!state.data) return state.error ? <ErrorNote error={state.error} /> : <Loading />;
   const lines = state.data.lines;
   return (
@@ -210,16 +211,16 @@ function LinesSection({ canEdit, pages }: { canEdit: boolean; pages: string[] })
         </p>
         {!lines.length && !adding && <div className="alert info" role="status">Aún no hay líneas conectadas. Pulsa «Agregar línea» y pega el identificador y el token de la página de Pancake.</div>}
       </div>
-      {lines.map((l) => <LineCard key={l.id} line={l} problem={problems.find((p) => p.id === l.id)?.problem} canEdit={canEdit} pages={pages} open={lines.length === 1 || problems.some((p) => p.id === l.id)} onChanged={async () => { await state.reload(); }} />)}
-      {adding && <LineCard line={null} canEdit={canEdit} pages={pages} open onChanged={async () => { setAdding(false); await state.reload(); }} onCancel={() => setAdding(false)} />}
+      {lines.map((l) => <LineCard key={l.id} line={l} problem={problems.find((p) => p.id === l.id)?.problem} canEdit={canEdit} pages={pages} products={products} open={lines.length === 1 || problems.some((p) => p.id === l.id)} onChanged={async () => { await state.reload(); }} />)}
+      {adding && <LineCard line={null} canEdit={canEdit} pages={pages} products={products} open onChanged={async () => { setAdding(false); await state.reload(); }} onCancel={() => setAdding(false)} />}
     </div>
   );
 }
 
-function LineCard({ line, problem, canEdit, pages, open, onChanged, onCancel }: { problem?: string; line: Line | null; canEdit: boolean; pages: string[]; open: boolean; onChanged: () => Promise<void>; onCancel?: () => void }) {
+function LineCard({ line, problem, canEdit, pages, products, open, onChanged, onCancel }: { problem?: string; line: Line | null; canEdit: boolean; pages: string[]; products: { id: string; name: string }[]; open: boolean; onChanged: () => Promise<void>; onCancel?: () => void }) {
   const [f, setF] = useState({
     name: line?.name ?? '', pageId: line?.pageId ?? '', token: '', dailyLimit: line?.dailyLimit ?? 50, enabled: line?.enabled ?? true, liveEnabled: line?.liveEnabled ?? false,
-    from: line?.liveFrom ?? '', to: line?.liveTo ?? '', overStaff: line?.liveOverStaff ?? false, formPages: line?.formPages ?? [] as string[], skipHermes: line?.skipHermes ?? false, quietTag: line?.quietTag ?? '', adsOnly: line?.adsOnly ?? false,
+    from: line?.liveFrom ?? '', to: line?.liveTo ?? '', overStaff: line?.liveOverStaff ?? false, formPages: line?.formPages ?? [] as string[], skipHermes: line?.skipHermes ?? false, quietTag: line?.quietTag ?? '', adsOnly: line?.adsOnly ?? false, onlyProducts: line?.onlyProducts ?? [] as string[],
   });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -244,7 +245,7 @@ function LineCard({ line, problem, canEdit, pages, open, onChanged, onCancel }: 
   }
   function save() {
     if (f.liveEnabled && !line?.liveEnabled && !window.confirm(`Athena va a responderles de verdad a los clientes de «${f.name || f.pageId}» por WhatsApp y a registrar las ventas. Toma los chats nuevos desde ahora y los de las últimas 2 horas que nadie ha respondido. ¿La enciendes?`)) return;
-    const body = { name: f.name.trim(), pageId: f.pageId.trim(), ...(f.token.trim() ? { token: f.token.trim() } : {}), dailyLimit: f.dailyLimit, enabled: f.enabled || f.liveEnabled, liveEnabled: f.liveEnabled, from: f.from, to: f.to, overStaff: f.overStaff, formPages: f.formPages, skipHermes: f.skipHermes, quietTag: f.quietTag.trim(), adsOnly: f.adsOnly };
+    const body = { name: f.name.trim(), pageId: f.pageId.trim(), ...(f.token.trim() ? { token: f.token.trim() } : {}), dailyLimit: f.dailyLimit, enabled: f.enabled || f.liveEnabled, liveEnabled: f.liveEnabled, from: f.from, to: f.to, overStaff: f.overStaff, formPages: f.formPages, skipHermes: f.skipHermes, quietTag: f.quietTag.trim(), adsOnly: f.adsOnly, onlyProducts: f.onlyProducts };
     void run(() => (line ? api('PUT', `/api/athena/lines/${line.id}`, body) : api('POST', '/api/athena/lines', body)), line ? 'Cambios guardados.' : 'Línea conectada.');
   }
   function remove() {
@@ -321,6 +322,22 @@ function LineCard({ line, problem, canEdit, pages, open, onChanged, onCancel }: 
             </span>
             {!f.formPages.length && <span className="xs" style={{ color: 'var(--color-warn, #b45309)' }}>Sin páginas marcadas, esta línea ofrece <strong>todo el catálogo</strong>. Marca las suyas antes de ponerla a responder.</span>}
           </div>
+          {products.length > 0 && (
+            <div className="field" role="group" aria-label="Productos que Athena responde en esta línea">
+              <span>Athena responde solo estos productos (opcional){f.onlyProducts.length ? ` · ${f.onlyProducts.length} marcado${f.onlyProducts.length === 1 ? '' : 's'}` : ''}</span>
+              <div className="page-picker">
+                {products.map((p) => (
+                  <label key={p.id} className={`page-chip${f.onlyProducts.includes(p.id) ? ' on' : ''}`}>
+                    <input type="checkbox" checked={f.onlyProducts.includes(p.id)} onChange={(e) => set('onlyProducts', e.target.checked ? [...f.onlyProducts, p.id] : f.onlyProducts.filter((x) => x !== p.id))} /> {p.name}
+                  </label>
+                ))}
+              </div>
+              <span className="xs muted">
+                Sin marcar ninguno, Athena responde todos los chats de la línea. Si marcas algunos, Athena responde <strong>solo los chats que llegan por el anuncio de esos productos</strong> y el resto se lo deja al vendedor en Pancake:
+                los de otros productos, los que llegan sin anuncio y los de un anuncio que no esté asignado. Los anuncios se asignan en Catálogo y respuestas → Anuncios.
+              </span>
+            </div>
+          )}
         </fieldset>
         {line?.webhookUrl && (
           <div className="field">

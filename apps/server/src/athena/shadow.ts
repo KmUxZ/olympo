@@ -18,7 +18,7 @@ export const NEW_SESSION_MS = 24 * 60 * 60_000;
 /** En una sola pasada se preparan como mucho estas respuestas por conversación (la primera lectura puede traer varios turnos). */
 const MAX_TURNS_PER_RUN = 3;
 
-interface ShadowRow { /** Identificador de la línea. */ id: string; name: string; company_id: string; pancake_page_id: string; pancake_token: string; shadow_since: Date; shadow_cursor: Date | null; shadow_daily_limit: number; live_enabled: boolean; live_since: Date | null; live_from: string; live_to: string; timezone: string; /** Atiende también los chats que ya respondió alguien del equipo desde Pancake. */ live_over_staff: boolean; /** Línea de despachos: no se atiende a quien tiene un pedido en curso en Hermes. */ skip_hermes: boolean; /** Cuándo llegó el último aviso de Pancake para esta línea. */ webhook_at: Date | null; /** La línea solo se lee para anotar anuncios: sin IA y sin guardar conversaciones. */ collect_only: boolean; /** Etiqueta de Pancake con la que Athena no responde («venta»). Vacío = apagado. */ quiet_tag: string; /** Chats en paralelo que fijó la plataforma para la empresa. Vacío = el valor por defecto. */ chats?: string | null }
+interface ShadowRow { /** Productos que Athena atiende en esta línea; vacío = todos. */ only_products?: string[]; /** Identificador de la línea. */ id: string; name: string; company_id: string; pancake_page_id: string; pancake_token: string; shadow_since: Date; shadow_cursor: Date | null; shadow_daily_limit: number; live_enabled: boolean; live_since: Date | null; live_from: string; live_to: string; timezone: string; /** Atiende también los chats que ya respondió alguien del equipo desde Pancake. */ live_over_staff: boolean; /** Línea de despachos: no se atiende a quien tiene un pedido en curso en Hermes. */ skip_hermes: boolean; /** Cuándo llegó el último aviso de Pancake para esta línea. */ webhook_at: Date | null; /** La línea solo se lee para anotar anuncios: sin IA y sin guardar conversaciones. */ collect_only: boolean; /** Etiqueta de Pancake con la que Athena no responde («venta»). Vacío = apagado. */ quiet_tag: string; /** Chats en paralelo que fijó la plataforma para la empresa. Vacío = el valor por defecto. */ chats?: string | null }
 
 /** ¿Está la hora local dentro del horario en que Athena toma conversaciones nuevas? Vacío = todo el día; «22:00 a 06:00» cruza la medianoche. */
 export function inLiveWindow(from: string, to: string, timezone: string, at = new Date()): boolean {
@@ -30,7 +30,7 @@ export function inLiveWindow(from: string, to: string, timezone: string, at = ne
   return a < b ? now >= a && now < b : now >= a || now < b;
 }
 
-const LINE_SELECT = `SELECT l.id, l.name, l.company_id, l.pancake_page_id, l.pancake_token, l.shadow_since, l.shadow_cursor, l.shadow_daily_limit, l.live_enabled, l.live_since, l.live_from, l.live_to, l.live_over_staff, l.skip_hermes, l.webhook_at, l.quiet_tag, c.plan_limits->>'athenaChats' AS chats, (l.ads_only AND NOT l.shadow_enabled) AS collect_only, c.timezone
+const LINE_SELECT = `SELECT l.id, l.name, l.company_id, l.pancake_page_id, l.pancake_token, l.shadow_since, l.shadow_cursor, l.shadow_daily_limit, l.live_enabled, l.live_since, l.live_from, l.live_to, l.live_over_staff, l.skip_hermes, l.webhook_at, l.quiet_tag, c.plan_limits->>'athenaChats' AS chats, l.live_products AS only_products, (l.ads_only AND NOT l.shadow_enabled) AS collect_only, c.timezone
        FROM athena_lines l JOIN core_companies c ON c.id = l.company_id
       WHERE (l.shadow_enabled OR l.ads_only) AND l.shadow_since IS NOT NULL AND l.pancake_token IS NOT NULL AND l.pancake_page_id <> '' AND c.status = 'active' AND c.products ? 'athena'`;
 
@@ -378,6 +378,12 @@ async function applyQuiet(s: ShadowRow, conv: engine.Conversation, q: Quiet): Pr
   if (!had) await engine.addMessage(conv, 'sistema', note, '', q.meta);
 }
 
+/** ¿Ese anuncio es de uno de los productos que Athena atiende en esta línea? Sin anuncio no se sabe el producto: no. */
+async function pickedAd(s: ShadowRow, adLink: string): Promise<boolean> {
+  if (!adLink) return false;
+  return (await db.query(`SELECT 1 FROM athena_products p WHERE p.company_id = $1 AND p.active AND p.ad_links ? $2 AND p.id::text = ANY($3::text[]) LIMIT 1`, [s.company_id, adLink, s.only_products])).rows.length > 0;
+}
+
 async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string, adopting = false, knownTags?: string[]): Promise<number | null> {
   if (s.collect_only && !adopting) return collectAds(s, ch, externalId);
   if (!adopting && (await isTeamPhone(s.company_id, externalId))) return null;
@@ -401,6 +407,10 @@ async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string, ado
   }
   const returning = session.length < dated.length;
   const first = session[0]?.at;
+  // Línea que solo atiende ciertos productos: Athena toma el chat si llegó por el anuncio de uno de ellos. Los demás son del vendedor.
+  const restricted = !adopting && Boolean(s.only_products?.length);
+  const sessionAd = restricted ? ([...session].reverse().find((m) => m.sender === 'cliente' && m.adLink)?.adLink ?? '') : '';
+  const picked = !restricted || (await pickedAd(s, sessionAd || (returning ? '' : conv?.ad_link ?? '')));
   // ¿La atiende Athena en vivo? Las que empezaron con el modo en vivo encendido y dentro del horario; y las que estaban
   // esperando desde hace poco sin que nadie del equipo hubiera respondido.
   // Con la opción encendida, que alguien del equipo ya haya respondido no impide que Athena la atienda.
@@ -416,7 +426,7 @@ async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string, ado
   const waiting = Boolean(lastMessage) && lastMessage!.sender === 'cliente' && Date.now() - lastMessage!.at!.getTime() <= LIVE_BACKLOG_MS + 30 * 60_000;
   // Chat con la etiqueta de venta en Pancake: Athena no responde; solo revisa si es un reclamo.
   const quiet = adopting ? null : await quietVerdict(s, ch, externalId, conv, dated, knownTags);
-  if (!quiet && !adopting && !ofHermes && s.live_enabled && s.live_over_staff && waiting && (!conv || conv.is_shadow) && inLiveWindow(s.live_from, s.live_to, s.timezone, lastMessage!.at!)) {
+  if (!quiet && picked && !adopting && !ofHermes && s.live_enabled && s.live_over_staff && waiting && (!conv || conv.is_shadow) && inLiveWindow(s.live_from, s.live_to, s.timezone, lastMessage!.at!)) {
     conv = await makeLive(s.company_id, externalId, conv, s.id);
     await noteAd(s, conv, dated);
     await engine.addMessage(conv, 'sistema', 'El cliente estaba esperando respuesta: Athena toma este chat (está encendido que atienda todos los chats de la línea).');
@@ -424,7 +434,7 @@ async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string, ado
     const from = new Date(conv.live_from!).getTime();
     return ingestLive(s, conv, dated.filter((m) => m.at!.getTime() >= from), true);
   }
-  if (!quiet && conv?.is_shadow && live && untouched) {
+  if (!quiet && picked && conv?.is_shadow && live && untouched) {
     // Estaba en sombra esperando respuesta: pasa a en vivo. Lo que Athena «habría dicho» nunca se envió, así que se quita.
     const today = (await db.query(`SELECT count(*)::int AS n FROM athena_conversations WHERE company_id = $1 AND line_id = $2 AND is_live AND created_at >= date_trunc('day', now())`, [s.company_id, s.id])).rows[0].n;
     if (today < s.shadow_daily_limit) {
@@ -439,6 +449,8 @@ async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string, ado
     conv = await makeLive(s.company_id, externalId, undefined, s.id);
     await db.query(`UPDATE athena_conversations SET quiet_at = now() WHERE id = $1`, [conv.id]);
   }
+  // Un chat de otro producto (o sin anuncio) no se guarda ni gasta IA: lo atiende el vendedor en Pancake.
+  if (!conv && !picked) return null;
   if (!conv) {
     // En sombra, solo conversaciones que empezaron con la sombra ya activa: en una a medias, Athena no tendría el contexto.
     if (!first || !oldest || (!live && oldest.getTime() < s.shadow_since.getTime())) {
@@ -459,15 +471,22 @@ async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string, ado
   if (conv.is_live) {
     // Un cliente que Athena ya había atendido vuelve después de más de un día: se le atiende como conversación nueva,
     // aunque la anterior hubiera quedado con una persona. Si trae un reclamo, Athena lo vuelve a pasar.
-    if (!quiet && !adopting && returning && live && untouched && first && (!conv.live_from || first.getTime() - 1000 > new Date(conv.live_from).getTime())) {
+    if (!quiet && picked && !adopting && returning && live && untouched && first && (!conv.live_from || first.getTime() - 1000 > new Date(conv.live_from).getTime())) {
       conv = (await db.query<engine.Conversation>(
         `UPDATE athena_conversations SET status = 'bot', attention = false, handoff_reason = '', taken_by = '', draft = '{}'::jsonb, order_code = '', order_id = NULL, live_from = $2 WHERE id = $1 RETURNING *`,
         [conv.id, new Date(first.getTime() - 1000)],
       )).rows[0];
       await engine.addMessage(conv, 'sistema', 'El cliente volvió a escribir después de más de un día: Athena lo atiende como conversación nueva.');
     }
+    // Un chat que Athena ya llevaba y ahora llega por otro producto (o vuelve otro día sin anuncio): se lo deja al equipo.
+    const dropped = !picked && (Boolean(sessionAd) || (returning && Boolean(first) && (!conv.live_from || first!.getTime() - 1000 > new Date(conv.live_from).getTime())));
+    if (dropped && waiting && conv.status === 'bot') {
+      await db.query(`UPDATE athena_conversations SET status = 'humano', attention = true, handoff_reason = $2, hold_until = NULL WHERE id = $1 AND status = 'bot'`, [conv.id, 'Llegó por un producto que Athena no atiende en esta línea']);
+      conv.status = 'humano';
+      await engine.addMessage(conv, 'sistema', 'El cliente llegó por un producto que Athena no atiende en esta línea: Athena no responde y el chat queda para el equipo.');
+    }
     const from = conv.live_from ? new Date(conv.live_from).getTime() : 0;
-    const made = await ingestLive(s, conv, dated.filter((m) => m.at!.getTime() >= from), adopting, Boolean(quiet));
+    const made = await ingestLive(s, conv, dated.filter((m) => m.at!.getTime() >= from), adopting, Boolean(quiet) || dropped);
     if (quiet) await applyQuiet(s, conv, quiet);
     return made;
   }

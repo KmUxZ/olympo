@@ -211,6 +211,7 @@ export function athenaRoutes(app: FastifyInstance): void {
     const { id } = parse(idParam, req.params);
     const r = await db.query(`DELETE FROM athena_products WHERE id = $1 AND company_id = $2 RETURNING name`, [id, req.ctx.companyId]);
     if (!r.rows.length) throw notFound('Producto no encontrado.');
+    await db.query(`UPDATE athena_lines SET live_products = live_products - $2::text WHERE company_id = $1 AND live_products ? $2::text`, [req.ctx.companyId, id]);
     await auditBy(req.ctx, { action: 'athena.producto_eliminado', entityType: 'producto', entityId: id, summary: `Quitó «${r.rows[0].name}» del catálogo de Athena` });
     return { ok: true };
   });
@@ -398,13 +399,13 @@ export function athenaRoutes(app: FastifyInstance): void {
   // Cada línea es una página de Pancake con su conexión, su modo (sombra o en vivo) y lo que vende.
   const LINE_STATE = `SELECT l.id, l.name, l.pancake_page_id AS "pageId", (l.pancake_token IS NOT NULL) AS "hasToken", l.shadow_enabled AS enabled, l.shadow_since AS since, l.shadow_checked_at AS "checkedAt",
               l.shadow_status AS status, l.shadow_daily_limit AS "dailyLimit", l.live_enabled AS "liveEnabled", l.live_over_staff AS "liveOverStaff", l.live_since AS "liveSince", l.live_from AS "liveFrom", l.live_to AS "liveTo",
-              l.welcome_message AS "welcomeMessage", l.form_page AS "formPage", l.form_pages AS "formPages", l.skip_hermes AS "skipHermes", l.quiet_tag AS "quietTag", l.ads_only AS "adsOnly", (SELECT count(DISTINCT a.chat_key)::int FROM athena_ad_sightings a WHERE a.line_id = l.id) AS "adChats", l.webhook_key AS "webhookKey", l.webhook_at AS "webhookAt",
+              l.welcome_message AS "welcomeMessage", l.form_page AS "formPage", l.form_pages AS "formPages", l.skip_hermes AS "skipHermes", l.quiet_tag AS "quietTag", l.live_products AS "onlyProducts", l.ads_only AS "adsOnly", (SELECT count(DISTINCT a.chat_key)::int FROM athena_ad_sightings a WHERE a.line_id = l.id) AS "adChats", l.webhook_key AS "webhookKey", l.webhook_at AS "webhookAt",
               (SELECT count(*)::int FROM athena_conversations c WHERE c.line_id = l.id AND c.is_live AND c.created_at >= date_trunc('day', now())) AS "liveToday",
               (SELECT count(*)::int FROM athena_conversations c WHERE c.line_id = l.id AND c.is_live) AS "liveTotal",
               (SELECT count(*)::int FROM athena_conversations c WHERE c.line_id = l.id AND c.is_shadow AND c.created_at >= date_trunc('day', now())) AS today,
               (SELECT count(*)::int FROM athena_conversations c WHERE c.line_id = l.id AND c.is_shadow) AS total
          FROM athena_lines l`;
-  const EMPTY_LINE = { id: null, name: '', pageId: '', hasToken: false, enabled: false, since: null, checkedAt: null, status: '', dailyLimit: 50, today: 0, total: 0, liveEnabled: false, liveOverStaff: false, liveSince: null, liveFrom: '', liveTo: '', liveToday: 0, liveTotal: 0, welcomeMessage: '', formPage: '', formPages: [], skipHermes: false, quietTag: '', adsOnly: false, adChats: 0 };
+  const EMPTY_LINE = { id: null, name: '', pageId: '', hasToken: false, enabled: false, since: null, checkedAt: null, status: '', dailyLimit: 50, today: 0, total: 0, liveEnabled: false, liveOverStaff: false, liveSince: null, liveFrom: '', liveTo: '', liveToday: 0, liveTotal: 0, welcomeMessage: '', formPage: '', formPages: [], skipHermes: false, quietTag: '', onlyProducts: [], adsOnly: false, adChats: 0 };
   /** La clave no sale: se entrega la dirección completa de avisos, y solo al administrador. */
   const publish = (rows: Record<string, unknown>[], admin = false) => rows.map(({ webhookKey, ...l }) => ({ ...l, webhookUrl: admin && webhookKey ? `${publicUrl()}/api/athena/webhook/pancake/${webhookKey}` : null }));
   const lineStates = async (companyId: string, admin = false) => publish((await db.query(`${LINE_STATE} WHERE l.company_id = $1 ORDER BY l.created_at`, [companyId])).rows, admin);
@@ -434,6 +435,8 @@ export function athenaRoutes(app: FastifyInstance): void {
     quietTag: z.string().trim().max(60).optional(),
     /** Solo leer anuncios: anota de qué anuncio llega cada cliente, sin IA y sin guardar conversaciones. */
     adsOnly: z.boolean().optional(),
+    /** Productos que Athena atiende en esta línea (por el anuncio del chat). Vacío = todos. */
+    onlyProducts: z.array(z.string().uuid()).max(300).optional(),
   });
   interface LineRow { id: string; name: string; pancake_page_id: string; pancake_token: string | null; shadow_enabled: boolean; shadow_daily_limit: number; live_enabled: boolean; live_from: string; live_to: string; live_over_staff: boolean; welcome_message: string; form_page: string; skip_hermes: boolean; ads_only: boolean; form_pages: string[] }
 
@@ -487,6 +490,9 @@ export function athenaRoutes(app: FastifyInstance): void {
       )).rows[0].id;
     }
     if (b.quietTag !== undefined) await db.query(`UPDATE athena_lines SET quiet_tag = $3 WHERE id = $1 AND company_id = $2`, [id, ctx.companyId, b.quietTag]);
+    if (b.onlyProducts !== undefined) {
+      await db.query(`UPDATE athena_lines SET live_products = (SELECT coalesce(jsonb_agg(p.id::text), '[]'::jsonb) FROM athena_products p WHERE p.company_id = $2 AND p.id::text = ANY($3::text[])) WHERE id = $1 AND company_id = $2`, [id, ctx.companyId, b.onlyProducts]);
+    }
     if (liveOn || (live && b.overStaff)) shadow.forgetSkipped(ctx.companyId);
     const label = (b.name ?? prev?.name) || pageId;
     if (!prev) await auditBy(ctx, { action: 'athena.linea', entityType: 'empresa', entityId: ctx.companyId, summary: `Conectó la línea «${label}» en Athena` });
