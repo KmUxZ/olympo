@@ -4,6 +4,7 @@ import { db } from '../db/db.ts';
 import { decryptSecret } from '../core/secrets.ts';
 import { checkAddress } from './address.ts';
 import * as pancake from './pancake.ts';
+import { guideImage } from './guide-image.ts';
 import { randomBytes } from 'node:crypto';
 import { publicUrl } from '../argos/extension.routes.ts';
 
@@ -344,6 +345,9 @@ const withOptions = (msg: Outgoing) => (msg.buttons?.length ? `${msg.body}\n\nRe
  * En modo simulado solo queda registrado: sirve para probar todo el recorrido sin costo ni mensajes reales.
  * Por WhatsApp: dentro de las 24 horas desde el último mensaje del cliente va como texto; fuera de ellas, como plantilla aprobada.
  */
+/** WhatsApp solo deja escribir libremente (texto o fotos) si el cliente escribió hace menos de 24 horas. */
+const isWindowOpen = (o: Order) => Boolean(o.last_inbound_at) && Date.now() - new Date(o.last_inbound_at!).getTime() < WINDOW_MS;
+
 export async function send(o: Order, msg: Outgoing, sender = 'Hermes'): Promise<{ ok: boolean; error: string }> {
   const ch = await channelOf(o.company_id);
   let status = 'simulado';
@@ -352,7 +356,7 @@ export async function send(o: Order, msg: Outgoing, sender = 'Hermes'): Promise<
   let delivery: { mode: 'texto' | 'plantilla'; templateId?: string; params?: Record<string, string> } | null = null;
   let error = '';
   if (ch.driver !== 'simulado') {
-    const windowOpen = Boolean(o.last_inbound_at) && Date.now() - new Date(o.last_inbound_at!).getTime() < WINDOW_MS;
+    const windowOpen = isWindowOpen(o);
     const templateId = msg.params ? ch.templates[msg.template] : undefined;
     if (!ch.channel) {
       status = 'fallido';
@@ -413,7 +417,30 @@ export async function deliverQueued(): Promise<void> {
   }
 }
 
-async function deliverOne(m: { id: string; company_id: string; order_id: string | null; phone: string; body: string; delivery: { mode: string; templateId?: string; params?: Record<string, string> } | null; attempts: number }): Promise<void> {
+type Queued = { id: string; company_id: string; order_id: string | null; phone: string; body: string; delivery: { mode: string; templateId?: string; params?: Record<string, string>; link?: string } | null; attempts: number };
+
+/**
+ * La foto de la guía: se saca del PDF del operador y se manda como imagen.
+ * Si no se puede (el PDF no abre, la conversión falla, Pancake no la recibe), el cliente recibe el enlace, como antes.
+ */
+async function deliverGuidePhoto(ch: pancake.Channel, m: Queued): Promise<pancake.SendResult> {
+  const again = m.attempts + 1 < MAX_ATTEMPTS;
+  const img = m.order_id ? await guideImage(m.order_id) : { ok: false as const, retry: false, error: 'sin pedido' };
+  let why = img.ok ? '' : img.error;
+  if (img.ok) {
+    const res = await pancake.replyPhoto(ch, pancake.conversationId(ch.pageId, m.phone), img.mime, img.data);
+    if (res.ok || (res.retry && again)) return res;
+    why = res.error ?? 'Pancake no recibió la foto';
+  } else if (img.retry && again) return { ok: false, retry: true, error: img.error };
+  const link = m.delivery?.link ?? '';
+  if (!link) return { ok: false, error: why };
+  const text = `📄 Abre tu guía aquí: ${link}`;
+  const res = await pancake.sendText(ch, m.phone, text);
+  if (res.ok) await db.query(`UPDATE hermes_messages SET kind = 'texto', body = $2 WHERE id = $1`, [m.id, text]);
+  return res;
+}
+
+async function deliverOne(m: Queued): Promise<void> {
   // Se aparta el mensaje antes de enviarlo: si hay dos servidores a la vez (pasa unos minutos en cada despliegue), solo uno lo envía.
   const claim = await db.query(
     `UPDATE hermes_messages SET next_attempt_at = now() + interval '3 minutes' WHERE id = $1 AND status = 'en_cola' AND (next_attempt_at IS NULL OR next_attempt_at <= now()) RETURNING id`,
@@ -423,6 +450,7 @@ async function deliverOne(m: { id: string; company_id: string; order_id: string 
   const ch = await channelOf(m.company_id);
   let res: pancake.SendResult;
   if (ch.driver !== 'pancake' || !ch.channel) res = { ok: false, error: 'El canal de WhatsApp se desactivó antes de enviar este mensaje' };
+  else if (m.delivery?.mode === 'guia_foto') res = await deliverGuidePhoto(ch.channel, m);
   else if (m.delivery?.mode === 'plantilla' && m.delivery.templateId) res = await pancake.sendTemplate(ch.channel, m.phone, m.delivery.templateId, m.delivery.params ?? {});
   else res = await pancake.sendText(ch.channel, m.phone, m.body);
 
@@ -536,8 +564,17 @@ export async function dispatch(o: Order, data: { carrier: string; trackingNumber
   await patch(o, { status: 'despachado', awaiting: null, carrier: data.carrier, tracking_number: data.trackingNumber, tracking_url: data.trackingUrl, dispatched_at: new Date().toISOString() });
   await logEvent(o, 'despachado', `${data.carrier} · guía ${data.trackingNumber}`, actor);
   const link = await guideLink(o);
-  const { templates } = await channelOf(o.company_id);
-  await send(o, MESSAGES.guia(o, link, Boolean(link && templates.hermes_guia_pdf)));
+  const ch = await channelOf(o.company_id);
+  // Si el cliente escribió hace poco, la guía le llega como foto en el chat en vez del enlace. HERMES_GUIDE_PHOTO=0 lo apaga.
+  const photo = Boolean(link) && ch.driver === 'pancake' && Boolean(ch.channel) && isWindowOpen(o) && process.env.HERMES_GUIDE_PHOTO !== '0';
+  await send(o, MESSAGES.guia(o, photo ? '' : link, Boolean(!photo && link && ch.templates.hermes_guia_pdf)));
+  if (!photo) return;
+  await db.query(
+    `INSERT INTO hermes_messages (company_id, order_id, phone, direction, kind, template, body, buttons, status, sender, delivery)
+     VALUES ($1, $2, $3, 'out', 'foto', '', '📄 Foto de la guía', '[]'::jsonb, 'en_cola', 'Hermes', $4::jsonb)`,
+    [o.company_id, o.id, o.phone, JSON.stringify({ mode: 'guia_foto', link })],
+  );
+  setImmediate(() => void deliverQueued().catch(() => {}));
 }
 
 export async function outForDelivery(o: Order, actor: string): Promise<void> {

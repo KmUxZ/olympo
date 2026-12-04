@@ -1,0 +1,35 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 288 432] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>
+endobj
+4 0 obj
+<< /Length 284 >>
+stream
+BT /F1 22 Tf 20 400 Td (GUIA DE PRUEBA 240091010) Tj ET
+BT /F1 12 Tf 20 370 Td (Destinatario: Cliente de prueba - Cali) Tj ET
+0 0 0 rg 20 200 4 120 re f 28 200 2 120 re f 34 200 6 120 re f 44 200 2 120 re f 50 200 4 120 re f 60 200 8 120 re f 72 200 2 120 re f
+2 w 10 10 268 412 re S
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000241 00000 n 
+0000000575 00000 n 
+trailer
+<< /Size 6 /Root 1 0 R >>
+startxref
+645
+%%EOF

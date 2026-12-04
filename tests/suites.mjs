@@ -28,6 +28,7 @@ export const SUITES = [
   { name: 'operadores', kind: 'api', file: 'operators.mjs', what: 'Operadores logísticos y subida de guías' },
   { name: 'hoko', kind: 'api', file: 'hoko.mjs', what: 'Avisos de guía de Hoko' },
   { name: 'guia-pdf', kind: 'api', file: 'pdf.mjs', what: 'Enlace al PDF de la guía y cuenta de Hoko' },
+  { name: 'guia-foto', kind: 'api', file: 'guia-foto.mjs', what: 'La guía llega como foto en el chat; si no se puede, llega el enlace', env: { HOKO_PDF_TEST_ORIGIN: 'http://127.0.0.1:4191' } },
   { name: 'oficina', kind: 'api', file: 'office2.mjs', what: 'Bandeja de pedidos en oficina' },
   { name: 'descarga-hoko', kind: 'api', file: 'export.mjs', what: 'Archivo de carga masiva para Hoko' },
   { name: 'pancake', kind: 'api', file: 'pancake2.mjs', what: 'WhatsApp por Pancake: cola, plantillas, lectura de respuestas' },
