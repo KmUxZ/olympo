@@ -34,7 +34,7 @@ const admB = await login('admin@b.test', passB), venB = await login('vende@b.tes
 check('P0', 'las seis sesiones de prueba abren', [adm, sup, v1, v2, admB, venB].every(Boolean), [adm, sup, v1, v2, admB, venB].map(Boolean));
 
 // ── A. Sin sesión ──
-const PUBLIC = new Set(['/api/auth/login', '/api/health', '/api/hermes/webhook/pancake/:key', '/api/hermes/webhook/hoko/:key', '/api/athena/webhook/pancake/:key', '/g/:token']);
+const PUBLIC = new Set(['/api/auth/login', '/api/health', '/api/hermes/webhook/pancake/:key', '/api/hermes/webhook/hoko/:key', '/api/athena/webhook/pancake/:key', '/g/:token', '/g/:token/foto.jpg', '/g/muestra/foto.jpg']);
 const open = [];
 for (const r of routes) {
   if (PUBLIC.has(r.path)) continue;

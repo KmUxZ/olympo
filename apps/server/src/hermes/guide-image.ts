@@ -85,8 +85,43 @@ const oneAtATime = <T>(task: () => Promise<T>): Promise<T> => {
   return run;
 };
 
+// Las últimas imágenes se guardan un rato: la plantilla con foto se prepara primero y WhatsApp la pide enseguida por su dirección.
+const recent = new Map<string, { at: number; data: string }>();
+const RECENT_MS = 20 * 60_000;
+const RECENT_MAX = 40;
+
 /** La imagen de la guía de un pedido. No lanza: explica por qué no se pudo. */
 export async function guideImage(orderId: string): Promise<GuideImage> {
+  const kept = recent.get(orderId);
+  if (kept && Date.now() - kept.at < RECENT_MS) return { ok: true, mime: 'image/jpeg', data: kept.data };
+  const out = await freshImage(orderId);
+  if (out.ok) {
+    recent.delete(orderId);
+    recent.set(orderId, { at: Date.now(), data: out.data });
+    for (const key of recent.keys()) { if (recent.size <= RECENT_MAX) break; recent.delete(key); }
+  }
+  return out;
+}
+
+/** Imagen de ejemplo para probar la plantilla con foto: una hoja en blanco que dice que es una muestra. */
+export async function sampleImage(): Promise<Buffer> {
+  const { createCanvas } = await import('@napi-rs/canvas');
+  const canvas = createCanvas(800, 1000);
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, 800, 1000);
+  ctx.strokeStyle = '#141a26';
+  ctx.lineWidth = 6;
+  ctx.strokeRect(30, 30, 740, 940);
+  ctx.fillStyle = '#141a26';
+  ctx.font = 'bold 54px sans-serif';
+  ctx.fillText('Guía de ejemplo', 80, 160);
+  ctx.font = '34px sans-serif';
+  ctx.fillText('Aquí va la foto de la guía del pedido.', 80, 240);
+  return canvas.toBuffer('image/jpeg', 80);
+}
+
+async function freshImage(orderId: string): Promise<GuideImage> {
   const o = (await db.query(
     `SELECT o.id, o.operator_id, o.operator_ref, o.guide_pdf_url, o.guide_pdf_at, (op.api_password IS NOT NULL) AS connected
        FROM hermes_orders o LEFT JOIN hermes_operators op ON op.id = o.operator_id WHERE o.id = $1`,

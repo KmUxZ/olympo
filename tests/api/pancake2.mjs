@@ -58,7 +58,7 @@ try {
   const adm = await login('admin@demo.olympo.test'), sup = await login('supervisora@demo.olympo.test');
   const poll = () => call('POST', '/api/hermes/channel/poll', adm, {});
   let r = await call('GET', '/api/hermes/channel', adm);
-  check('al empezar: modo simulado, sin conectar y con el catálogo de 11 plantillas', r.status === 200 && r.json.driver === 'simulado' && !r.json.hasToken && r.json.catalog.length === 12 && r.json.missing.length === 5, r.json);
+  check('al empezar: modo simulado, sin conectar y con el catálogo completo de plantillas', r.status === 200 && r.json.driver === 'simulado' && !r.json.hasToken && r.json.catalog.length === 13 && r.json.missing.length === 5, r.json);
   check('la supervisora no ve la conexión del canal', (await call('GET', '/api/hermes/channel', sup)).status === 403);
   check('no se puede activar sin conectar', (await call('POST', '/api/hermes/channel/activate', adm, { active: true })).json.error?.code === 'canal_incompleto');
   r = await call('PUT', '/api/hermes/channel', adm, { pageId: PAGE, token: 'token-equivocado-123', templates: {} });

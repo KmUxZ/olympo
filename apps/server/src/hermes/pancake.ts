@@ -65,8 +65,9 @@ async function post(ch: Channel, conversation: string, body: unknown): Promise<S
 
 export const sendText = (ch: Channel, phone: string, message: string) => post(ch, conversationId(ch.pageId, phone), { action: 'reply_inbox', message });
 
-export const sendTemplate = (ch: Channel, phone: string, templateId: string, params: Record<string, string>) =>
-  post(ch, conversationId(ch.pageId, phone), { action: 'reply_inbox', template_id: templateId, template_params: { BODY_PARAMS: params } });
+/** `image`: dirección pública de la imagen del encabezado, para las plantillas que llevan una. */
+export const sendTemplate = (ch: Channel, phone: string, templateId: string, params: Record<string, string>, image = '') =>
+  post(ch, conversationId(ch.pageId, phone), { action: 'reply_inbox', template_id: templateId, template_params: { ...(image ? { HEADER_PARAMS: { IMAGE: { url: image } } } : {}), BODY_PARAMS: params } });
 
 /** Responde con texto en una conversación, por su identificador de Pancake. */
 export const replyText = (ch: Channel, conversation: string, message: string) => post(ch, conversation, { action: 'reply_inbox', message });

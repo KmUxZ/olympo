@@ -48,6 +48,10 @@ interface Outgoing {
   buttons?: { label: string; payload: string }[];
   /** Variables de la plantilla de WhatsApp. Solo las tienen los avisos que pueden salir sin que el cliente haya escrito antes. */
   params?: Record<string, string>;
+  /** Dirección pública de la imagen del encabezado, cuando la plantilla lleva una. */
+  image?: string;
+  /** Qué mandar si la plantilla con imagen no sale (la foto no se pudo sacar o WhatsApp no la recibió). */
+  fallback?: Outgoing;
 }
 
 const money = (n: number) => `$${n.toLocaleString('es-CO')}`;
@@ -108,6 +112,12 @@ export const TEMPLATES: { key: string; title: string; required: boolean; when: s
     text: '¡Buenas noticias! 📦 Tu pedido {{order_code}} ya va en camino.\n\n🚚 Transportadora: {{carrier}}\n🔢 Guía: {{tracking_number}}\n📄 Ábrela aquí: {{guide_url}}\n\nTe aviso apenas salga a reparto.',
     buttons: [],
     sample: { order_code: 'H-000123', carrier: 'Interrapidísimo', tracking_number: '240012345678', guide_url: `${publicUrl()}/g/Ab3xK9pQ2mZt7LwD` },
+  },
+  {
+    key: 'hermes_guia_foto', title: 'Pedido despachado, con la foto de la guía', required: false, when: 'Al despachar, cuando el operador tiene su cuenta conectada. El cliente recibe la foto de la guía arriba del mensaje. Al crearla en Meta ponle encabezado de tipo imagen (sube cualquier foto de una guía como muestra). Si está aprobada, se usa en lugar de las otras dos de despacho.',
+    text: '¡Buenas noticias! 📦 Tu pedido {{order_code}} ya va en camino.\n\n🚚 Transportadora: {{carrier}}\n🔢 Guía: {{tracking_number}}\n\nTe aviso apenas salga a reparto.',
+    buttons: [],
+    sample: { order_code: 'H-000123', carrier: 'Interrapidísimo', tracking_number: '240012345678' },
   },
   {
     key: 'hermes_novedad', title: 'Novedad de entrega', required: true, when: 'Cuando la transportadora reporta un problema.',
@@ -353,7 +363,7 @@ export async function send(o: Order, msg: Outgoing, sender = 'Hermes'): Promise<
   let status = 'simulado';
   let kind = msg.template ? 'plantilla' : 'texto';
   let body = msg.body;
-  let delivery: { mode: 'texto' | 'plantilla'; templateId?: string; params?: Record<string, string> } | null = null;
+  let delivery: { mode: 'texto' | 'plantilla'; templateId?: string; params?: Record<string, string>; image?: string; fallback?: { template: string; templateId: string; params: Record<string, string> } } | null = null;
   let error = '';
   if (ch.driver !== 'simulado') {
     const windowOpen = isWindowOpen(o);
@@ -368,9 +378,14 @@ export async function send(o: Order, msg: Outgoing, sender = 'Hermes'): Promise<
       delivery = { mode: 'texto' };
     } else if (templateId && msg.params) {
       kind = 'plantilla';
-      body = renderTemplate(msg.template, msg.params);
+      body = `${msg.image ? '🖼️ Foto de la guía\n\n' : ''}${renderTemplate(msg.template, msg.params)}`;
       status = 'en_cola';
       delivery = { mode: 'plantilla', templateId, params: msg.params };
+      if (msg.image) {
+        delivery.image = msg.image;
+        const fb = msg.fallback;
+        if (fb?.params && ch.templates[fb.template]) delivery.fallback = { template: fb.template, templateId: ch.templates[fb.template], params: fb.params };
+      }
     } else if (msg.params && !TEMPLATES.find((t) => t.key === msg.template)?.required) {
       // Aviso de cortesía sin plantilla: no se envía y no es motivo para molestar a nadie.
       status = 'omitido';
@@ -417,7 +432,7 @@ export async function deliverQueued(): Promise<void> {
   }
 }
 
-type Queued = { id: string; company_id: string; order_id: string | null; phone: string; body: string; delivery: { mode: string; templateId?: string; params?: Record<string, string>; link?: string } | null; attempts: number };
+type Queued = { id: string; company_id: string; order_id: string | null; phone: string; body: string; delivery: { mode: string; templateId?: string; params?: Record<string, string>; link?: string; image?: string; fallback?: { template: string; templateId: string; params: Record<string, string> } } | null; attempts: number };
 
 /**
  * La foto de la guía: se saca del PDF del operador y se manda como imagen.
@@ -440,6 +455,26 @@ async function deliverGuidePhoto(ch: pancake.Channel, m: Queued): Promise<pancak
   return res;
 }
 
+/**
+ * La plantilla de despacho con la foto de la guía arriba. Primero se saca la foto (WhatsApp la pide enseguida por su dirección);
+ * si no se puede o WhatsApp no la recibe, sale la plantilla de despacho de siempre.
+ */
+async function deliverPhotoTemplate(ch: pancake.Channel, m: Queued): Promise<pancake.SendResult> {
+  const d = m.delivery!;
+  const again = m.attempts + 1 < MAX_ATTEMPTS;
+  const img = m.order_id ? await guideImage(m.order_id) : { ok: false as const, retry: false, error: 'sin pedido' };
+  let why = img.ok ? '' : img.error;
+  if (img.ok) {
+    const res = await pancake.sendTemplate(ch, m.phone, d.templateId!, d.params ?? {}, d.image);
+    if (res.ok || (res.retry && again)) return res;
+    why = res.error ?? 'WhatsApp no recibió la plantilla con foto';
+  } else if (img.retry && again) return { ok: false, retry: true, error: img.error };
+  if (!d.fallback) return { ok: false, error: why };
+  const res = await pancake.sendTemplate(ch, m.phone, d.fallback.templateId, d.fallback.params);
+  if (res.ok) await db.query(`UPDATE hermes_messages SET template = $2, body = $3 WHERE id = $1`, [m.id, d.fallback.template, renderTemplate(d.fallback.template, d.fallback.params)]);
+  return res;
+}
+
 async function deliverOne(m: Queued): Promise<void> {
   // Se aparta el mensaje antes de enviarlo: si hay dos servidores a la vez (pasa unos minutos en cada despliegue), solo uno lo envía.
   const claim = await db.query(
@@ -451,6 +486,7 @@ async function deliverOne(m: Queued): Promise<void> {
   let res: pancake.SendResult;
   if (ch.driver !== 'pancake' || !ch.channel) res = { ok: false, error: 'El canal de WhatsApp se desactivó antes de enviar este mensaje' };
   else if (m.delivery?.mode === 'guia_foto') res = await deliverGuidePhoto(ch.channel, m);
+  else if (m.delivery?.mode === 'plantilla' && m.delivery.templateId && m.delivery.image) res = await deliverPhotoTemplate(ch.channel, m);
   else if (m.delivery?.mode === 'plantilla' && m.delivery.templateId) res = await pancake.sendTemplate(ch.channel, m.phone, m.delivery.templateId, m.delivery.params ?? {});
   else res = await pancake.sendText(ch.channel, m.phone, m.body);
 
@@ -567,7 +603,10 @@ export async function dispatch(o: Order, data: { carrier: string; trackingNumber
   const ch = await channelOf(o.company_id);
   // Si el cliente escribió hace poco, la guía le llega como foto en el chat en vez del enlace. HERMES_GUIDE_PHOTO=0 lo apaga.
   const photo = Boolean(link) && ch.driver === 'pancake' && Boolean(ch.channel) && isWindowOpen(o) && process.env.HERMES_GUIDE_PHOTO !== '0';
-  await send(o, MESSAGES.guia(o, photo ? '' : link, Boolean(!photo && link && ch.templates.hermes_guia_pdf)));
+  const usual = MESSAGES.guia(o, photo ? '' : link, Boolean(!photo && link && ch.templates.hermes_guia_pdf));
+  // Si el cliente no ha escrito, WhatsApp solo deja mandar plantillas: la foto va arriba de la plantilla que la lleva, si la empresa la tiene aprobada.
+  const withPhoto = !photo && Boolean(link) && ch.driver === 'pancake' && Boolean(ch.channel) && !isWindowOpen(o) && Boolean(ch.templates.hermes_guia_foto) && process.env.HERMES_GUIDE_PHOTO !== '0';
+  await send(o, withPhoto ? { ...MESSAGES.guia(o), template: 'hermes_guia_foto', image: `${link}/foto.jpg`, fallback: usual } : usual);
   if (!photo) return;
   await db.query(
     `INSERT INTO hermes_messages (company_id, order_id, phone, direction, kind, template, body, buttons, status, sender, delivery)

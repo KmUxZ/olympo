@@ -3,6 +3,7 @@
 import type { FastifyInstance } from 'fastify';
 import { db } from '../db/db.ts';
 import { describeHokoError, guidePdf, HokoError } from './hoko-api.ts';
+import { guideImage, sampleImage } from './guide-image.ts';
 
 /** El enlace del PDF que da el operador caduca a los 7 días: se reutiliza hasta 5 y después se pide uno nuevo. */
 const PDF_MAX_AGE_MS = 5 * 86_400_000;
@@ -25,6 +26,24 @@ export function isOperatorPdf(url: unknown): url is string {
 const page = (title: string, text: string) => `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><style>body{font-family:system-ui,sans-serif;margin:0;display:grid;place-items:center;min-height:100vh;background:#f5f6f8;color:#141a26}main{max-width:420px;margin:16px;padding:24px;background:#fff;border:1px solid #dfe3ea;border-radius:14px}h1{font-size:1.25rem;margin:0 0 8px}p{margin:0;color:#5d6677;line-height:1.5}</style></head><body><main><h1>${title}</h1><p>${text}</p></main></body></html>`;
 
 export function trackRoutes(app: FastifyInstance): void {
+  /** Imagen de muestra, para el envío de prueba de la plantilla con foto. */
+  app.get('/g/muestra/foto.jpg', async (_req, reply) => reply.header('content-type', 'image/jpeg').header('cache-control', 'public, max-age=3600').send(await sampleImage()));
+
+  /** La guía del pedido como foto. La pide WhatsApp para ponerla arriba del mensaje de despacho. */
+  app.get('/g/:token/foto.jpg', async (req, reply) => {
+    const token = String((req.params as { token?: string }).token ?? '');
+    const none = (status: number) => reply.status(status).header('cache-control', 'no-store').send('');
+    if (!/^[A-Za-z0-9_-]{12,40}$/.test(token)) return none(404);
+    const o = (await db.query<{ id: string }>(
+      `SELECT o.id FROM hermes_orders o JOIN core_companies c ON c.id = o.company_id WHERE o.track_token = $1 AND c.status = 'active' AND c.products ? 'hermes'`,
+      [token],
+    )).rows[0];
+    if (!o) return none(404);
+    const img = await guideImage(o.id);
+    if (!img.ok) return none(img.retry ? 503 : 404);
+    return reply.header('content-type', 'image/jpeg').header('cache-control', 'private, max-age=600').send(Buffer.from(img.data, 'base64'));
+  });
+
   /** Abre el PDF de la guía del pedido: consulta el enlace vigente al operador y redirige a él. */
   app.get('/g/:token', async (req, reply) => {
     const token = String((req.params as { token?: string }).token ?? '');

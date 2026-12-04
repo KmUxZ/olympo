@@ -99,7 +99,7 @@ export function channelRoutes(app: FastifyInstance): void {
     if (!id) throw badRequest(`Primero guarda el identificador de la plantilla «${t.title}».`, 'sin_plantilla');
     const phone = bot.normalizePhone(b.phone);
     if (!/^\d{10,15}$/.test(phone)) throw badRequest('El número no es válido. Escríbelo con indicativo, por ejemplo 573001234567.');
-    const res = await pancake.sendTemplate(ch.channel, phone, id, t.sample);
+    const res = await pancake.sendTemplate(ch.channel, phone, id, t.sample, t.key === 'hermes_guia_foto' ? `${publicUrl()}/g/muestra/foto.jpg` : '');
     await auditBy(ctx, { action: 'hermes.canal_prueba', entityType: 'empresa', entityId: ctx.companyId, summary: `Envió una prueba de la plantilla «${t.title}» (${res.ok ? 'enviada' : 'falló'})`, metadata: { plantilla: t.key, terminaEn: phone.slice(-4) } });
     if (!res.ok) throw badRequest(`${res.error}. Revisa que el identificador sea el de la plantilla aprobada y que sus variables se llamen igual que en el texto.`, 'prueba_fallida');
     return { ok: true, preview: bot.renderTemplate(t.key, t.sample) };

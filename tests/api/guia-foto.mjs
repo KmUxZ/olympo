@@ -11,7 +11,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (cond, ms = 8000) => { const end = Date.now() + ms; while (Date.now() < end) { if (await cond()) return true; await sleep(150); } return false; };
 
 // ── Hoko de mentira: la orden y su PDF ──
-const guides = { 9201: 'https://hoko.test/print-guide/9201/0/aaa', 9202: 'https://sitio-malo.example/guia.pdf', 9203: 'https://hoko.test/print-guide/9203/0/ccc' };
+const guides = { 9201: 'https://hoko.test/print-guide/9201/0/aaa', 9202: 'https://sitio-malo.example/guia.pdf', 9203: 'https://hoko.test/print-guide/9203/0/ccc', 9204: 'https://hoko.test/print-guide/9204/0/ddd', 9205: 'https://sitio-malo.example/otra.pdf' };
 let pdfOpened = 0;
 const hoko = createServer((req, res) => {
   let body = '';
@@ -119,6 +119,35 @@ await guideReady(9203, '3005550003');
 check('sin ventana abierta sale la plantilla con el enlace', await until(() => to('3005550003').some((x) => x.template_id === 'tpl_guia_pdf' && /\/g\//.test(x.template_params?.BODY_PARAMS?.guide_url ?? ''))), to('3005550003'));
 await sleep(800);
 check('y no se intenta mandar foto', uploads.length === 1 && !to('3005550003').some((x) => Array.isArray(x.content_ids)), uploads.length);
+
+// ── Con la plantilla de la foto aprobada: quien no ha escrito recibe la foto arriba del mensaje ──
+const TEMPLATES = { hermes_confirmacion: 'tpl_conf', hermes_recordatorio: 'tpl_rec', hermes_guia: 'tpl_guia', hermes_guia_pdf: 'tpl_guia_pdf', hermes_novedad: 'tpl_nov', hermes_guia_foto: 'tpl_guia_foto' };
+r = await call('PUT', '/api/hermes/channel', adm, { pageId: PAGE, token: TOKEN, templates: TEMPLATES });
+await call('POST', '/api/hermes/channel/activate', adm, { active: true });
+check('la plantilla con foto aparece en la lista y se puede guardar', r.status === 200 && r.json.templates?.hermes_guia_foto === 'tpl_guia_foto' && r.json.catalog?.some((t) => t.key === 'hermes_guia_foto' && !t.required), r.json);
+const e = await order('Dani Plantilla Foto', '3005550004');
+const before = uploads.length;
+await guideReady(9204, '3005550004');
+check('sin ventana abierta sale la plantilla con la foto de la guía', await until(() => to('3005550004').some((x) => x.template_id === 'tpl_guia_foto')), to('3005550004'));
+const eSent = to('3005550004').find((x) => x.template_id === 'tpl_guia_foto');
+const imageUrl = eSent?.template_params?.HEADER_PARAMS?.IMAGE?.url ?? '';
+check('la foto va en el encabezado como una dirección pública y el texto lleva la guía', /\/g\/[A-Za-z0-9_-]{12,40}\/foto\.jpg$/.test(imageUrl) && eSent.template_params.BODY_PARAMS.tracking_number === '24009204' && !('guide_url' in eSent.template_params.BODY_PARAMS), eSent);
+check('es un solo mensaje y no se sube nada aparte', to('3005550004').filter((x) => String(x.template_id ?? '').startsWith('tpl_guia') || Array.isArray(x.content_ids)).length === 1 && uploads.length === before, to('3005550004'));
+const pic = await fetch(BASE + new URL(imageUrl || 'http://x/nada').pathname);
+const picBytes = Buffer.from(await pic.arrayBuffer());
+check('esa dirección entrega la foto de la guía en JPG de menos de 500 KB', pic.status === 200 && pic.headers.get('content-type') === 'image/jpeg' && picBytes[0] === 0xff && picBytes[1] === 0xd8 && picBytes.length > 5000 && picBytes.length < 500 * 1024, { status: pic.status, size: picBytes.length });
+check('una dirección de foto que no existe no entrega nada', (await fetch(`${BASE}/g/AAAAAAAAAAAAAAAA/foto.jpg`)).status === 404);
+const sample = await fetch(`${BASE}/g/muestra/foto.jpg`);
+check('hay una foto de muestra para el envío de prueba', sample.status === 200 && sample.headers.get('content-type') === 'image/jpeg');
+d = await get(e.id);
+check('en el pedido queda como plantilla enviada con la foto', d.messages.some((m) => m.kind === 'plantilla' && m.template === 'hermes_guia_foto' && m.status === 'enviado' && m.body.includes('Foto de la guía') && m.body.includes('24009204')), d.messages.map((m) => [m.kind, m.template, m.status, m.body.slice(0, 40)]));
+
+// ── La foto no se puede sacar: sale la plantilla con el enlace, como antes ──
+const g = await order('Eli Sin Foto', '3005550005');
+await guideReady(9205, '3005550005');
+check('si la foto no se puede sacar sale la plantilla con el enlace', await until(() => to('3005550005').some((x) => x.template_id === 'tpl_guia_pdf' && /\/g\//.test(x.template_params?.BODY_PARAMS?.guide_url ?? ''))), to('3005550005'));
+d = await get(g.id);
+check('queda anotada como la plantilla del enlace y sin pedir atención', !to('3005550005').some((x) => x.template_id === 'tpl_guia_foto') && d.messages.some((m) => m.template === 'hermes_guia_pdf' && m.status === 'enviado' && m.body.includes('Ábrela aquí')) && d.order.attention === false, d.messages.map((m) => [m.kind, m.template, m.status]));
 
 hoko.close(); pancake.close();
 console.log(f ? `\n${f} FALLARON` : '\nTODO OK');

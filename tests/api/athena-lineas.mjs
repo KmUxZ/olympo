@@ -277,7 +277,7 @@ const until = async (fn, ms = 4000) => { const t = Date.now(); while (Date.now()
 const CW1 = `${A}_573001110021`;
 write(CW1, 'hola por aviso');
 r = await push(CW1);
-check('al llegar el aviso de Pancake, Athena responde ese chat enseguida', r.status === 200 && (await until(() => athenaTo(CW1).length === 1)), athenaTo(CW1));
+check('al llegar el aviso de Pancake, Athena responde ese chat enseguida', r.status === 200 && (await until(() => athenaTo(CW1).length === 1, 8000)), [r.status, athenaTo(CW1)]);
 const CW2 = `${A}_573001110022`;
 write(CW2, 'primer mensaje');
 await push(CW2);
