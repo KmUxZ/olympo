@@ -12,6 +12,8 @@ import { LogighoError, type Credentials, type Shipment } from './logigho-api.ts'
 export interface LogighoConfig {
   storeId: number;
   storeName: string;
+  /** Las demás tiendas de la cuenta: al generar una guía se puede elegir otra que no sea la de siempre. */
+  stores?: { id: number; name: string }[];
   carrier: api.Carrier;
   /** Producto del catálogo de LogiGho con el que sale cada guía (las tiendas de dropshipping lo exigen). */
   productId: number | null;
@@ -180,7 +182,7 @@ export interface GuideResult { state: string; guide: string; message: string }
  * Crea en LogiGho la guía de un pedido confirmado. Si la guía queda lista, el pedido se despacha y el cliente la recibe.
  * `document`: cédula del cliente, si quien pide la guía la escribió en ese momento.
  */
-export async function createGuide(companyId: string, orderId: string, actor: string, opts: { operatorId?: string; document?: string } = {}): Promise<GuideResult> {
+export async function createGuide(companyId: string, orderId: string, actor: string, opts: { operatorId?: string; document?: string; storeId?: number } = {}): Promise<GuideResult> {
   let o = (await db.query<OrderRow>(`SELECT * FROM hermes_orders WHERE id = $1 AND company_id = $2`, [orderId, companyId])).rows[0];
   if (!o) throw new GuideError('no_existe', 'Pedido no encontrado.');
   if (o.status !== 'confirmado') throw new GuideError('estado', o.tracking_number ? `El pedido ya tiene la guía ${o.tracking_number}.` : 'Solo se genera la guía de un pedido confirmado.');
@@ -201,7 +203,14 @@ export async function createGuide(companyId: string, orderId: string, actor: str
   }
   if (!op.active) throw new GuideError('sin_operador', `${op.name} está desactivado.`);
   const creds = credentialsOf(op);
-  const cfg = op.api_config!;
+  let cfg = op.api_config!;
+  let storeName = cfg.storeName;
+  if (opts.storeId && opts.storeId !== cfg.storeId) {
+    const other = (cfg.stores ?? []).find((s) => s.id === opts.storeId);
+    if (!other) throw new GuideError('datos', 'Esa tienda no está entre las de la cuenta de LogiGho de este operador.');
+    cfg = { ...cfg, storeId: other.id };
+    storeName = other.name;
+  }
 
   const typed = digits(opts.document ?? '');
   if (typed && !validDocument(typed)) throw new GuideError('datos', 'La cédula no es válida: solo números, entre 5 y 15 dígitos.');
@@ -245,7 +254,7 @@ export async function createGuide(companyId: string, orderId: string, actor: str
     throw new GuideError('operador_no_responde', 'LogiGho respondió sin el número del pedido. Intenta de nuevo: no se duplica.');
   }
   await db.query(`UPDATE hermes_orders SET operator_ref = $2 WHERE id = $1`, [o.id, s.requestId]);
-  await bot.logEvent(o, 'operador_asignado', `Guía pedida a ${op.name} (${CARRIER_NAMES[cfg.carrier]})`, actor);
+  await bot.logEvent(o, 'operador_asignado', `Guía pedida a ${op.name} (${CARRIER_NAMES[cfg.carrier]} · tienda ${storeName || `n.º ${cfg.storeId}`})`, actor);
   // `apply` solo despacha si el estado aún no es «creada»: se suelta el «creando» que se puso arriba.
   const state = await apply(op, o.id, s, actor);
   if (state === 'creada') return { state, guide: s.guide, message: `Guía ${s.guide} creada. El cliente ya la recibe.` };

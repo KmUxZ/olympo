@@ -12,6 +12,7 @@ const keys = z.object({ clientId: z.string().trim().min(5).max(200), clientSecre
 const config = z.object({
   storeId: z.number().int().min(1).max(2_147_483_647),
   storeName: z.string().trim().max(80).default(''),
+  stores: z.array(z.object({ id: z.number().int().min(1).max(2_147_483_647), name: z.string().trim().max(80).default('') })).max(50).default([]),
   carrier: z.enum(api.CARRIERS),
   productId: z.number().int().min(1).max(2_147_483_647).nullable().default(null),
   weight: z.number().min(0.1).max(100).default(1),
@@ -72,7 +73,7 @@ export function logighoRoutes(app: FastifyInstance): void {
       explain(err);
     }
     if (!carriers.includes(b.carrier)) throw badRequest(`La cuenta de LogiGho no tiene habilitada esa transportadora. Tiene: ${carriers.join(', ') || 'ninguna'}.`, 'transportadora_no_permitida');
-    const cfg: LogighoConfig = { storeId: b.storeId, storeName: b.storeName, carrier: b.carrier, productId: b.productId, weight: b.weight, length: b.length, width: b.width, height: b.height, document: b.document };
+    const cfg: LogighoConfig = { storeId: b.storeId, storeName: b.storeName, stores: b.stores, carrier: b.carrier, productId: b.productId, weight: b.weight, length: b.length, width: b.width, height: b.height, document: b.document };
     await db.query(
       `UPDATE hermes_operators SET driver = 'logigho', webhook_key = NULL, api_email = $2, api_password = $3, api_key = $4, api_token = NULL, api_config = $5::jsonb,
               api_store = $6, api_error = NULL, api_error_at = NULL WHERE id = $1`,
@@ -94,7 +95,7 @@ export function logighoRoutes(app: FastifyInstance): void {
   /** Genera en LogiGho la guía de un pedido confirmado. Es un envío real: cada llamada que sale bien cuesta. */
   app.post('/api/hermes/orders/:id/guide', guard('admin', 'supervisor'), async (req) => {
     const { id } = parse(idParam, req.params);
-    const b = parse(z.object({ operatorId: z.uuid().optional(), document: z.string().trim().max(20).optional() }), req.body ?? {});
+    const b = parse(z.object({ operatorId: z.uuid().optional(), document: z.string().trim().max(20).optional(), storeId: z.number().int().min(1).optional() }), req.body ?? {});
     try {
       const res = await createGuide(req.ctx.companyId, id, req.ctx.name, b);
       await auditBy(req.ctx, { action: 'hermes.guia_generada', entityType: 'pedido', entityId: id, summary: res.guide ? `Generó la guía ${res.guide} en LogiGho` : 'Pidió una guía a LogiGho' });

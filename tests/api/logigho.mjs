@@ -79,7 +79,7 @@ const until = async (fn, ms = 40000) => { const end = Date.now() + ms; for (;;) 
 // ───────── Conectar la cuenta ─────────
 let r = await call('POST', '/api/hermes/operators', adm, { name: 'LogiGho', carrier: '' });
 const L = r.json.id;
-const CFG = { storeId: 501, storeName: 'TIENDA UNO', carrier: 'INTERRAPIDISIMO', productId: 10097, weight: 1, length: 10, width: 10, height: 10, document: '' };
+const CFG = { storeId: 501, storeName: 'TIENDA UNO', stores: [{ id: 501, name: 'TIENDA UNO' }, { id: 502, name: 'TIENDA DOS' }], carrier: 'INTERRAPIDISIMO', productId: 10097, weight: 1, length: 10, width: 10, height: 10, document: '' };
 check('supervisora no conecta LogiGho', (await call('PUT', `/api/hermes/operators/${L}/logigho`, sup, { ...KEYS, ...CFG })).status === 403);
 r = await call('POST', `/api/hermes/operators/${L}/logigho/check`, adm, { ...KEYS, clientSecret: 'otro-secreto' });
 check('llaves malas: lo dice claro y no guarda nada', r.status === 400 && r.json.error?.code === 'credenciales_no_validas', r.json);
@@ -129,6 +129,13 @@ check('pedido para oficina creado', Boolean(o2.id), o2);
 await confirm(o2.id);
 r = await guide(o2.id, { document: '71234567' });
 check('recoge en oficina: sale como entrega en oficina', r.status === 200 && sent.at(-1).body.tipoEntrega === 2 && sent.at(-1).body.destinatario.ciudad === '05001000', sent.at(-1)?.body);
+const o2b = await order('Bibi Dos', '3005552012');
+await confirm(o2b.id);
+let nSent = sent.length;
+r = await guide(o2b.id, { document: '71234568', storeId: 999 });
+check('una tienda que no es de la cuenta: no sale nada', r.status === 400 && sent.length === nSent, r.json);
+r = await guide(o2b.id, { document: '71234568', storeId: 502 });
+check('se puede elegir otra tienda de la cuenta para esa guía', r.status === 200 && sent.at(-1).body.tiendaId === 502, sent.at(-1)?.body);
 const o3 = await order('Caro Tres', '3005552003', { city: 'Villa Inventada' });
 await confirm(o3.id);
 let before = sent.length;

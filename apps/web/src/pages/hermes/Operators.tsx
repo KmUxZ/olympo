@@ -219,7 +219,7 @@ function ConnectModal({ operator, isAdmin, onClose, onChanged }: { operator: Ope
 }
 
 // ───────── LogiGho ─────────
-export interface LogighoConfig { storeId: number; storeName: string; carrier: string; productId: number | null; weight: number; length: number; width: number; height: number; document: string }
+export interface LogighoConfig { storeId: number; storeName: string; stores?: { id: number; name: string }[]; carrier: string; productId: number | null; weight: number; length: number; width: number; height: number; document: string }
 const CARRIER_LABEL: Record<string, string> = { INTERRAPIDISIMO: 'Interrapidísimo', ENVIA: 'Envía', TCC: 'TCC', SERVIENTREGA: 'Servientrega' };
 
 /** Cuenta de LogiGho del operador: con ella Hermes crea la guía desde el pedido. */
@@ -255,7 +255,7 @@ function LogighoCard({ operator, onChanged }: { operator: Operator; onChanged: (
   const save = () => attempt(async () => {
     const storeId = Number(cfg.storeId);
     await api('PUT', `/api/hermes/operators/${operator.id}/logigho`, {
-      ...typed, storeId, storeName: options?.stores.find((s) => s.id === storeId)?.name ?? (saved?.storeId === storeId ? saved.storeName : ''), carrier: cfg.carrier,
+      ...typed, storeId, storeName: options?.stores.find((s) => s.id === storeId)?.name ?? (saved?.storeId === storeId ? saved.storeName : ''), stores: options?.stores.length ? options.stores : saved?.stores ?? [], carrier: cfg.carrier,
       productId: cfg.productId.trim() ? Number(cfg.productId) : null, weight: Number(cfg.weight), length: Number(cfg.length), width: Number(cfg.width), height: Number(cfg.height), document: cfg.document.replace(/\D/g, ''),
     });
     setKeys({ clientId: '', clientSecret: '', apiKey: '' });
@@ -285,7 +285,7 @@ function LogighoCard({ operator, onChanged }: { operator: Operator; onChanged: (
         <>
           <p className="small" style={{ margin: 0 }}>
             Tienda <strong>{saved.storeName || `n.º ${saved.storeId}`}</strong> · <strong>{CARRIER_LABEL[saved.carrier] ?? saved.carrier}</strong> · {saved.weight} kg, {saved.length}×{saved.width}×{saved.height} cm
-            {saved.productId ? <> · producto n.º {saved.productId}</> : null} · {saved.document ? 'con documento por defecto' : 'pide la cédula del cliente en cada guía'}
+            {(saved.stores?.length ?? 0) > 1 ? <> · al generar cada guía se puede elegir otra de las {saved.stores!.length} tiendas</> : null}{saved.productId ? <> · producto n.º {saved.productId}</> : null} · {saved.document ? 'con documento por defecto' : 'pide la cédula del cliente en cada guía'}
           </p>
           <p className="xs muted" style={{ margin: 0 }}>En cada pedido confirmado aparece «Generar guía en LogiGho». LogiGho no avisa reparto ni novedades: Hermes solo trae de allí la entrega y la devolución, unas horas después de que pasan.</p>
           <div className="actions">

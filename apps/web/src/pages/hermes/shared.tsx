@@ -49,7 +49,7 @@ export function OrderDetailModal({ orderId, onClose, onChanged }: { orderId: str
   const canManage = me!.user.role !== 'seller';
   const detail = useApi(`/api/hermes/orders/${orderId}`, 5000);
   const [panel, setPanel] = useState<'despachar' | 'logigho' | 'novedad' | 'cancelar' | null>(null);
-  const operators = useApi<{ operators: { id: string; name: string; carrier: string; active: boolean; hasAccount?: boolean; driver?: string; logigho?: { document?: string; carrier?: string } | null }[] }>(canManage ? '/api/hermes/operators' : null);
+  const operators = useApi<{ operators: { id: string; name: string; carrier: string; active: boolean; hasAccount?: boolean; driver?: string; logigho?: { document?: string; carrier?: string; storeId?: number; stores?: { id: number; name: string }[] } | null }[] }>(canManage ? '/api/hermes/operators' : null);
   const [form, setForm] = useState({ operatorId: '', operatorRef: '', carrier: '', trackingNumber: '', trackingUrl: '', type: 'ausente', description: '', reason: '' });
   const [text, setText] = useState('');
   const [simText, setSimText] = useState('');
@@ -57,7 +57,7 @@ export function OrderDetailModal({ orderId, onClose, onChanged }: { orderId: str
   const [note, setNote] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [guide, setGuide] = useState({ operatorId: '', document: '' });
+  const [guide, setGuide] = useState({ operatorId: '', document: '', storeId: '' });
   const [notice, setNotice] = useState<string | null>(null);
 
   async function run(fn: () => Promise<unknown>) {
@@ -194,7 +194,7 @@ export function OrderDetailModal({ orderId, onClose, onChanged }: { orderId: str
                 {panel === null && (
                   <div className="actions">
                     {is('por_confirmar') && <button className="btn primary sm" disabled={busy} onClick={() => void act({ action: 'confirmar' })}>Confirmar manualmente</button>}
-                    {is('confirmado') && logighoOps.length > 0 && !guideBusy && <button className="btn primary sm" onClick={() => { setGuide({ operatorId: guideOp?.id ?? '', document: o.customerDocument ?? '' }); setPanel('logigho'); }}>Generar guía en LogiGho</button>}
+                    {is('confirmado') && logighoOps.length > 0 && !guideBusy && <button className="btn primary sm" onClick={() => { setGuide({ operatorId: guideOp?.id ?? '', document: o.customerDocument ?? '', storeId: '' }); setPanel('logigho'); }}>Generar guía en LogiGho</button>}
                     {is('confirmado') && <button className={`btn sm${logighoOps.length > 0 ? '' : ' primary'}`} onClick={() => setPanel('despachar')}>{logighoOps.length > 0 ? 'Despachar con una guía que ya tengo' : 'Despachar y enviar guía'}</button>}
                     {is('despachado') && o.operatorDriver === 'logigho' && o.guideState === 'creada' && <button className="btn sm danger" disabled={busy} onClick={() => { const why = window.prompt(`¿Anular la guía ${o.trackingNumber} en LogiGho? El cliente ya la recibió. Escribe el motivo (opcional):`, ''); if (why !== null) void cancelGuide(why.trim().slice(0, 250)); }}>Anular guía</button>}
                     {is('despachado', 'novedad') && <button className="btn primary sm" disabled={busy} onClick={() => void act({ action: 'en_reparto' })}>{is('novedad') ? 'Sale de nuevo a reparto' : 'Sale a reparto'}</button>}
@@ -209,12 +209,19 @@ export function OrderDetailModal({ orderId, onClose, onChanged }: { orderId: str
                 {panel === null && is('confirmado') && o.guideState === 'incierta' && <div className="alert warn" role="status">La transportadora no respondió y LogiGho está revisando si la guía quedó creada. No generes otra hasta que se aclare.</div>}
                 {panel === null && is('confirmado') && o.guideState === 'fallida' && o.guideError && <div className="alert danger" role="alert"><strong>La última guía no se pudo crear.</strong> {o.guideError}</div>}
                 {panel === 'logigho' && (
-                  <form className="stack" onSubmit={(e: FormEvent) => { e.preventDefault(); void makeGuide({ operatorId: guideOp?.id, document: guide.document.trim() || undefined }); }}>
+                  <form className="stack" onSubmit={(e: FormEvent) => { e.preventDefault(); void makeGuide({ operatorId: guideOp?.id, document: guide.document.trim() || undefined, storeId: guide.storeId ? Number(guide.storeId) : undefined }); }}>
                     {logighoOps.length > 1 && (
                       <Field label="Operador">
-                        <select required value={guide.operatorId} onChange={(e) => setGuide({ ...guide, operatorId: e.target.value })}>
+                        <select required value={guide.operatorId} onChange={(e) => setGuide({ ...guide, operatorId: e.target.value, storeId: '' })}>
                           <option value="">Elegir…</option>
                           {logighoOps.map((op) => <option key={op.id} value={op.id}>{op.name}</option>)}
+                        </select>
+                      </Field>
+                    )}
+                    {(guideOp?.logigho?.stores?.length ?? 0) > 1 && (
+                      <Field label="Tienda de LogiGho" hint="Por cuál de tus tiendas sale esta guía.">
+                        <select value={guide.storeId || String(guideOp!.logigho!.storeId ?? '')} onChange={(e) => setGuide({ ...guide, storeId: e.target.value })}>
+                          {guideOp!.logigho!.stores!.map((s) => <option key={s.id} value={s.id}>{s.name || `n.º ${s.id}`}{s.id === guideOp!.logigho!.storeId ? ' (la de siempre)' : ''}</option>)}
                         </select>
                       </Field>
                     )}
