@@ -343,6 +343,95 @@ function LogighoCard({ operator, onChanged }: { operator: Operator; onChanged: (
   );
 }
 
+export interface GuideOrder { id: string; code: string; customerName: string; city: string; address: string; total: number; payment: string; customerDocument?: string }
+type GuideOutcome = { ok: boolean; text: string };
+
+/** Genera en LogiGho las guías de varios pedidos confirmados, una por una, y muestra cómo quedó cada una. */
+export function LogighoGuidesModal({ orders, operators, onClose, onDone }: { orders: GuideOrder[]; operators: Operator[]; onClose: () => void; onDone: () => void }) {
+  const [operatorId, setOperatorId] = useState(operators.length === 1 ? operators[0].id : '');
+  const operator = operators.find((op) => op.id === operatorId);
+  const stores = operator?.logigho?.stores ?? [];
+  const fallback = Boolean(operator?.logigho?.document);
+  const [storeId, setStoreId] = useState('');
+  const [docs, setDocs] = useState<Record<string, string>>(() => Object.fromEntries(orders.map((o) => [o.id, o.customerDocument ?? ''])));
+  const [results, setResults] = useState<Record<string, GuideOutcome>>({});
+  const [busy, setBusy] = useState(false);
+  const [current, setCurrent] = useState<string | null>(null);
+  const pending = orders.filter((o) => !results[o.id]?.ok);
+  const ready = pending.filter((o) => fallback || (docs[o.id] ?? '').replace(/\D/g, '').length >= 5);
+  const cash = (n: number) => `$${Number(n ?? 0).toLocaleString('es-CO')}`;
+
+  async function run() {
+    setBusy(true);
+    for (const o of ready) {
+      setCurrent(o.id);
+      try {
+        const res = await api<{ state: string; guide: string; message: string }>('POST', `/api/hermes/orders/${o.id}/guide`, { operatorId, document: docs[o.id]?.trim() || undefined, storeId: storeId ? Number(storeId) : undefined });
+        setResults((r) => ({ ...r, [o.id]: { ok: true, text: res.guide ? `Guía ${res.guide}` : res.message } }));
+      } catch (err) {
+        setResults((r) => ({ ...r, [o.id]: { ok: false, text: (err as Error).message } }));
+      }
+    }
+    setCurrent(null);
+    setBusy(false);
+    onDone();
+  }
+  const done = Object.values(results).filter((r) => r.ok).length;
+
+  return (
+    <Modal title="Generar guías en LogiGho" onClose={busy ? () => {} : onClose} wide>
+      <div className="modal-body">
+        {done > 0 && !busy && <div className="alert ok" role="status"><strong>{done} guía(s) pedidas.</strong> Cada cliente recibe la suya en cuanto queda creada.</div>}
+        <div className="row">
+          {operators.length > 1 && (
+            <div className="grow">
+              <Field label="Operador">
+                <select value={operatorId} disabled={busy} onChange={(e) => { setOperatorId(e.target.value); setStoreId(''); }}>
+                  <option value="">Elegir…</option>
+                  {operators.map((op) => <option key={op.id} value={op.id}>{op.name}</option>)}
+                </select>
+              </Field>
+            </div>
+          )}
+          {stores.length > 1 && (
+            <div className="grow">
+              <Field label="Tienda de LogiGho" hint="Todas las guías de este lote salen por esta tienda.">
+                <select value={storeId || String(operator!.logigho!.storeId)} disabled={busy} onChange={(e) => setStoreId(e.target.value)}>
+                  {stores.map((s) => <option key={s.id} value={s.id}>{s.name || `n.º ${s.id}`}{s.id === operator!.logigho!.storeId ? ' (la de siempre)' : ''}</option>)}
+                </select>
+              </Field>
+            </div>
+          )}
+        </div>
+        <div className="table-wrap" style={{ maxHeight: '50vh', overflowY: 'auto' }}>
+          <table>
+            <thead><tr><th>Pedido</th><th>Cliente y dirección</th><th>Cobra</th><th>Cédula</th><th>Resultado</th></tr></thead>
+            <tbody>
+              {orders.map((o) => {
+                const r = results[o.id];
+                return (
+                  <tr key={o.id}>
+                    <td className="nowrap"><strong>{o.code}</strong></td>
+                    <td style={{ maxWidth: 300 }}>{o.customerName}<span className="sub">{o.address} · {o.city}</span></td>
+                    <td className="nowrap">{o.payment === 'pagado' ? 'Ya pagado' : cash(o.total)}</td>
+                    <td><input aria-label={`Cédula del pedido ${o.code}`} inputMode="numeric" maxLength={20} style={{ width: 140 }} disabled={busy || r?.ok} value={docs[o.id] ?? ''} placeholder={fallback ? 'La del operador' : 'Solo números'} onChange={(e) => setDocs({ ...docs, [o.id]: e.target.value })} /></td>
+                    <td style={{ maxWidth: 320 }}>{current === o.id ? <span className="muted">Creando…</span> : r ? (r.ok ? <Badge tone="ok">{r.text}</Badge> : <><Badge tone="danger">No se creó</Badge><div className="small muted">{r.text}</div></>) : !fallback && (docs[o.id] ?? '').replace(/\D/g, '').length < 5 ? <span className="small muted">Falta la cédula</span> : '—'}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+        <p className="small muted" style={{ margin: 0 }}>Cada guía es un envío real y cuesta. Revisa direcciones y valores antes de generar. {fallback ? 'Los pedidos sin cédula salen con el documento por defecto del operador.' : 'Los pedidos sin cédula se saltan.'}</p>
+        <div className="actions">
+          <button className="btn" disabled={busy} onClick={onClose}>{done > 0 ? 'Listo' : 'Cancelar'}</button>
+          <button className="btn primary" disabled={busy || !operatorId || ready.length === 0} onClick={() => void run()}>{busy ? 'Generando…' : `Generar ${ready.length} guía(s)`}</button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
 // ───────── Guías en lote ─────────
 type Row = Record<string, string>;
 interface GuidePreview { index: number; ok: boolean; phone: string; trackingNumber: string; customerName: string; code: string | null; detail: string; carrier: string }

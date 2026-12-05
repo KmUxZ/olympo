@@ -7,9 +7,10 @@ import { itemsLabel, money, OrderDetailModal, ORDER_STATUS, ValidationBox } from
 import type { Validation } from './shared';
 import { ImportModal } from './Import';
 import { MyOrders } from './MyOrders';
+import { LogighoGuidesModal } from './Operators';
 import type { OperatorList } from './Operators';
 
-interface Order { id: string; code: string; customerName: string; phone: string; city: string; items: { name: string; qty: number; free?: boolean }[]; total: number; payment: string; status: string; attention: boolean; attentionReason: string; addressCheck: { level: string } | null; customerRisk: string; sellerName: string | null; carrier: string; trackingNumber: string; operatorId: string | null; operatorName: string | null; createdAt: string }
+interface Order { id: string; code: string; customerName: string; phone: string; city: string; items: { name: string; qty: number; free?: boolean }[]; total: number; payment: string; status: string; attention: boolean; attentionReason: string; addressCheck: { level: string } | null; customerRisk: string; sellerName: string | null; carrier: string; trackingNumber: string; operatorId: string | null; operatorName: string | null; createdAt: string; address: string; customerDocument?: string; guideState?: string }
 
 const TABS: [string, string][] = [['', 'Todos'], ['atencion', 'Por atender'], ['por_confirmar', 'Por confirmar'], ['confirmado', 'Por despachar'], ['despachado', 'Despachados'], ['en_reparto', 'En reparto'], ['novedad', 'Con novedad'], ['entregado', 'Entregados'], ['devuelto', 'Devueltos'], ['cancelado', 'Cancelados']];
 
@@ -48,6 +49,11 @@ function ManageOrders() {
   const assignable = (list.data?.orders ?? []).filter((o) => o.status === 'por_confirmar' || o.status === 'confirmado');
   const picked = chosen.filter((id) => assignable.some((o) => o.id === id));
   const allPicked = assignable.length > 0 && picked.length === assignable.length;
+  // LogiGho crea la guía desde aquí: pedidos confirmados, sin guía en curso, sin operador o con uno de LogiGho.
+  const logighoOps = operators.filter((op) => op.driver === 'logigho' && op.hasAccount && op.active);
+  const canGuide = (o: Order) => logighoOps.length > 0 && o.status === 'confirmado' && !o.trackingNumber && o.guideState !== 'creando' && o.guideState !== 'incierta' && (!o.operatorId || logighoOps.some((op) => op.id === o.operatorId));
+  const guidable = (list.data?.orders ?? []).filter((o) => picked.includes(o.id) && canGuide(o));
+  const [guiding, setGuiding] = useState<Order[] | null>(null);
   const toggle = (id: string) => setChosen(chosen.includes(id) ? chosen.filter((x) => x !== id) : [...chosen, id]);
 
   async function assign() {
@@ -111,6 +117,7 @@ function ManageOrders() {
             <option value="ninguno">Quitar operador</option>
           </select>
           <button className="btn primary sm" disabled={!target} onClick={() => void assign()}>Asignar</button>
+          {logighoOps.length > 0 && <button className="btn primary sm" disabled={!guidable.length} title={guidable.length ? undefined : 'Elige pedidos confirmados que salgan por LogiGho o sin operador'} onClick={() => setGuiding(guidable)}>Generar {guidable.length || ''} guía(s) en LogiGho</button>}
           <button className="btn sm" onClick={() => setChosen([])}>Quitar selección</button>
         </div>
       )}
@@ -138,7 +145,7 @@ function ManageOrders() {
                     </td>
                     <td>{o.trackingNumber ? <><span className="mono">{o.trackingNumber}</span><span className="sub">{[o.carrier, o.operatorName].filter(Boolean).join(' · ')}</span></> : o.operatorName ? <span className="sub">Sale por {o.operatorName}</span> : '—'}</td>
                     <td>{o.sellerName ?? <span className="muted">—</span>}</td>
-                    <td><button className="btn sm" onClick={() => setOpen(o.id)}>Abrir</button></td>
+                    <td className="nowrap">{canGuide(o) && <><button className="btn primary sm" onClick={() => setGuiding([o])}>Guía LogiGho</button>{' '}</>}<button className="btn sm" onClick={() => setOpen(o.id)}>Abrir</button></td>
                   </tr>
                 ))}
               </tbody>
@@ -162,6 +169,7 @@ function ManageOrders() {
         />
       )}
       {importing && <ImportModal onClose={() => setImporting(false)} onImported={() => void list.reload()} />}
+      {guiding && <LogighoGuidesModal orders={guiding} operators={guiding.length === 1 && guiding[0].operatorId ? logighoOps.filter((op) => op.id === guiding[0].operatorId) : logighoOps} onClose={() => setGuiding(null)} onDone={() => { setChosen([]); void Promise.all([list.reload(), ops.reload()]); }} />}
       {open && <OrderDetailModal orderId={open} onClose={() => setOpen(null)} onChanged={() => void list.reload()} />}
     </>
   );

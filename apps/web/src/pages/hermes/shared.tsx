@@ -93,6 +93,7 @@ export function OrderDetailModal({ orderId, onClose, onChanged }: { orderId: str
   // LogiGho crea la guía desde aquí: solo si el pedido no tiene operador o el suyo es de LogiGho.
   const logighoOps = activeOperators.filter((op) => op.driver === 'logigho' && op.hasAccount && op.active && (!o.operatorId || op.id === o.operatorId));
   const guideOp = logighoOps.find((op) => op.id === guide.operatorId) ?? (logighoOps.length === 1 ? logighoOps[0] : undefined);
+  const hasHoko = activeOperators.some((op) => op.driver === 'hoko');
   const guideBusy = o.guideState === 'creando' || o.guideState === 'incierta';
 
   return (
@@ -195,7 +196,7 @@ export function OrderDetailModal({ orderId, onClose, onChanged }: { orderId: str
                   <div className="actions">
                     {is('por_confirmar') && <button className="btn primary sm" disabled={busy} onClick={() => void act({ action: 'confirmar' })}>Confirmar manualmente</button>}
                     {is('confirmado') && logighoOps.length > 0 && !guideBusy && <button className="btn primary sm" onClick={() => { setGuide({ operatorId: guideOp?.id ?? '', document: o.customerDocument ?? '', storeId: '' }); setPanel('logigho'); }}>Generar guía en LogiGho</button>}
-                    {is('confirmado') && <button className={`btn sm${logighoOps.length > 0 ? '' : ' primary'}`} onClick={() => setPanel('despachar')}>{logighoOps.length > 0 ? 'Despachar con una guía que ya tengo' : 'Despachar y enviar guía'}</button>}
+                    {is('confirmado') && <button className={`btn sm${logighoOps.length > 0 ? '' : ' primary'}`} onClick={() => setPanel('despachar')}>{logighoOps.length > 0 ? (hasHoko ? 'Poner a mano una guía de Hoko u otra' : 'Poner a mano una guía que ya tengo') : 'Despachar y enviar guía'}</button>}
                     {is('despachado') && o.operatorDriver === 'logigho' && o.guideState === 'creada' && <button className="btn sm danger" disabled={busy} onClick={() => { const why = window.prompt(`¿Anular la guía ${o.trackingNumber} en LogiGho? El cliente ya la recibió. Escribe el motivo (opcional):`, ''); if (why !== null) void cancelGuide(why.trim().slice(0, 250)); }}>Anular guía</button>}
                     {is('despachado', 'novedad') && <button className="btn primary sm" disabled={busy} onClick={() => void act({ action: 'en_reparto' })}>{is('novedad') ? 'Sale de nuevo a reparto' : 'Sale a reparto'}</button>}
                     {is('despachado', 'en_reparto') && <button className="btn sm" onClick={() => setPanel('novedad')}>Reportar novedad</button>}
