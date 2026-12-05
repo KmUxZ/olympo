@@ -373,6 +373,25 @@ check('y si le quitan la etiqueta, vuelve a atenderlo', sentTo(C3).length === se
 r = await call('PUT', `/api/athena/lines/${lineId}`, adm, { quietTag: '' });
 check('la opción se apaga dejando la etiqueta vacía', r.status === 200 && r.json.quietTag === '', r.json);
 
+// ── Modelo dinámico: en un turno difícil responde Sonnet, y el siguiente vuelve a Haiku ──
+const BO = `${PAGE}_573001117766`;
+const modelOf = (text) => seen.filter((b) => (b.messages ?? []).filter((x) => x.role === 'user' && typeof x.content === 'string' && !x.content.startsWith('<estado>')).at(-1)?.content === text).map((b) => b.model);
+write(BO, 'hola, esto parece una estafa uno');
+await poll();
+check('apagado, al cliente molesto le responde el modelo de siempre', modelOf('hola, esto parece una estafa uno').join() === 'claude-haiku-5-5', modelOf('hola, esto parece una estafa uno'));
+r = await call('PUT', '/api/athena/settings', adm, { ...settings, boostEnabled: true, boostDailyLimit: 1 });
+check('se enciende subir de modelo, con tope', r.status === 200 && (await call('GET', '/api/athena/settings', adm)).json.settings.boostEnabled === true, r.json);
+write(BO, 'qué mal servicio dos');
+await poll();
+check('encendido, al cliente molesto le responde Sonnet', modelOf('qué mal servicio dos').join() === 'claude-sonnet-5-5', modelOf('qué mal servicio dos'));
+write(BO, 'bueno gracias tres');
+await poll();
+check('el siguiente mensaje vuelve a Haiku', modelOf('bueno gracias tres').join() === 'claude-haiku-5-5', modelOf('bueno gracias tres'));
+write(BO, 'es un robo cuatro');
+await poll();
+check('pasado el tope del día, sigue con Haiku', modelOf('es un robo cuatro').join() === 'claude-haiku-5-5', modelOf('es un robo cuatro'));
+await call('PUT', '/api/athena/settings', adm, { ...settings, boostEnabled: false });
+
 // ── Apagar ──
 const sentC3 = sentTo(C3).length;
 r = await call('PUT', '/api/athena/live', adm, { enabled: false, from: '', to: '' });
@@ -382,7 +401,7 @@ const C5 = `${PAGE}_573001116677`;
 await wait(1100);
 write(C5, 'hola', null);
 await poll();
-check('apagada, no le escribe a nadie: ni a los chats que atendía ni a los nuevos', sentTo(C3).length === sentC3 && sentTo(C5).length === 0, [sentTo(C3), sentTo(C5)]);
+check('apagada, no le escribe a nadie: ni a los chats que atendía ni a los nuevos', sentTo(C3).length === sentC3 && sentTo(C5).length === 0, [sentTo(C3).slice(sentC3), sentTo(C5)]);
 
 console.log(f ? `\n${f} FALLARON` : '\nTODO OK');
 process.exit(f ? 1 : 0);

@@ -13,6 +13,7 @@ import { categoriesOf, missingForForm, sendSale } from './form-orders.ts';
 import type { FormConfig } from './form-orders.ts';
 import { FormError } from './gforms.ts';
 import { spendOf, usageMeta } from './health.ts';
+import { pickModel } from './model-select.ts';
 import { notify } from './alerts.ts';
 
 export interface Conversation {
@@ -63,6 +64,9 @@ export async function settingsOf(companyId: string) {
     /** Segundos que espera tras un mensaje antes de responder. null = el valor por defecto del servidor. */
     replyWaitSeconds: r.reply_wait_seconds == null ? null : Number(r.reply_wait_seconds),
     shippingCost: Number(r.shipping_cost ?? 0) || 0,
+    /** Modelo dinámico: en los turnos difíciles responde un modelo más capaz. Tope de turnos al día. */
+    boostEnabled: (r.boost_enabled as boolean) ?? false,
+    boostDailyLimit: Number(r.boost_daily_limit ?? 50) || 50,
     orderDestination: ((r.order_destination as string) === 'formulario' ? 'formulario' : 'hermes') as 'hermes' | 'formulario',
     formHomeUrl: (r.form_home_url as string) ?? '',
     formOfficeUrl: (r.form_office_url as string) ?? '',
@@ -86,7 +90,21 @@ const IN_LINE = `($2::text IS NULL OR EXISTS (
   SELECT 1 FROM athena_lines l WHERE l.id = $2::uuid AND (l.form_pages = '[]'::jsonb OR l.form_pages ? p.form_page
     OR EXISTS (SELECT 1 FROM jsonb_array_elements(p.extra_pages) x WHERE l.form_pages ? (x->>'page')))))`;
 
-async function knowledgeOf(companyId: string, lineId: string | null = null): Promise<{ k: Knowledge; model: string; hermes: boolean; form: FormConfig | null }> {
+/** Veces seguidas que guardar_datos devolvió que algo falta o está mal, por conversación. Se olvida al reiniciar. */
+const dataTrouble = new Map<string, number>();
+
+/** El modelo con el que se responde este turno. Sube al más capaz solo si la empresa lo encendió, el turno es difícil y no se pasó el tope del día. */
+async function modelFor(c: Conversation, base: string, boost: { enabled: boolean; limit: number }, history: Turn[]): Promise<{ model: string; meta: Record<string, unknown> }> {
+  let last = history.length;
+  while (last > 0 && history[last - 1].role === 'cliente') last--;
+  const picked = pickModel(base, boost.enabled, { customerText: history.slice(last).map((t) => t.body).join(' '), dataTrouble: dataTrouble.get(c.id) ?? 0 });
+  if (!picked.boost) return { model: base, meta: {} };
+  const used = (await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM athena_messages WHERE company_id = $1 AND created_at >= now() - interval '24 hours' AND meta ? 'boost'`, [c.company_id])).rows[0]?.n ?? 0;
+  if (used >= boost.limit) return { model: base, meta: {} };
+  return { model: picked.model, meta: { boost: picked.boost, model: picked.model } };
+}
+
+async function knowledgeOf(companyId: string, lineId: string | null = null): Promise<{ k: Knowledge; model: string; boost: { enabled: boolean; limit: number }; hermes: boolean; form: FormConfig | null }> {
   const [s, company, products, faqs] = await Promise.all([
     settingsOf(companyId),
     companyInfo(companyId),
@@ -100,6 +118,7 @@ async function knowledgeOf(companyId: string, lineId: string | null = null): Pro
   const categories = form ? await categoriesOf(form).catch(() => [] as string[]) : [];
   return {
     model: s.model,
+    boost: { enabled: s.boostEnabled, limit: s.boostDailyLimit },
     hermes,
     form,
     k: {
@@ -347,11 +366,24 @@ function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: n
       c.draft = d;
       await db.query(`UPDATE athena_conversations SET draft = $2::jsonb, customer_name = CASE WHEN $3 <> '' THEN $3 ELSE customer_name END WHERE id = $1`, [c.id, JSON.stringify(d), d.nombre ?? '']);
       const left = pending(d);
-      if (left.length) return `Guardado. Falta o hay que corregir: ${left.join('; ')}.${unknown}`;
+      if (left.length) {
+        if (dataTrouble.size > 5000) dataTrouble.clear();
+        dataTrouble.set(c.id, (dataTrouble.get(c.id) ?? 0) + 1);
+        return `Guardado. Falta o hay que corregir: ${left.join('; ')}.${unknown}`;
+      }
+      dataTrouble.delete(c.id);
       const toPay = shipping > 0 && d.total ? ` Total a pagar: ${cop(d.total + shipping)} (productos ${cop(d.total)} + envío ${cop(shipping)}).` : '';
       return `Guardado. Los datos están completos: registra el pedido ya y mándale al cliente el resumen como confirmación.${toPay}${unknown}`;
     },
     async crear_pedido() {
+      // El total que quedó registrado se le repite a Athena al crear: es la cifra que debe ir en el resumen al cliente.
+      const registered = () => {
+        const products = c.draft.total ?? 0;
+        if (!products) return '';
+        return shipping > 0
+          ? ` El total que quedó registrado y que el cliente paga al recibir es ${cop(products + shipping)} (productos ${cop(products)} + envío ${cop(shipping)}): en el resumen pon esas tres cifras tal cual, nunca solo el valor de los productos.`
+          : ` El total que quedó registrado es ${cop(products)}: en el resumen pon exactamente esa cifra como total a pagar.`;
+      };
       if (c.order_id || c.order_code) return `Esta conversación ya tiene su pedido registrado (${c.order_code}). No se crea otro.`;
       const d = c.draft;
       const left = pending(d);
@@ -374,7 +406,7 @@ function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: n
           await addMessage(c, 'sistema', dry
             ? `${c.is_shadow ? 'En sombra' : 'Prueba'}: aquí Athena registraría la venta en el formulario de ${sale.form === 'oficina' ? 'oficina' : 'País y Bogotá'} (${sale.summary} · página ${where.page || 'sin definir'}). El formulario se leyó y la respuesta es válida; no se envió.`
             : `Athena registró la venta en el formulario de ${sale.form === 'oficina' ? 'oficina' : 'País y Bogotá'} (${sale.summary} · página ${where.page || 'sin definir'}).`);
-          return 'Pedido registrado. Dile al cliente que su pedido quedó anotado y que el equipo de despachos le escribe con la guía.';
+          return `Pedido registrado. Dile al cliente que su pedido quedó anotado y que el equipo de despachos le escribe con la guía.${registered()}`;
         } catch (err) {
           const why = err instanceof FormError ? err.message : 'no se pudo enviar al formulario';
           await handoff(c, `La venta está lista pero no se pudo registrar en el formulario: ${why}`);
@@ -415,7 +447,7 @@ function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: n
       c.order_code = res.code;
       await db.query(`UPDATE athena_conversations SET order_id = $2, order_code = $3 WHERE id = $1`, [c.id, res.id, res.code]);
       await addMessage(c, 'sistema', `Athena creó el pedido ${res.code} en Hermes.`);
-      return `Pedido ${res.code} creado. Avísale al cliente que recibirá un mensaje de confirmación del área de despachos.`;
+      return `Pedido ${res.code} creado. Avísale al cliente que recibirá un mensaje de confirmación del área de despachos.${registered()}`;
     },
     async enviar_fotos(product, again = false) {
       const wanted = plainName(product);
@@ -511,7 +543,7 @@ export function shadowReply(companyId: string, conversationId: string, at: Date)
     const done = await db.query(`SELECT 1 FROM athena_messages WHERE conversation_id = $1 AND role = 'athena' AND meta->>'turn' = $2 LIMIT 1`, [c.id, turn]);
     if (done.rows.length) return false;
     (c as Conversation & { shadowClock?: { t: number } }).shadowClock = { t: at.getTime() + 1 };
-    const { k, model, hermes, form } = await knowledgeOf(companyId, c.line_id);
+    const { k, model, boost, hermes, form } = await knowledgeOf(companyId, c.line_id);
     const tools = toolsFor(c, hermes, k.canCreateOrders, priceFloor(k.products), form, k.categories, k.shippingCost, k.assistantName);
     // Las sugerencias anteriores de Athena no cuentan como historia: nunca se le enviaron al cliente.
     const history = (await db.query(`SELECT role, body, meta->'photos' AS photos FROM athena_messages WHERE conversation_id = $1 AND role IN ('cliente', 'persona') AND created_at <= $2 ORDER BY created_at, id`, [c.id, at])).rows as Turn[];
@@ -522,9 +554,10 @@ export function shadowReply(companyId: string, conversationId: string, at: Date)
       : suggested ? '\nYa le respondiste antes al cliente en esta conversación: la bienvenida ya pasó, no mandes ninguna.' : '';
     const state = `Teléfono del cliente: ${c.phone || 'no disponible'}\nDatos guardados: ${JSON.stringify(c.draft)}\n${c.order_code ? `Pedido ya registrado: ${c.order_code}` : 'Aún no hay pedido creado.'}${await adState(c)}${welcomed}`;
     try {
-      const out = await replyWithAI(k, model, history, state, tools, await catalogRefs(companyId, history, c.line_id));
+      const use = await modelFor(c, model, boost, history);
+      const out = await replyWithAI(k, use.model, history, state, tools, await catalogRefs(companyId, history, c.line_id));
       if (!out.reply) return false;
-      await addMessage(c, 'athena', out.reply, k.assistantName, { mode: 'ia', shadow: true, turn, ...usageMeta(out.usage, model) });
+      await addMessage(c, 'athena', out.reply, k.assistantName, { mode: 'ia', shadow: true, turn, ...usageMeta(out.usage, use.model), ...use.meta });
       return true;
     } catch (err) {
       await addMessage(c, 'sistema', `En sombra: Athena no pudo preparar la respuesta (${(err as Error).message.slice(0, 120)}).`, '', { turn });
@@ -546,6 +579,8 @@ export function liveReply(companyId: string, conversationId: string, at: Date): 
   return inOrder(conversationId, async () => {
     const c = await getConversation(companyId, conversationId);
     if (!c || !c.is_live || c.status !== 'bot' || !aiReady()) return false;
+    // Se mira ahora mismo si la línea sigue en vivo: una lectura que venía en curso cuando la apagaron no debe responder.
+    if (c.line_id && !(await db.query(`SELECT 1 FROM athena_lines WHERE id = $1 AND live_enabled`, [c.line_id])).rows.length) return false;
     const turn = at.toISOString();
     const done = await db.query(`SELECT 1 FROM athena_messages WHERE conversation_id = $1 AND meta->>'turn' = $2 LIMIT 1`, [c.id, turn]);
     if (done.rows.length) return false;
@@ -562,17 +597,18 @@ export function liveReply(companyId: string, conversationId: string, at: Date): 
         await handoff(c, 'Se alcanzó el límite de gasto de la IA de hoy: Athena no le respondió', 'El sistema');
         return false;
       }
-      const { k, model, hermes, form } = await knowledgeOf(companyId, c.line_id);
+      const { k, model, boost, hermes, form } = await knowledgeOf(companyId, c.line_id);
       const tools = toolsFor(c, hermes, k.canCreateOrders, priceFloor(k.products), form, k.categories, k.shippingCost, k.assistantName);
       const history = (await db.query(`SELECT role, body, meta->'photos' AS photos FROM athena_messages WHERE conversation_id = $1 AND role <> 'sistema' AND created_at >= coalesce($2::timestamptz, '-infinity'::timestamptz) ORDER BY created_at, id`, [c.id, c.live_from])).rows as Turn[];
       const state = `Teléfono del cliente: ${c.phone || 'no disponible'}\nDatos guardados: ${JSON.stringify(c.draft)}\n${c.order_code ? `Pedido ya registrado: ${c.order_code}` : 'Aún no hay pedido creado.'}${await adState(c)}`;
       let reply = '';
       try {
         const asked = Date.now();
-        const out = await replyWithAI(k, model, history, state, tools, await catalogRefs(companyId, history, c.line_id));
+        const use = await modelFor(c, model, boost, history);
+        const out = await replyWithAI(k, use.model, history, state, tools, await catalogRefs(companyId, history, c.line_id));
         aiMs = Date.now() - asked;
         reply = out.reply;
-        if (reply) await addMessage(c, 'athena', reply, k.assistantName, { mode: 'ia', turn, ...usageMeta(out.usage, model) });
+        if (reply) await addMessage(c, 'athena', reply, k.assistantName, { mode: 'ia', turn, ...usageMeta(out.usage, use.model), ...use.meta });
         else await addMessage(c, 'sistema', 'Athena no escribió respuesta en este turno.', '', { turn });
       } catch (err) {
         // Si Athena falla no se le inventa nada al cliente: la conversación pasa a una persona.

@@ -77,6 +77,9 @@ export function athenaRoutes(app: FastifyInstance): void {
         replyWaitSeconds: z.number().min(1).max(10).nullable().optional(),
         shippingCost: z.number().int().min(0).max(500_000).optional(),
         model: z.enum(MODELS),
+        /** Modelo dinámico: subir a un modelo más capaz en los turnos difíciles, y cuántos turnos al día como máximo. */
+        boostEnabled: z.boolean().optional(),
+        boostDailyLimit: z.number().int().min(1).max(5000).optional(),
         createOrders: z.boolean(),
         orderDestination: z.enum(['hermes', 'formulario']).optional(),
         formHomeUrl: z.string().trim().max(300).optional(),
@@ -112,6 +115,7 @@ export function athenaRoutes(app: FastifyInstance): void {
       `UPDATE athena_settings SET order_destination = $2, form_home_url = $3, form_home_id = $4, form_office_url = $5, form_office_id = $6, form_seller = $7, form_page = $8, data_request = $9, shipping_cost = $10, welcome_message = $11, daily_budget_usd = $12, reply_wait_seconds = $13 WHERE company_id = $1`,
       [req.ctx.companyId, dest, form.homeUrl, form.homeId, form.officeUrl, form.officeId, b.formSeller ?? prev.formSeller, b.formPage ?? prev.formPage, b.dataRequest ?? prev.dataRequest, b.shippingCost ?? prev.shippingCost, b.welcomeMessage ?? prev.welcomeMessage, b.dailyBudgetUsd ?? prev.dailyBudgetUsd, b.replyWaitSeconds === undefined ? prev.replyWaitSeconds : b.replyWaitSeconds],
     );
+    await db.query(`UPDATE athena_settings SET boost_enabled = $2, boost_daily_limit = $3 WHERE company_id = $1`, [req.ctx.companyId, b.boostEnabled ?? prev.boostEnabled, b.boostDailyLimit ?? prev.boostDailyLimit]);
     shadow.forgetReplyWait();
     await auditBy(req.ctx, { action: 'athena.ajustes', entityType: 'empresa', entityId: req.ctx.companyId, summary: `Cambió los ajustes de Athena (las ventas van a ${dest === 'formulario' ? 'el formulario de Google' : 'Hermes'})` });
     return { ok: true };

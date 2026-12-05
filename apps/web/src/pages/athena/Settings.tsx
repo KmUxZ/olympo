@@ -5,7 +5,7 @@ import { useAuth } from '../../auth';
 import { api, useApi } from '../../lib/api';
 import { Badge, ErrorNote, Field, Loading, PageHero } from '../../components/ui';
 
-interface S { enabled: boolean; assistantName: string; businessAbout: string; tone: string; shippingPolicy: string; paymentPolicy: string; extraRules: string; dataRequest: string; welcomeMessage: string; dailyBudgetUsd: number; replyWaitSeconds: number | null; shippingCost: number; model: string; createOrders: boolean; orderDestination: 'hermes' | 'formulario'; formHomeUrl: string; formOfficeUrl: string; formSeller: string; formPage: string }
+interface S { enabled: boolean; assistantName: string; businessAbout: string; tone: string; shippingPolicy: string; paymentPolicy: string; extraRules: string; dataRequest: string; welcomeMessage: string; dailyBudgetUsd: number; replyWaitSeconds: number | null; shippingCost: number; model: string; boostEnabled: boolean; boostDailyLimit: number; createOrders: boolean; orderDestination: 'hermes' | 'formulario'; formHomeUrl: string; formOfficeUrl: string; formSeller: string; formPage: string }
 interface FormsCheck { forms: { kind: 'domicilio' | 'oficina'; ok: boolean; title: string; problems: string[] }[]; categories: string[]; pages: string[] }
 const MODEL_LABEL: Record<string, string> = {
   'claude-opus-5-5': 'Claude Opus 5.5 · el más capaz (recomendado)',
@@ -168,6 +168,15 @@ export function AthenaSettings() {
           <div className="row">
             <div className="grow">
               <Field label="Modelo de IA" hint="Es lo que más cambia el tiempo de respuesta: Sonnet contesta más rápido y cuesta la mitad; Opus sigue mejor las reglas."><select value={f.model} onChange={(e) => set('model', e.target.value)}>{data.data.models.map((m) => <option key={m} value={m}>{MODEL_LABEL[m] ?? m}</option>)}</select></Field>
+              <label className="check">
+                <input type="checkbox" checked={!!f.boostEnabled} disabled={f.model !== 'claude-haiku-5-5'} onChange={(e) => set('boostEnabled', e.target.checked)} /> Subir a Sonnet en los chats difíciles
+              </label>
+              <p className="xs muted" style={{ margin: 0 }}>Solo aplica si el modelo de arriba es Haiku. Cuando el cliente está molesto o Athena se enreda dos veces seguidas con los datos del pedido, ese mensaje lo responde Sonnet y el siguiente vuelve a Haiku. Cuesta más por mensaje, por eso tiene tope.</p>
+              {!!f.boostEnabled && f.model === 'claude-haiku-5-5' && (
+                <Field label="Máximo de mensajes al día con Sonnet">
+                  <input type="number" min={1} max={5000} step={1} style={{ maxWidth: 200 }} value={f.boostDailyLimit ?? 50} onChange={(e) => set('boostDailyLimit', Math.max(1, Math.min(5000, Math.round(Number(e.target.value) || 1))))} />
+                </Field>
+              )}
               <Field label="Espera antes de responder (segundos)" hint="Athena espera este tiempo por si el cliente manda varios mensajes seguidos, y así contesta una sola vez. De 1 a 10. Vacío = 2,5. Aplica en las líneas que tienen pegada la dirección de avisos en Pancake.">
                 <input type="number" min={1} max={10} step={0.5} style={{ maxWidth: 200 }} placeholder="2.5" value={f.replyWaitSeconds ?? ''} onChange={(e) => set('replyWaitSeconds', e.target.value === '' ? null : Math.max(1, Math.min(10, Number(e.target.value) || 1)))} />
               </Field>

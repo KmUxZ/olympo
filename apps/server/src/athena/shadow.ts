@@ -704,8 +704,56 @@ export async function adopt(companyId: string, chat: string, by: string, lineId?
 }
 
 /** Tarea frecuente: las empresas con Athena en vivo se leen más seguido, para que el cliente no espere. */
+/** Cuántas veces se ha reintentado cada mensaje que quedó sin respuesta, y cuándo fue la última revisión. */
+const retried = new Map<string, number>();
+let sweptAt = 0;
+let sweeping = false;
+const WAITING_SWEEP_MS = Math.max(0, Number(process.env.ATHENA_WAITING_SWEEP_MS ?? 60_000) || 0);
+
+/**
+ * Red de seguridad: chats que lleva Athena donde el cliente escribió y nadie le respondió (un reinicio a mitad de la respuesta,
+ * un fallo pasajero de Pancake o de la IA). Cada uno se vuelve a leer de Pancake y pasa por las mismas reglas de siempre,
+ * así que no responde lo que no debe (etiqueta, horario, chats que ya lleva una persona). Hasta tres intentos por mensaje.
+ */
+export async function sweepWaiting(): Promise<number> {
+  if (sweeping || !aiReady()) return 0;
+  sweeping = true;
+  try {
+    const { rows } = await db.query<{ line_id: string; external_id: string; msg: string }>(
+      `SELECT c.line_id, c.external_id, w.id::text AS msg
+         FROM athena_conversations c
+         JOIN athena_lines l ON l.id = c.line_id AND l.live_enabled AND l.shadow_enabled AND l.pancake_token IS NOT NULL
+         CROSS JOIN LATERAL (SELECT m.id, m.role, m.created_at FROM athena_messages m WHERE m.conversation_id = c.id AND m.role <> 'sistema' ORDER BY m.created_at DESC, m.id DESC LIMIT 1) w
+        WHERE c.is_live AND c.status = 'bot' AND c.external_id IS NOT NULL AND c.hold_until IS NULL AND c.quiet_at IS NULL
+          AND (c.reply_lock IS NULL OR c.reply_lock < now()) AND c.last_message_at > now() - interval '3 hours'
+          AND w.role = 'cliente' AND w.created_at < now() - interval '45 seconds' AND w.created_at > now() - ($1::bigint * interval '1 millisecond')
+        ORDER BY w.created_at LIMIT 40`,
+      [LIVE_BACKLOG_MS],
+    );
+    let done = 0;
+    for (const r of rows) {
+      const tries = retried.get(r.msg) ?? 0;
+      if (tries >= 3) continue;
+      const key = `${r.line_id}|${r.external_id}`;
+      if (pushed.has(key)) continue; // ya lo tiene una pasada o un aviso
+      if (retried.size > 5000) retried.clear();
+      retried.set(r.msg, tries + 1);
+      pushed.set(key, { timer: null, busy: false, again: false });
+      await runPush(r.line_id, r.external_id, key);
+      done++;
+    }
+    return done;
+  } finally {
+    sweeping = false;
+  }
+}
+
 export async function pollLive(): Promise<void> {
   await releaseHolds().catch(() => undefined);
+  if (WAITING_SWEEP_MS && Date.now() - sweptAt >= WAITING_SWEEP_MS) {
+    sweptAt = Date.now();
+    void sweepWaiting().catch(() => undefined);
+  }
   const { rows } = await db.query<{ company_id: string }>(`SELECT DISTINCT company_id FROM athena_lines WHERE shadow_enabled AND live_enabled AND pancake_token IS NOT NULL`);
   for (const r of rows) await pollCompany(r.company_id, undefined, true, true).catch(() => undefined);
 }
