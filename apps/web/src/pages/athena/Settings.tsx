@@ -5,7 +5,7 @@ import { useAuth } from '../../auth';
 import { api, useApi } from '../../lib/api';
 import { Badge, ErrorNote, Field, Loading, PageHero } from '../../components/ui';
 
-interface S { enabled: boolean; assistantName: string; businessAbout: string; tone: string; shippingPolicy: string; paymentPolicy: string; extraRules: string; dataRequest: string; welcomeMessage: string; dailyBudgetUsd: number; replyWaitSeconds: number | null; shippingCost: number; model: string; boostEnabled: boolean; boostDailyLimit: number; createOrders: boolean; orderDestination: 'hermes' | 'formulario'; formHomeUrl: string; formOfficeUrl: string; formSeller: string; formPage: string }
+interface S { enabled: boolean; assistantName: string; businessAbout: string; tone: string; shippingPolicy: string; paymentPolicy: string; extraRules: string; dataRequest: string; welcomeMessage: string; dailyBudgetUsd: number; replyWaitSeconds: number | null; shippingCost: number; shippingCostBogota: number | null; model: string; boostEnabled: boolean; boostDailyLimit: number; createOrders: boolean; orderDestination: 'hermes' | 'formulario'; formHomeUrl: string; formOfficeUrl: string; formSeller: string; formPage: string }
 interface FormsCheck { forms: { kind: 'domicilio' | 'oficina'; ok: boolean; title: string; problems: string[] }[]; categories: string[]; pages: string[] }
 const MODEL_LABEL: Record<string, string> = {
   'claude-opus-5-5': 'Claude Opus 5.5 · el más capaz (recomendado)',
@@ -111,6 +111,9 @@ export function AthenaSettings() {
           <h3 style={{ margin: 0 }}>Valor del envío</h3>
           <Field label="Costo de envío que paga el cliente" hint="Se suma al valor de los productos: es el total que Athena le dice al cliente y el que registra. Pon 0 si el envío va incluido en el precio.">
             <input type="number" min={0} max={500000} step={100} style={{ maxWidth: 200 }} value={f.shippingCost} onChange={(e) => set('shippingCost', Math.max(0, Math.round(Number(e.target.value) || 0)))} />
+          </Field>
+          <Field label="Costo de envío en Bogotá (opcional)" hint="Solo si en Bogotá se cobra distinto. Athena usa este valor cuando la ciudad del cliente es Bogotá y el de arriba para el resto del país. Vacío = el mismo valor para todas las ciudades.">
+            <input type="number" min={0} max={500000} step={100} style={{ maxWidth: 200 }} placeholder="Igual al de arriba" value={f.shippingCostBogota ?? ''} onChange={(e) => set('shippingCostBogota', e.target.value === '' ? null : Math.max(0, Math.round(Number(e.target.value) || 0)))} />
           </Field>
           </div>
           <div hidden={tab !== 'voz'} className="stack">

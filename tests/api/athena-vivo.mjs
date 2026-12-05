@@ -85,6 +85,7 @@ createServer((req, res) => {
       : /sin motivo/i.test(said) ? tool('pasar_a_humano', { motivo: ' - ' })
       : /asesor/i.test(said) ? tool('pasar_a_humano', { motivo: 'El cliente pide una persona' })
       : /fotos/i.test(said) ? tool('enviar_fotos', { producto: 'Camisetas Básicas' })
+      : /pedido para (bogot|medell)/i.test(said) ? tool('guardar_datos', { nombre: 'Ana Ruiz', productos: '5 camisetas', total: 99900, categoria: 'camisetas basicas', entrega: 'domicilio', ciudad: /bogot/i.test(said) ? 'Bogotá' : 'Medellín', direccion: 'carrera 15 # 20-19', barrio: 'Centro' })
       : /cartagena/i.test(said) ? tool('guardar_datos', { nombre: 'Laura Gómez', productos: '5 camisetas', total: 99900, categoria: 'camisetas basicas', entrega: 'domicilio', ciudad: 'Cartagena', direccion: 'carrera 15 # 20-19', barrio: 'Remanso' })
       : msg([{ type: 'text', text: `RESPUESTA a: ${said}` }], 'end_turn');
     res.end(JSON.stringify(out));
@@ -391,6 +392,21 @@ write(BO, 'es un robo cuatro');
 await poll();
 check('pasado el tope del día, sigue con Haiku', modelOf('es un robo cuatro').join() === 'claude-haiku-5-5', modelOf('es un robo cuatro'));
 await call('PUT', '/api/athena/settings', adm, { ...settings, boostEnabled: false });
+
+// ── Envío distinto en Bogotá ──
+r = await call('PUT', '/api/athena/settings', adm, { ...settings, shippingCost: 17900, shippingCostBogota: 13900 });
+check('se guarda un envío aparte para Bogotá', r.status === 200 && (await call('GET', '/api/athena/settings', adm)).json.settings.shippingCostBogota === 13900, r.json);
+const SB = `${PAGE}_573001117701`, SM = `${PAGE}_573001117702`;
+write(SB, 'pedido para bogotá');
+write(SM, 'pedido para medellín');
+await poll();
+// A esta altura los chats nuevos entran en sombra: lo que Athena respondería queda guardado en la conversación.
+const saidTo = async (phone) => { for (let i = 0; i < 40; i++) { const c = await byPhone(phone, 'sombra'); const said = c ? (await conv(c.id)).messages.filter((m) => m.role === 'athena').map((m) => m.body) : []; if (said.length) return said; await wait(250); } return []; };
+const toBogota = await saidTo('3001117701'), toCountry = await saidTo('3001117702');
+check('al cliente de Bogotá se le suma el envío de Bogotá', toBogota.some((t) => t.includes('$113.800') && t.includes('envío $13.900')), toBogota);
+check('al del resto del país, el envío general', toCountry.some((t) => t.includes('$117.800') && t.includes('envío $17.900')), toCountry);
+r = await call('PUT', '/api/athena/settings', adm, { ...settings, shippingCost: 0, shippingCostBogota: null });
+check('vacío vuelve a un solo valor', r.status === 200 && (await call('GET', '/api/athena/settings', adm)).json.settings.shippingCostBogota === null, r.json);
 
 // ── Apagar ──
 const sentC3 = sentTo(C3).length;

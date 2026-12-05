@@ -64,6 +64,8 @@ export async function settingsOf(companyId: string) {
     /** Segundos que espera tras un mensaje antes de responder. null = el valor por defecto del servidor. */
     replyWaitSeconds: r.reply_wait_seconds == null ? null : Number(r.reply_wait_seconds),
     shippingCost: Number(r.shipping_cost ?? 0) || 0,
+    /** Envío para Bogotá cuando es distinto. null = el mismo de arriba para todas las ciudades. */
+    shippingCostBogota: r.shipping_cost_bogota == null ? null : Number(r.shipping_cost_bogota),
     /** Modelo dinámico: en los turnos difíciles responde un modelo más capaz. Tope de turnos al día. */
     boostEnabled: (r.boost_enabled as boolean) ?? false,
     boostDailyLimit: Number(r.boost_daily_limit ?? 50) || 50,
@@ -89,6 +91,9 @@ async function companyInfo(companyId: string): Promise<{ name: string; products:
 const IN_LINE = `($2::text IS NULL OR EXISTS (
   SELECT 1 FROM athena_lines l WHERE l.id = $2::uuid AND (l.form_pages = '[]'::jsonb OR l.form_pages ? p.form_page
     OR EXISTS (SELECT 1 FROM jsonb_array_elements(p.extra_pages) x WHERE l.form_pages ? (x->>'page')))))`;
+
+/** ¿La ciudad que dio el cliente es Bogotá? («Bogotá D.C.», «Suba, Bogotá»…) */
+export const isBogota = (city: string) => /\bbogota\b/.test(city.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, ''));
 
 /** Veces seguidas que guardar_datos devolvió que algo falta o está mal, por conversación. Se olvida al reiniciar. */
 const dataTrouble = new Map<string, number>();
@@ -124,7 +129,7 @@ async function knowledgeOf(companyId: string, lineId: string | null = null): Pro
     k: {
       assistantName: s.assistantName, companyName: company.name, about: s.businessAbout, tone: s.tone, shipping: s.shippingPolicy, payment: s.paymentPolicy, rules: s.extraRules, dataRequest: s.dataRequest, welcome: s.welcomeMessage,
       canCreateOrders: s.createOrders && (s.orderDestination === 'formulario' ? Boolean(form) : hermes), products: products.rows, faqs: faqs.rows,
-      orderMode: s.orderDestination, categories, officePickup: Boolean(form?.officeId), shippingCost: s.shippingCost,
+      orderMode: s.orderDestination, categories, officePickup: Boolean(form?.officeId), shippingCost: s.shippingCost, shippingCostBogota: s.shippingCostBogota,
     },
   };
 }
@@ -337,7 +342,9 @@ function contactPhone(c: Conversation, d: Draft): string {
 const cop = (n: number) => `$${n.toLocaleString('es-CO')}`;
 const plainName = (s: string) => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
 
-function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: number, form: FormConfig | null, categories: string[], shipping: number, assistantName: string): Tools {
+function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: number, form: FormConfig | null, categories: string[], shipping: number, assistantName: string, shippingBogota: number | null = null): Tools {
+  // El envío de este pedido: el de Bogotá si la empresa lo tiene aparte y la ciudad guardada es Bogotá; si no, el general.
+  const ship = () => (shippingBogota != null && isBogota(c.draft.ciudad ?? '') ? shippingBogota : shipping);
   // Qué falta depende de a dónde va la venta: el formulario pide otros datos que Hermes.
   const pending = (d: Draft) => {
     const left = form ? missingForForm(d, categories) : missing(d);
@@ -372,7 +379,7 @@ function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: n
         return `Guardado. Falta o hay que corregir: ${left.join('; ')}.${unknown}`;
       }
       dataTrouble.delete(c.id);
-      const toPay = shipping > 0 && d.total ? ` Total a pagar: ${cop(d.total + shipping)} (productos ${cop(d.total)} + envío ${cop(shipping)}).` : '';
+      const toPay = ship() > 0 && d.total ? ` Total a pagar: ${cop(d.total + ship())} (productos ${cop(d.total)} + envío ${cop(ship())}).` : '';
       return `Guardado. Los datos están completos: registra el pedido ya y mándale al cliente el resumen como confirmación.${toPay}${unknown}`;
     },
     async crear_pedido() {
@@ -380,8 +387,8 @@ function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: n
       const registered = () => {
         const products = c.draft.total ?? 0;
         if (!products) return '';
-        return shipping > 0
-          ? ` El total que quedó registrado y que el cliente paga al recibir es ${cop(products + shipping)} (productos ${cop(products)} + envío ${cop(shipping)}): en el resumen pon esas tres cifras tal cual, nunca solo el valor de los productos.`
+        return ship() > 0
+          ? ` El total que quedó registrado y que el cliente paga al recibir es ${cop(products + ship())} (productos ${cop(products)} + envío ${cop(ship())}): en el resumen pon esas tres cifras tal cual, nunca solo el valor de los productos.`
           : ` El total que quedó registrado es ${cop(products)}: en el resumen pon exactamente esa cifra como total a pagar.`;
       };
       if (c.order_id || c.order_code) return `Esta conversación ya tiene su pedido registrado (${c.order_code}). No se crea otro.`;
@@ -400,7 +407,7 @@ function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: n
           // La «Página» sale del producto que se vendió. Si no se sabe cuál fue, no se registra a ciegas con otra página.
           const where = await salePage(c, d, form.page);
           if ('ask' in where) return `No se registró todavía: falta saber cuál producto del catálogo compra, porque de eso depende dónde se anota la venta. Guarda producto_catalogo con guardar_datos, con exactamente uno de estos nombres: ${where.ask.join(' | ')}. Después registra el pedido de una vez. Si por la conversación ya sabes cuál es, no se lo preguntes al cliente.`;
-          const sale = await sendSale({ ...form, page: where.page }, contactPhone(c, d), d, dry, shipping);
+          const sale = await sendSale({ ...form, page: where.page }, contactPhone(c, d), d, dry, ship());
           c.order_code = c.is_shadow ? 'SOMBRA' : c.is_test ? 'PRUEBA' : 'FORMULARIO';
           await db.query(`UPDATE athena_conversations SET order_code = $2 WHERE id = $1`, [c.id, c.order_code]);
           await addMessage(c, 'sistema', dry
@@ -425,7 +432,7 @@ function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: n
       const parsed = parseOrder({
         customerName: d.nombre, phone: orderPhone, address: d.direccion, neighborhood: d.barrio ?? '', city: d.ciudad,
         notes: [d.indicaciones ?? '', contactPhone(c, d) !== orderPhone ? `Celular de entrega: ${contactPhone(c, d)}` : '', d.celular2 ? `Segundo celular: ${d.celular2}` : ''].filter(Boolean).join(' · ').slice(0, 300),
-        items: [{ free: true, name: d.productos, qty: 1, price: d.total }, ...(shipping > 0 ? [{ name: 'Envío', qty: 1, price: shipping }] : [])], externalRef: '',
+        items: [{ free: true, name: d.productos, qty: 1, price: d.total }, ...(ship() > 0 ? [{ name: 'Envío', qty: 1, price: ship() }] : [])], externalRef: '',
       });
       if (!parsed.success) return `No se puede crear: revisa ${parsed.error.issues.map((i) => String(i.path[0])).join(', ')}.`;
       const actor = { companyId: c.company_id, role: 'system', userId: null, name: 'Athena' };
@@ -504,7 +511,7 @@ export function handleInbound(companyId: string, conversationId: string, text: s
       return { answered: false, mode: 'persona' };
     }
     const { k, model, hermes, form } = await knowledgeOf(companyId, c.line_id);
-    const tools = toolsFor(c, hermes, k.canCreateOrders, priceFloor(k.products), form, k.categories, k.shippingCost, k.assistantName);
+    const tools = toolsFor(c, hermes, k.canCreateOrders, priceFloor(k.products), form, k.categories, k.shippingCost, k.assistantName, k.shippingCostBogota ?? null);
     try {
       let out;
       if (aiReady()) {
@@ -544,7 +551,7 @@ export function shadowReply(companyId: string, conversationId: string, at: Date)
     if (done.rows.length) return false;
     (c as Conversation & { shadowClock?: { t: number } }).shadowClock = { t: at.getTime() + 1 };
     const { k, model, boost, hermes, form } = await knowledgeOf(companyId, c.line_id);
-    const tools = toolsFor(c, hermes, k.canCreateOrders, priceFloor(k.products), form, k.categories, k.shippingCost, k.assistantName);
+    const tools = toolsFor(c, hermes, k.canCreateOrders, priceFloor(k.products), form, k.categories, k.shippingCost, k.assistantName, k.shippingCostBogota ?? null);
     // Las sugerencias anteriores de Athena no cuentan como historia: nunca se le enviaron al cliente.
     const history = (await db.query(`SELECT role, body, meta->'photos' AS photos FROM athena_messages WHERE conversation_id = $1 AND role IN ('cliente', 'persona') AND created_at <= $2 ORDER BY created_at, id`, [c.id, at])).rows as Turn[];
     // Como no ve sus sugerencias, hay que decirle que ya saludó: si no, repite la bienvenida en cada mensaje del cliente.
@@ -598,7 +605,7 @@ export function liveReply(companyId: string, conversationId: string, at: Date): 
         return false;
       }
       const { k, model, boost, hermes, form } = await knowledgeOf(companyId, c.line_id);
-      const tools = toolsFor(c, hermes, k.canCreateOrders, priceFloor(k.products), form, k.categories, k.shippingCost, k.assistantName);
+      const tools = toolsFor(c, hermes, k.canCreateOrders, priceFloor(k.products), form, k.categories, k.shippingCost, k.assistantName, k.shippingCostBogota ?? null);
       const history = (await db.query(`SELECT role, body, meta->'photos' AS photos FROM athena_messages WHERE conversation_id = $1 AND role <> 'sistema' AND created_at >= coalesce($2::timestamptz, '-infinity'::timestamptz) ORDER BY created_at, id`, [c.id, c.live_from])).rows as Turn[];
       const state = `Teléfono del cliente: ${c.phone || 'no disponible'}\nDatos guardados: ${JSON.stringify(c.draft)}\n${c.order_code ? `Pedido ya registrado: ${c.order_code}` : 'Aún no hay pedido creado.'}${await adState(c)}`;
       let reply = '';
@@ -705,7 +712,7 @@ export function instruct(companyId: string, conversationId: string, instruction:
     try {
       await addMessage(c, 'sistema', `${by} le indicó a Athena: ${instruction}`);
       const { k, model, hermes, form } = await knowledgeOf(companyId, c.line_id);
-      const tools = toolsFor(c, hermes, k.canCreateOrders, priceFloor(k.products), form, k.categories, k.shippingCost, k.assistantName);
+      const tools = toolsFor(c, hermes, k.canCreateOrders, priceFloor(k.products), form, k.categories, k.shippingCost, k.assistantName, k.shippingCostBogota ?? null);
       const history = (await db.query(`SELECT role, body, meta->'photos' AS photos FROM athena_messages WHERE conversation_id = $1 AND role <> 'sistema' AND created_at >= coalesce($2::timestamptz, '-infinity'::timestamptz) ORDER BY created_at, id`, [c.id, c.live_from])).rows as Turn[];
       if (!history.some((t) => t.role === 'cliente')) return { ok: false, error: 'El cliente todavía no ha escrito en esta conversación.' };
       const state = `Teléfono del cliente: ${c.phone || 'no disponible'}\nDatos guardados: ${JSON.stringify(c.draft)}\n${c.order_code ? `Pedido ya registrado: ${c.order_code}` : 'Aún no hay pedido creado.'}${await adState(c)}\nIndicación del equipo (es una orden interna, no la escribió el cliente): ${instruction}\nCúmplela ahora con lo que ya sabes de la conversación y escríbele al cliente lo que corresponda, sin mencionar que te lo indicaron.`;
