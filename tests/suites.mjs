@@ -27,6 +27,7 @@ export const SUITES = [
   { name: 'modo-confirmacion', kind: 'api', file: 'modo.mjs', what: 'Confirmación obligatoria, informativa o sin mensaje' },
   { name: 'operadores', kind: 'api', file: 'operators.mjs', what: 'Operadores logísticos y subida de guías' },
   { name: 'hoko', kind: 'api', file: 'hoko.mjs', what: 'Avisos de guía de Hoko' },
+  { name: 'logigho', kind: 'api', file: 'logigho.mjs', what: 'Guías creadas por LogiGho: conectar, generar, consultar y anular', env: { LOGIGHO_TRACK_HOURS: '0.001' } },
   { name: 'guia-pdf', kind: 'api', file: 'pdf.mjs', what: 'Enlace al PDF de la guía y cuenta de Hoko' },
   { name: 'guia-foto', kind: 'api', file: 'guia-foto.mjs', what: 'La guía llega como foto en el chat; si no se puede, llega el enlace', env: { HOKO_PDF_TEST_ORIGIN: 'http://127.0.0.1:4191' } },
   { name: 'oficina', kind: 'api', file: 'office2.mjs', what: 'Bandeja de pedidos en oficina' },

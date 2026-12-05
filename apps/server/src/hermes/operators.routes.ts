@@ -95,7 +95,7 @@ export function operatorRoutes(app: FastifyInstance): void {
   app.get('/api/hermes/operators', guard('admin', 'supervisor'), async (req) => {
     const isAdmin = req.ctx.role === 'admin';
     const { rows } = await db.query(
-      `SELECT op.id, op.name, op.carrier, op.driver, op.active, op.webhook_key, op.last_event_at AS "lastEventAt", op.api_email, (op.api_password IS NOT NULL) AS "hasAccount", op.api_error AS "accountError", op.api_store AS "accountStore", op.api_error_at AS "accountErrorAt",
+      `SELECT op.id, op.name, op.carrier, op.driver, op.active, op.webhook_key, op.last_event_at AS "lastEventAt", op.api_email, (op.api_password IS NOT NULL) AS "hasAccount", op.api_config AS "logigho", op.api_error AS "accountError", op.api_store AS "accountStore", op.api_error_at AS "accountErrorAt",
               (SELECT count(*)::int FROM hermes_operator_events e WHERE e.operator_id = op.id AND e.order_id IS NULL AND e.at >= now() - interval '7 days') AS "unmatched",
               (SELECT count(*)::int FROM hermes_orders o WHERE o.operator_id = op.id AND o.status = 'confirmado') AS "toDispatch",
               (SELECT count(*)::int FROM hermes_orders o WHERE o.operator_id = op.id AND o.status IN ('despachado', 'en_reparto', 'novedad')) AS "onTheWay"
@@ -103,7 +103,7 @@ export function operatorRoutes(app: FastifyInstance): void {
       [req.ctx.companyId],
     );
     // Cuentas conectadas antes de que se guardara la tienda: se averigua una sola vez.
-    if (isAdmin) for (const op of rows as { id: string; hasAccount: boolean; accountStore: string | null }[]) if (op.hasAccount && !op.accountStore) op.accountStore = await rememberStore(op.id);
+    if (isAdmin) for (const op of rows as { id: string; driver: string; hasAccount: boolean; accountStore: string | null }[]) if (op.hasAccount && !op.accountStore && op.driver !== 'logigho') op.accountStore = await rememberStore(op.id);
     const none = await db.query(`SELECT count(*)::int AS n FROM hermes_orders WHERE company_id = $1 AND operator_id IS NULL AND status = 'confirmado'`, [req.ctx.companyId]);
     // La dirección de avisos lleva una clave: solo la ve el administrador.
     const operators = rows.map(({ webhook_key, api_email, ...op }) => ({ ...op, accountEmail: isAdmin ? (api_email ?? '') : '', webhookUrl: isAdmin && webhook_key ? `${publicUrl()}/api/hermes/webhook/hoko/${webhook_key}` : null }));

@@ -8,7 +8,7 @@ import { sheetFileText } from '../../lib/xlsx';
 import { Badge, Empty, ErrorNote, Field, FormModal, Loading, Modal } from '../../components/ui';
 import { parseColumns } from './Import';
 
-export interface Operator { accountStore?: string | null; accountError?: string | null; accountErrorAt?: string | null; id: string; name: string; carrier: string; driver: string; active: boolean; toDispatch: number; onTheWay: number; webhookUrl: string | null; lastEventAt: string | null; unmatched: number; hasAccount: boolean; accountEmail: string }
+export interface Operator { logigho?: LogighoConfig | null; accountStore?: string | null; accountError?: string | null; accountErrorAt?: string | null; id: string; name: string; carrier: string; driver: string; active: boolean; toDispatch: number; onTheWay: number; webhookUrl: string | null; lastEventAt: string | null; unmatched: number; hasAccount: boolean; accountEmail: string }
 interface OperatorEvent { id: string; at: string; externalRef: string; guideNumber: string; stateName: string; phone: string; result: string; code: string | null }
 export interface OperatorList { operators: Operator[]; unassignedToDispatch: number }
 
@@ -40,11 +40,11 @@ export function OperatorsCard() {
                   <td><strong>{op.name}</strong>{!op.active && <> <Badge tone="plain">Desactivado</Badge></>}</td>
                   <td>{op.carrier || '—'}</td>
                   <td className="small">
-                    {op.driver === 'hoko' ? <><Badge tone="ok">Automáticas</Badge><span className="sub">{op.lastEventAt ? `Último aviso ${ago(op.lastEventAt)}` : 'Aún no llega ningún aviso'}{op.unmatched > 0 ? ` · ${op.unmatched} sin pedido` : ''}</span></> : 'Por archivo o a mano'}
+                    {op.driver === 'logigho' ? <><Badge tone="ok">Se crean aquí</Badge><span className="sub">LogiGho{op.logigho?.storeName ? ` · ${op.logigho.storeName}` : ''}</span></> : op.driver === 'hoko' ? <><Badge tone="ok">Automáticas</Badge><span className="sub">{op.lastEventAt ? `Último aviso ${ago(op.lastEventAt)}` : 'Aún no llega ningún aviso'}{op.unmatched > 0 ? ` · ${op.unmatched} sin pedido` : ''}</span></> : 'Por archivo o a mano'}
                   </td>
                   <td>{op.toDispatch}</td>
                   <td>{op.onTheWay}</td>
-                  <td className="nowrap"><button className="btn sm" onClick={() => setConnecting(op.id)}>{op.driver === 'hoko' ? 'Avisos' : isAdmin ? 'Conectar' : 'Avisos'}</button>{isAdmin && <>{' '}<button className="btn sm" onClick={() => setEditing(op)}>Editar</button></>}</td>
+                  <td className="nowrap"><button className="btn sm" onClick={() => setConnecting(op.id)}>{op.driver === 'logigho' ? (isAdmin ? 'LogiGho' : 'Avisos') : op.driver === 'hoko' ? 'Avisos' : isAdmin ? 'Conectar' : 'Avisos'}</button>{isAdmin && <>{' '}<button className="btn sm" onClick={() => setEditing(op)}>Editar</button></>}</td>
                 </tr>
               ))}
             </tbody>
@@ -131,11 +131,14 @@ function ConnectModal({ operator, isAdmin, onClose, onChanged }: { operator: Ope
     <Modal title={`${operator.name} · guías automáticas`} onClose={onClose} wide>
       <div className="modal-body">
         <ErrorNote error={error} />
-        {!on ? (
+        {!on && operator.driver === 'logigho' ? (
+          isAdmin ? <LogighoCard operator={operator} onChanged={onChanged} /> : <p className="small muted">Las guías de este operador se crean desde cada pedido, con LogiGho. Solo el administrador cambia la cuenta.</p>
+        ) : !on ? (
           <>
             <p>Si este operador es <strong>Hoko</strong>, Hermes puede recibir solo las guías y los estados: Hoko avisa cada vez que una guía cambia y Hermes despacha el pedido, le envía la guía al cliente y registra reparto, novedades, entregas y devoluciones.</p>
             <p className="small muted">No hace falta guardar aquí tu usuario ni tu contraseña de Hoko. Para los demás operadores, sigue subiendo el archivo de guías en «Pedidos».</p>
             {isAdmin ? <div className="actions"><button className="btn primary" disabled={busy} onClick={() => void set('hoko')}>Activar avisos de Hoko</button></div> : <p className="small muted">Solo el administrador puede activarlo.</p>}
+            {isAdmin && <LogighoCard operator={operator} onChanged={onChanged} />}
           </>
         ) : (
           <>
@@ -212,6 +215,131 @@ function ConnectModal({ operator, isAdmin, onClose, onChanged }: { operator: Ope
         )}
       </div>
     </Modal>
+  );
+}
+
+// ───────── LogiGho ─────────
+export interface LogighoConfig { storeId: number; storeName: string; carrier: string; productId: number | null; weight: number; length: number; width: number; height: number; document: string }
+const CARRIER_LABEL: Record<string, string> = { INTERRAPIDISIMO: 'Interrapidísimo', ENVIA: 'Envía', TCC: 'TCC', SERVIENTREGA: 'Servientrega' };
+
+/** Cuenta de LogiGho del operador: con ella Hermes crea la guía desde el pedido. */
+function LogighoCard({ operator, onChanged }: { operator: Operator; onChanged: () => Promise<unknown> }) {
+  const saved = operator.driver === 'logigho' ? operator.logigho ?? null : null;
+  const [editing, setEditing] = useState(false);
+  const [keys, setKeys] = useState({ clientId: '', clientSecret: '', apiKey: '' });
+  const [options, setOptions] = useState<{ carriers: string[]; stores: { id: number; name: string }[] } | null>(null);
+  const [cfg, setCfg] = useState({ storeId: String(saved?.storeId ?? ''), carrier: saved?.carrier ?? '', productId: String(saved?.productId ?? ''), weight: String(saved?.weight ?? 1), length: String(saved?.length ?? 10), width: String(saved?.width ?? 10), height: String(saved?.height ?? 10), document: saved?.document ?? '' });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const hasKeys = Boolean(keys.clientId.trim() && keys.clientSecret.trim() && keys.apiKey.trim());
+  const typed = hasKeys ? { clientId: keys.clientId.trim(), clientSecret: keys.clientSecret.trim(), apiKey: keys.apiKey.trim() } : {};
+
+  async function attempt(fn: () => Promise<void>) {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await fn();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  const check = () => attempt(async () => {
+    const res = await api<{ carriers: string[]; stores: { id: number; name: string }[] }>('POST', `/api/hermes/operators/${operator.id}/logigho/check`, typed);
+    setOptions(res);
+    setCfg((c) => ({ ...c, carrier: c.carrier && res.carriers.includes(c.carrier) ? c.carrier : res.carriers.includes('INTERRAPIDISIMO') ? 'INTERRAPIDISIMO' : res.carriers[0] ?? '', storeId: c.storeId || (res.stores.length === 1 ? String(res.stores[0].id) : '') }));
+  });
+  const save = () => attempt(async () => {
+    const storeId = Number(cfg.storeId);
+    await api('PUT', `/api/hermes/operators/${operator.id}/logigho`, {
+      ...typed, storeId, storeName: options?.stores.find((s) => s.id === storeId)?.name ?? (saved?.storeId === storeId ? saved.storeName : ''), carrier: cfg.carrier,
+      productId: cfg.productId.trim() ? Number(cfg.productId) : null, weight: Number(cfg.weight), length: Number(cfg.length), width: Number(cfg.width), height: Number(cfg.height), document: cfg.document.replace(/\D/g, ''),
+    });
+    setKeys({ clientId: '', clientSecret: '', apiKey: '' });
+    setEditing(false);
+    setOptions(null);
+    setNotice('Cuenta de LogiGho conectada. Ya puedes generar la guía desde cada pedido confirmado.');
+    await onChanged();
+  });
+  const remove = () => attempt(async () => {
+    await api('DELETE', `/api/hermes/operators/${operator.id}/logigho`);
+    setOptions(null);
+    await onChanged();
+  });
+  const num = (key: 'weight' | 'length' | 'width' | 'height', label: string) => (
+    <div className="grow"><Field label={label}><input type="number" required min={key === 'weight' ? 0.1 : 1} step={key === 'weight' ? 0.1 : 1} value={cfg[key]} onChange={(e) => setCfg({ ...cfg, [key]: e.target.value })} /></Field></div>
+  );
+
+  return (
+    <div className="card card-pad stack">
+      <div className="row">
+        <strong className="grow">Crear las guías con LogiGho</strong>
+        {saved ? <Badge tone="ok">Cuenta conectada</Badge> : <Badge tone="plain">Sin conectar</Badge>}
+      </div>
+      <ErrorNote error={error} />
+      {notice && <div className="alert ok" role="status">{notice}</div>}
+      {saved && !editing ? (
+        <>
+          <p className="small" style={{ margin: 0 }}>
+            Tienda <strong>{saved.storeName || `n.º ${saved.storeId}`}</strong> · <strong>{CARRIER_LABEL[saved.carrier] ?? saved.carrier}</strong> · {saved.weight} kg, {saved.length}×{saved.width}×{saved.height} cm
+            {saved.productId ? <> · producto n.º {saved.productId}</> : null} · {saved.document ? 'con documento por defecto' : 'pide la cédula del cliente en cada guía'}
+          </p>
+          <p className="xs muted" style={{ margin: 0 }}>En cada pedido confirmado aparece «Generar guía en LogiGho». LogiGho no avisa reparto ni novedades: Hermes solo trae de allí la entrega y la devolución, unas horas después de que pasan.</p>
+          <div className="actions">
+            <button className="btn sm" disabled={busy} onClick={() => { setEditing(true); void check(); }}>Cambiar configuración</button>
+            <button className="btn sm danger" disabled={busy} onClick={() => window.confirm('¿Quitar la cuenta de LogiGho? Ya no se podrán generar guías desde los pedidos.') && void remove()}>Quitar cuenta</button>
+          </div>
+        </>
+      ) : (
+        <form className="stack" onSubmit={(e) => { e.preventDefault(); void (options ? save() : check()); }}>
+          {!saved && <p className="small muted" style={{ margin: 0 }}>Si este operador es <strong>LogiGho</strong>, Hermes puede crear la guía desde el pedido. Pega las tres llaves de la aplicación que creaste en su portal: se guardan cifradas y no se vuelven a mostrar.</p>}
+          {(!saved || options === null || hasKeys) && !(saved && options) && (
+            <>
+              <Field label="Identificador de la aplicación (client id)"><input required={!saved} autoComplete="off" value={keys.clientId} onChange={(e) => { setKeys({ ...keys, clientId: e.target.value }); setOptions(null); }} /></Field>
+              <div className="row">
+                <div className="grow"><Field label="Secreto (client secret)"><input type="password" required={!saved} autoComplete="new-password" value={keys.clientSecret} onChange={(e) => { setKeys({ ...keys, clientSecret: e.target.value }); setOptions(null); }} /></Field></div>
+                <div className="grow"><Field label="Llave de la API (api key)"><input type="password" required={!saved} autoComplete="new-password" value={keys.apiKey} onChange={(e) => { setKeys({ ...keys, apiKey: e.target.value }); setOptions(null); }} /></Field></div>
+              </div>
+            </>
+          )}
+          {options && (
+            <>
+              <div className="row">
+                <div className="grow">
+                  <Field label="Tienda de LogiGho" hint={options.stores.length ? undefined : 'LogiGho no dejó ver la lista: escribe el número de la tienda.'}>
+                    {options.stores.length ? (
+                      <select required value={cfg.storeId} onChange={(e) => setCfg({ ...cfg, storeId: e.target.value })}>
+                        <option value="">Elegir…</option>
+                        {options.stores.map((s) => <option key={s.id} value={s.id}>{s.name ? `${s.name} (n.º ${s.id})` : `n.º ${s.id}`}</option>)}
+                      </select>
+                    ) : <input type="number" required min={1} value={cfg.storeId} onChange={(e) => setCfg({ ...cfg, storeId: e.target.value })} />}
+                  </Field>
+                </div>
+                <div className="grow">
+                  <Field label="Transportadora">
+                    <select required value={cfg.carrier} onChange={(e) => setCfg({ ...cfg, carrier: e.target.value })}>
+                      {options.carriers.map((c) => <option key={c} value={c}>{CARRIER_LABEL[c] ?? c}</option>)}
+                    </select>
+                  </Field>
+                </div>
+              </div>
+              <div className="row">{num('weight', 'Peso (kg)')}{num('length', 'Largo (cm)')}{num('width', 'Ancho (cm)')}{num('height', 'Alto (cm)')}</div>
+              <div className="row">
+                <div className="grow"><Field label="Producto de LogiGho (número)" hint="El producto del catálogo con el que sale cada guía. Las tiendas de dropshipping lo exigen."><input type="number" min={1} value={cfg.productId} onChange={(e) => setCfg({ ...cfg, productId: e.target.value })} /></Field></div>
+                <div className="grow"><Field label="Documento por defecto (opcional)" hint="Se usa cuando el pedido no trae la cédula del cliente. Vacío: sin cédula no se crea la guía."><input inputMode="numeric" maxLength={15} value={cfg.document} onChange={(e) => setCfg({ ...cfg, document: e.target.value })} /></Field></div>
+              </div>
+            </>
+          )}
+          <div className="actions">
+            {saved && <button type="button" className="btn sm" disabled={busy} onClick={() => { setEditing(false); setOptions(null); setError(null); }}>Cancelar</button>}
+            <button className="btn primary sm" disabled={busy || (!options && !saved && !hasKeys)}>{busy ? 'Comprobando…' : options ? 'Guardar' : 'Comprobar llaves'}</button>
+          </div>
+        </form>
+      )}
+    </div>
   );
 }
 

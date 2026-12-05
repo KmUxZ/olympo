@@ -4,8 +4,7 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { db } from '../db/db.ts';
-import { guidePdf } from './hoko-api.ts';
-import { isOperatorPdf } from './track.routes.ts';
+import { isOperatorPdf, operatorGuidePdf } from './track.routes.ts';
 
 /** `retry`: la guía aún no existe o el operador no respondió; vale la pena intentarlo más tarde. */
 export type GuideImage = { ok: true; mime: 'image/jpeg'; data: string } | { ok: false; retry: boolean; error: string };
@@ -132,7 +131,7 @@ async function freshImage(orderId: string): Promise<GuideImage> {
   if (!url) {
     if (!o.connected || !o.operator_ref) return { ok: false, retry: false, error: 'el operador no tiene la cuenta conectada' };
     try {
-      url = await guidePdf(o.operator_id, o.operator_ref);
+      url = await operatorGuidePdf(o.operator_id, o.operator_ref, o.id);
     } catch (err) {
       return { ok: false, retry: true, error: `no se pudo consultar la guía al operador (${(err as Error).message})` };
     }

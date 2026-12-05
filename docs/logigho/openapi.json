@@ -1,0 +1,2238 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "API de pedidos de LogiGho",
+    "version": "1.0.0",
+    "description": "Crea pedidos con guía (con o sin contraentrega), consúltalos, lístalos, descarga la etiqueta y anula envíos con Interrapidisimo, Envía, TCC y Servientrega. Cada llamada lleva un token (`Authorization: Bearer`) y la llave de uso (`x-api-key`). Los errores traen un `codigo` estable y un `traceId`. Dinero: siempre enteros planos en pesos (300000), nunca con símbolos ni puntos."
+  },
+  "servers": [
+    {
+      "url": "https://api.logigho.com",
+      "description": "API de producción."
+    }
+  ],
+  "security": [
+    {
+      "oauth2": [],
+      "apiKey": []
+    }
+  ],
+  "tags": [
+    {
+      "name": "Autenticación",
+      "description": "Cómo obtener el token."
+    },
+    {
+      "name": "Cuenta",
+      "description": "Tus tiendas y transportadoras."
+    },
+    {
+      "name": "Pedidos",
+      "description": "Crear, consultar, listar y anular."
+    },
+    {
+      "name": "Etiquetas",
+      "description": "Descargar la etiqueta de una guía creada."
+    },
+    {
+      "name": "Cupo",
+      "description": "Ver tu saldo disponible y sus movimientos."
+    },
+    {
+      "name": "Productos",
+      "description": "Consultar el catálogo de productos."
+    }
+  ],
+  "paths": {
+    "/v1/tiendas": {
+      "get": {
+        "operationId": "listarTiendas",
+        "summary": "Ver tus tiendas",
+        "description": "Las tiendas que tu aplicación puede usar y las transportadoras de cada una. Es lo primero que conviene llamar. Permiso: guias:leer.",
+        "tags": [
+          "Cuenta"
+        ],
+        "security": [
+          {
+            "oauth2": [
+              "guias:leer"
+            ],
+            "apiKey": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Tus tiendas.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RespuestaTiendas"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "NO_AUTENTICADO: el token no se envió, venció o no es válido. Pide uno nuevo.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problema"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Sin permiso: CLIENTE_NO_REGISTRADO, CLIENTE_BLOQUEADO, SCOPE_INSUFICIENTE, TIENDA_NO_PERMITIDA, TRANSPORTADORA_NO_PERMITIDA o PRODUCTO_NO_PERMITIDO (campo `codigo`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problema"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/transportadoras": {
+      "get": {
+        "operationId": "listarTransportadoras",
+        "summary": "Ver tus transportadoras",
+        "description": "Las transportadoras habilitadas para tu aplicación. Permiso: guias:leer.",
+        "tags": [
+          "Cuenta"
+        ],
+        "security": [
+          {
+            "oauth2": [
+              "guias:leer"
+            ],
+            "apiKey": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Tus transportadoras.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RespuestaTransportadoras"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "NO_AUTENTICADO: el token no se envió, venció o no es válido. Pide uno nuevo.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problema"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Sin permiso: CLIENTE_NO_REGISTRADO, CLIENTE_BLOQUEADO, SCOPE_INSUFICIENTE, TIENDA_NO_PERMITIDA, TRANSPORTADORA_NO_PERMITIDA o PRODUCTO_NO_PERMITIDO (campo `codigo`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problema"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/pedidos": {
+      "post": {
+        "operationId": "crearPedido",
+        "summary": "Crear un pedido (una guía)",
+        "description": "Crea un pedido con o sin contraentrega. Puede responder 201 (la guía ya quedó creada), 202 (se está procesando: consulta `GET /v1/pedidos/{id}` con pausas y tope de intentos) o 200 (repetiste la misma `Idempotency-Key` con el mismo cuerpo: es el mismo pedido). Permiso: guias:crear.",
+        "tags": [
+          "Pedidos"
+        ],
+        "security": [
+          {
+            "oauth2": [
+              "guias:crear"
+            ],
+            "apiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "description": "Un identificador único por pedido de tu sistema (máximo 255 caracteres, sin caracteres de control). Guárdalo y reutilízalo para reintentar el MISMO pedido; con otro cuerpo responde 422 IDEMPOTENCY_CONFLICTO.",
+            "schema": {
+              "type": "string",
+              "maxLength": 255
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "Un objeto JSON con UN pedido. Máximo 64 KB.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CrearPedido"
+              },
+              "examples": {
+                "conContraentrega": {
+                  "summary": "Con contraentrega y 2 productos",
+                  "value": {
+                    "referencia": "ORD-10045",
+                    "tiendaId": 9001,
+                    "transportadora": "INTERRAPIDISIMO",
+                    "destinatario": {
+                      "nombres": "Ana Maria",
+                      "apellidos": "Prueba Local",
+                      "tipoDocumento": "CC",
+                      "numeroDocumento": "1020304050",
+                      "telefono": "3001234567",
+                      "direccion": "Calle 10 # 20-30 Apto 502",
+                      "ciudad": "05001000"
+                    },
+                    "peso": 2,
+                    "largo": 20,
+                    "ancho": 15,
+                    "alto": 10,
+                    "valorDeclarado": 60000,
+                    "aplicaRecaudo": true,
+                    "totalRecaudo": 85000,
+                    "tipoEntrega": 1,
+                    "diceContener": "Camiseta (2 unidades), Gorra (1 unidad)",
+                    "observaciones": "Entregar en porteria",
+                    "productos": [
+                      {
+                        "idProducto": 9901,
+                        "cantidad": 2,
+                        "precioUnitario": 15000
+                      },
+                      {
+                        "idProducto": 9902,
+                        "cantidad": 1,
+                        "precioUnitario": 30000
+                      }
+                    ],
+                    "tipoEtiqueta": "Sticker",
+                    "asesor": "Carlos Ruiz",
+                    "origen": {
+                      "ciudad": "11001000",
+                      "direccion": "Carrera 7 # 12-34 Bodega 3",
+                      "telefono": "3109876543"
+                    }
+                  }
+                },
+                "sinContraentrega": {
+                  "summary": "Sin contraentrega",
+                  "value": {
+                    "tiendaId": 9001,
+                    "transportadora": "ENVIA",
+                    "destinatario": {
+                      "nombres": "Luis",
+                      "apellidos": "Gomez",
+                      "numeroDocumento": "1020304050",
+                      "telefono": "3151112233",
+                      "direccion": "Carrera 50 # 10-20",
+                      "ciudad": "05001000"
+                    },
+                    "peso": 1.5,
+                    "largo": 20,
+                    "ancho": 15,
+                    "alto": 10,
+                    "valorDeclarado": 60000,
+                    "aplicaRecaudo": false,
+                    "productos": [
+                      {
+                        "idProducto": 9901,
+                        "cantidad": 1,
+                        "precioUnitario": 60000
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "La misma `Idempotency-Key` con el mismo cuerpo: devuelve el pedido ya creado.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Pedido"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Guía creada.",
+            "headers": {
+              "Location": {
+                "description": "Dirección para consultar el pedido.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Pedido"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Aceptado y en proceso. Consulta el pedido más tarde.",
+            "headers": {
+              "Location": {
+                "description": "Dirección para consultar el pedido.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Pedido"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Solicitud inválida: VALIDACION, RECAUDO_INVALIDO, CAMPO_NO_PERMITIDO o CONTRAENTREGA_NO_DISPONIBLE. Trae `errores[]` con cada campo. Corrige y envía de nuevo.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problema"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "NO_AUTENTICADO: el token no se envió, venció o no es válido. Pide uno nuevo.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problema"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Sin permiso: CLIENTE_NO_REGISTRADO, CLIENTE_BLOQUEADO, SCOPE_INSUFICIENTE, TIENDA_NO_PERMITIDA, TRANSPORTADORA_NO_PERMITIDA o PRODUCTO_NO_PERMITIDO (campo `codigo`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problema"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "SOLICITUD_EN_CURSO: ese pedido se está procesando; consúltalo, no lo mandes con otra clave.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problema"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "El cuerpo pasa de 64 KB.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problema"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Regla de negocio o rechazo: CIUDAD_SIN_COBERTURA, PRODUCTOS_REQUERIDOS, PRODUCTOS_DE_VARIOS_PROVEEDORES, ORIGEN_NO_CONFIGURADO, CUPO_INSUFICIENTE, IDEMPOTENCY_CONFLICTO o TRANSPORTADORA_RECHAZO.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problema"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "LIMITE_DIARIO_ALCANZADO: llegaste al máximo de envíos del día.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problema"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "TRANSPORTADORA_NO_DISPONIBLE o CUPO_NO_DISPONIBLE. Reintenta con espera creciente y la MISMA `Idempotency-Key`.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problema"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "operationId": "listarPedidos",
+        "summary": "Listar pedidos",
+        "description": "Los pedidos de las tiendas de tu cuenta, paginados. Los parámetros son tolerantes: lo inválido se ignora, nunca da 400. Un pedido recién aceptado puede no aparecer aún: usa `GET /v1/pedidos/{id}`. El `Estado` de cada fila es el estado del pedido en la plataforma LogiGho. Permiso: guias:leer.",
+        "tags": [
+          "Pedidos"
+        ],
+        "security": [
+          {
+            "oauth2": [
+              "guias:leer"
+            ],
+            "apiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "description": "Número de página, desde 1.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "description": "Pedidos por página (máximo 500).",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500,
+              "default": 100
+            }
+          },
+          {
+            "name": "fechaDesde",
+            "in": "query",
+            "description": "Fecha inicial, formato AAAA-MM-DD.",
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "fechaHasta",
+            "in": "query",
+            "description": "Fecha final, formato AAAA-MM-DD (incluida).",
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "estado",
+            "in": "query",
+            "description": "Filtra por el estado que trae el pedido en la lista.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "numeroGuia",
+            "in": "query",
+            "description": "Número de guía.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "transportadora",
+            "in": "query",
+            "description": "Filtra por transportadora.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "telefono",
+            "in": "query",
+            "description": "Teléfono del destinatario (dato personal: no lo registres en logs).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "idTienda",
+            "in": "query",
+            "description": "Una de tus tiendas.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "nombreTienda",
+            "in": "query",
+            "description": "Nombre de una de tus tiendas.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Una página de pedidos.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListaPedidos"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "NO_AUTENTICADO: el token no se envió, venció o no es válido. Pide uno nuevo.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problema"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Sin permiso: CLIENTE_NO_REGISTRADO, CLIENTE_BLOQUEADO, SCOPE_INSUFICIENTE, TIENDA_NO_PERMITIDA, TRANSPORTADORA_NO_PERMITIDA o PRODUCTO_NO_PERMITIDO (campo `codigo`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problema"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "CAMPOS_NO_CONFIGURADOS: error de configuración de LogiGho; contacta a soporte.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problema"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "CONSULTA_DEMORADA: la búsqueda fue muy grande. Acótala (menos días o más filtros).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problema"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Segundos sugeridos antes de volver a intentar.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/pedidos/{id}": {
+      "get": {
+        "operationId": "consultarPedido",
+        "summary": "Consultar un pedido",
+        "description": "El estado de un pedido tuyo. Uno de otra cuenta responde igual que uno que no existe. Permiso: guias:leer.",
+        "tags": [
+          "Pedidos"
+        ],
+        "security": [
+          {
+            "oauth2": [
+              "guias:leer"
+            ],
+            "apiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "El `solicitudId` que devolvió la creación.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "El pedido.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Pedido"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "NO_AUTENTICADO: el token no se envió, venció o no es válido. Pide uno nuevo.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problema"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Sin permiso: CLIENTE_NO_REGISTRADO, CLIENTE_BLOQUEADO, SCOPE_INSUFICIENTE, TIENDA_NO_PERMITIDA, TRANSPORTADORA_NO_PERMITIDA o PRODUCTO_NO_PERMITIDO (campo `codigo`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problema"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "PEDIDO_NO_ENCONTRADO.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problema"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/pedidos/{id}/anulacion": {
+      "post": {
+        "operationId": "anularPedido",
+        "summary": "Anular un pedido",
+        "description": "Solo se puede si la transportadora todavía no recibió el paquete. Anular dos veces responde 200 igual que la primera. Si la transportadora no ofrece anulación por servicio, el pedido queda anulado solo en LogiGho y la respuesta lo dice (`anuladaEnTransportadora: false`). Permiso: guias:anular.",
+        "tags": [
+          "Pedidos"
+        ],
+        "security": [
+          {
+            "oauth2": [
+              "guias:anular"
+            ],
+            "apiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "El `solicitudId` que devolvió la creación.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "description": "Opcional. Sin cuerpo, `{}` o un comentario vacío = sin comentario. Máximo 4 KB.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "comentario": {
+                    "type": "string",
+                    "maxLength": 250,
+                    "description": "Motivo de la anulación, hasta 250 caracteres."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Pedido anulado (o ya lo estaba).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Anulacion"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "VALIDACION: el cuerpo no es un objeto JSON válido o el comentario pasa de 250 caracteres.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problema"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "NO_AUTENTICADO: el token no se envió, venció o no es válido. Pide uno nuevo.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problema"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Sin permiso: CLIENTE_NO_REGISTRADO, CLIENTE_BLOQUEADO, SCOPE_INSUFICIENTE, TIENDA_NO_PERMITIDA, TRANSPORTADORA_NO_PERMITIDA o PRODUCTO_NO_PERMITIDO (campo `codigo`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problema"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "PEDIDO_NO_ENCONTRADO.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problema"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "PEDIDO_NO_ANULABLE: trae `motivo` (NoCreada, EnProceso, EstadoNoAnulable, TransportadoraNoAnulo o AnuladaEnTransportadoraSinConfirmarEnLogiGho). REFERENCIA_AMBIGUA: el número de guía corresponde a varios pedidos; anula con el id del pedido.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problema"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "TRANSPORTADORA_NO_DISPONIBLE: no respondió la consulta de estado; intenta en unos minutos.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problema"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/guias/{numero}/etiqueta": {
+      "get": {
+        "operationId": "obtenerEtiqueta",
+        "summary": "Obtener la etiqueta de una guía",
+        "description": "La etiqueta se genera en segundo plano después de crear la guía, en el formato elegido al crear el pedido. 200 con la dirección del PDF si ya está; 202 si todavía no (espera lo que diga `Retry-After`, unos 15 segundos, y vuelve a preguntar). Permiso: guias:leer.",
+        "tags": [
+          "Etiquetas"
+        ],
+        "security": [
+          {
+            "oauth2": [
+              "guias:leer"
+            ],
+            "apiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "numero",
+            "in": "path",
+            "required": true,
+            "description": "El `numeroGuia` del pedido.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "formato",
+            "in": "query",
+            "description": "Opcional. Solo se acepta el formato con el que se creó la guía.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "sticker",
+                "mediana"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Etiqueta lista.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EtiquetaLista"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Se está preparando.",
+            "headers": {
+              "Retry-After": {
+                "description": "Segundos sugeridos antes de volver a preguntar (15).",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EtiquetaPendiente"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "VALIDACION: `formato` debe ser sticker o mediana.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problema"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "NO_AUTENTICADO: el token no se envió, venció o no es válido. Pide uno nuevo.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problema"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Sin permiso: CLIENTE_NO_REGISTRADO, CLIENTE_BLOQUEADO, SCOPE_INSUFICIENTE, TIENDA_NO_PERMITIDA, TRANSPORTADORA_NO_PERMITIDA o PRODUCTO_NO_PERMITIDO (campo `codigo`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problema"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "GUIA_NO_ENCONTRADA.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problema"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "GUIA_NO_DISPONIBLE: solo las guías CREADA tienen etiqueta.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problema"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "ETIQUETA_FORMATO_NO_DISPONIBLE: la etiqueta existe en el otro formato.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problema"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/productos": {
+      "get": {
+        "operationId": "listarProductos",
+        "summary": "Ver el catálogo de productos",
+        "description": "Los productos disponibles para tu aplicación, paginados. Una aplicación normal ve los productos públicos de todas las tiendas y, además, los privados o propios de sus tiendas y los asignados a ellas. Una aplicación con «catálogo completo» (acceso especial que solo LogiGho da a integradores de confianza) ve todos los productos de todas las tiendas. Pedir una tienda que no es tuya da 403 TIENDA_NO_PERMITIDA. Permiso: productos:leer (independiente de guias:leer).",
+        "tags": [
+          "Productos"
+        ],
+        "security": [
+          {
+            "oauth2": [
+              "productos:leer"
+            ],
+            "apiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "tiendaId",
+            "in": "query",
+            "description": "Opcional. Muestra los productos de una tienda.",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "perfil",
+            "in": "query",
+            "description": "Opcional. A quién se muestra el producto.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "publico",
+                "privado",
+                "propio"
+              ]
+            }
+          },
+          {
+            "name": "categoria",
+            "in": "query",
+            "description": "Opcional. Filtra por categoría.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sku",
+            "in": "query",
+            "description": "Opcional. SKU exacto.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "idproducto",
+            "in": "query",
+            "description": "Opcional. Identificador de un producto.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Opcional. Texto libre para buscar por nombre.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "estado",
+            "in": "query",
+            "description": "Por defecto solo salen los productos activos; con `todos` salen también los inactivos.",
+            "schema": {
+              "type": "string",
+              "default": "activo"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "description": "Número de página, desde 1.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "description": "Productos por página (máximo 500).",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500,
+              "default": 100
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Una página de productos.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListaProductos"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "NO_AUTENTICADO: el token no se envió, venció o no es válido. Pide uno nuevo.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problema"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Sin permiso: CLIENTE_NO_REGISTRADO, CLIENTE_BLOQUEADO, SCOPE_INSUFICIENTE, TIENDA_NO_PERMITIDA, TRANSPORTADORA_NO_PERMITIDA o PRODUCTO_NO_PERMITIDO (campo `codigo`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problema"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "CONSULTA_DEMORADA: la búsqueda fue muy grande. Acótala con más filtros o reintenta después de `Retry-After`.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problema"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Segundos sugeridos antes de volver a intentar.",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/cupo": {
+      "get": {
+        "operationId": "consultarCupo",
+        "summary": "Consultar tu saldo",
+        "description": "El saldo de tus tiendas: lo que puedes usar hoy para crear guías. `saldoDisponible = saldoWallet + cupo − sinLiquidar − reservado`. `sinLiquidar` es lo que la tienda generó por fuera de la API y todavía no se liquida; `reservado` es lo apartado por guías de la API que la transportadora aún confirma. Solo salen tus tiendas; una ajena responde igual que una que no existe. Permiso: guias:leer (incluye cupo:leer).",
+        "tags": [
+          "Cupo"
+        ],
+        "security": [
+          {
+            "oauth2": [
+              "cupo:leer"
+            ],
+            "apiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "tiendaId",
+            "in": "query",
+            "description": "Opcional. Un número de tienda; sin él salen todas tus tiendas.",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "El saldo de cada tienda.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RespuestaCupo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "VALIDACION: `tiendaId` debe ser un número.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problema"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "NO_AUTENTICADO: el token no se envió, venció o no es válido. Pide uno nuevo.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problema"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Sin permiso: CLIENTE_NO_REGISTRADO, CLIENTE_BLOQUEADO, SCOPE_INSUFICIENTE, TIENDA_NO_PERMITIDA, TRANSPORTADORA_NO_PERMITIDA o PRODUCTO_NO_PERMITIDO (campo `codigo`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problema"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "TIENDA_NO_ENCONTRADA: esa tienda no existe para tu cuenta o aún no tiene cupo para la API.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problema"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/cupo/movimientos": {
+      "get": {
+        "operationId": "consultarMovimientosCupo",
+        "summary": "Ver los movimientos del saldo",
+        "description": "Los movimientos que mueven el saldo de una tienda (reservas, cobros, liberaciones), de los más nuevos a los más viejos, sin datos personales. Se pagina con cursor: manda `siguienteCursor` como `cursor` para pedir la página que sigue. Permiso: guias:leer (incluye cupo:leer).",
+        "tags": [
+          "Cupo"
+        ],
+        "security": [
+          {
+            "oauth2": [
+              "cupo:leer"
+            ],
+            "apiKey": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "tiendaId",
+            "in": "query",
+            "required": true,
+            "description": "El número de tu tienda.",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "El `siguienteCursor` de la página anterior.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limite",
+            "in": "query",
+            "description": "Cuántos movimientos por página (1 a 100).",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Una página de movimientos.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RespuestaMovimientosCupo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "VALIDACION: `tiendaId` obligatorio y numérico, `limite` de 1 a 100 o `cursor` inválido.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problema"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "NO_AUTENTICADO: el token no se envió, venció o no es válido. Pide uno nuevo.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problema"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Sin permiso: CLIENTE_NO_REGISTRADO, CLIENTE_BLOQUEADO, SCOPE_INSUFICIENTE, TIENDA_NO_PERMITIDA, TRANSPORTADORA_NO_PERMITIDA o PRODUCTO_NO_PERMITIDO (campo `codigo`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problema"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "TIENDA_NO_ENCONTRADA.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problema"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "CONSULTA_DEMORADA: reintenta con un `limite` menor.",
+            "headers": {
+              "Retry-After": {
+                "description": "Segundos sugeridos antes de reintentar (5).",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problema"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/oauth2/token": {
+      "post": {
+        "operationId": "pedirToken",
+        "summary": "Pedir el token de acceso",
+        "description": "Credenciales de cliente (OAuth 2.0 client_credentials): usa el id y la llave secreta de tu aplicación como autenticación básica y el cuerpo como formulario. El token se reutiliza hasta que venza; ante un 401 pide uno nuevo. Esta dirección NO es la del API.",
+        "tags": [
+          "Autenticación"
+        ],
+        "security": [
+          {
+            "basicAuth": []
+          }
+        ],
+        "servers": [
+          {
+            "url": "https://auth.logigho.com",
+            "description": "Servidor de autenticación."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/SolicitudToken"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Token emitido.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Token"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Solicitud de token inválida."
+          },
+          "401": {
+            "description": "Id o llave secreta incorrectos."
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "CrearPedido": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un pedido (una guía). Esquema estricto: un campo que no está aquí, o que LogiGho llena por ti (por ejemplo `seguro`, `estado`, `idCarga`), responde 400 CAMPO_NO_PERMITIDO. Los números son números JSON, no texto.",
+        "required": [
+          "tiendaId",
+          "transportadora",
+          "destinatario",
+          "peso",
+          "largo",
+          "ancho",
+          "alto",
+          "valorDeclarado",
+          "aplicaRecaudo"
+        ],
+        "properties": {
+          "referencia": {
+            "type": "string",
+            "maxLength": 100,
+            "description": "Tu número de pedido, solo para tu control. LogiGho la valida pero no la guarda."
+          },
+          "tiendaId": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647,
+            "description": "Una de las tiendas asignadas a tu aplicación (403 TIENDA_NO_PERMITIDA si no)."
+          },
+          "transportadora": {
+            "type": "string",
+            "enum": [
+              "INTERRAPIDISIMO",
+              "ENVIA",
+              "TCC",
+              "SERVIENTREGA"
+            ],
+            "description": "Debe estar habilitada para tu cuenta (403 TRANSPORTADORA_NO_PERMITIDA si no). Nunca se cambia por otra."
+          },
+          "destinatario": {
+            "$ref": "#/components/schemas/Destinatario"
+          },
+          "peso": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "multipleOf": 0.01,
+            "description": "Kilos, hasta 2 decimales. Se factura el peso entero más cercano, mínimo 1 kg. Envía: peso facturable de 1 a 8 kg."
+          },
+          "largo": {
+            "type": "number",
+            "minimum": 1,
+            "description": "Centímetros, mínimo 1."
+          },
+          "ancho": {
+            "type": "number",
+            "minimum": 1,
+            "description": "Centímetros, mínimo 1."
+          },
+          "alto": {
+            "type": "number",
+            "minimum": 1,
+            "description": "Centímetros, mínimo 1."
+          },
+          "valorDeclarado": {
+            "type": "integer",
+            "minimum": 45000,
+            "maximum": 2147483647,
+            "description": "Pesos colombianos, entero plano (45000, no «$ 45.000»). Mínimo 45000 para todas. Envía: máximo 9999999. Inter: máximo 7117500."
+          },
+          "aplicaRecaudo": {
+            "type": "boolean",
+            "description": "Contraentrega. Obligatorio. `true` exige `totalRecaudo` mayor que 0; `false` exige `totalRecaudo` ausente o 0. Un texto como \"true\" es TIPO_INVALIDO."
+          },
+          "totalRecaudo": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647,
+            "default": 0,
+            "description": "Lo que se cobra al destinatario, en pesos enteros. Independiente del `valorDeclarado`. Envía: máximo 999999. Inter con contraentrega: debe estar entre 45000 y 7117500 (viaja a Inter como su valor declarado)."
+          },
+          "tipoEntrega": {
+            "type": "integer",
+            "enum": [
+              1,
+              2
+            ],
+            "default": 1,
+            "description": "1 = en la dirección. 2 = reclamar en oficina (solo Inter)."
+          },
+          "diceContener": {
+            "type": "string",
+            "maxLength": 500,
+            "description": "Qué lleva el paquete. Si falta y hay `productos`, LogiGho lo arma con «nombre (n unidades)». Máximos por transportadora: TCC 250, Envía 50, Servientrega 50 (400 VALIDACION si te pasas; no recorta)."
+          },
+          "observaciones": {
+            "type": "string",
+            "maxLength": 1000,
+            "description": "Máximos por transportadora: TCC 250, Envía 50, Servientrega 60."
+          },
+          "productos": {
+            "type": "array",
+            "maxItems": 18,
+            "items": {
+              "$ref": "#/components/schemas/LineaProducto"
+            },
+            "description": "Hasta 18 líneas, sin repetir `idProducto` y todos del mismo proveedor. Obligatorio en tiendas Dropshipping (422 PRODUCTOS_REQUERIDOS)."
+          },
+          "tipoEtiqueta": {
+            "type": "string",
+            "enum": [
+              "Sticker",
+              "Mediana"
+            ],
+            "default": "Sticker",
+            "description": "Formato de la etiqueta; después solo se puede pedir ese formato."
+          },
+          "asesor": {
+            "type": "string",
+            "maxLength": 100,
+            "default": "",
+            "description": "Nombre de quien atiende. TCC lo usa como contacto del remitente y, si falta, usa el nombre de la tienda."
+          },
+          "origen": {
+            "$ref": "#/components/schemas/Origen"
+          },
+          "datosAdicionales": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Hoy ninguna clave está permitida: cualquier clave responde 400 CAMPO_NO_PERMITIDO."
+          }
+        }
+      },
+      "Destinatario": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "nombres",
+          "apellidos",
+          "numeroDocumento",
+          "telefono",
+          "direccion",
+          "ciudad"
+        ],
+        "properties": {
+          "nombres": {
+            "type": "string",
+            "maxLength": 100,
+            "description": "Envía: nombres + espacio + apellidos, máximo 50. TCC: máximo 60."
+          },
+          "apellidos": {
+            "type": "string",
+            "maxLength": 100
+          },
+          "tipoDocumento": {
+            "type": "string",
+            "enum": [
+              "CC",
+              "CE",
+              "NIT",
+              "PAS",
+              "TI"
+            ],
+            "description": "Si falta, se asume CC."
+          },
+          "numeroDocumento": {
+            "type": "string",
+            "pattern": "^[0-9]{1,30}$",
+            "description": "Solo dígitos, máximo 30 (TCC: máximo 10). Obligatorio y no puede ser 0."
+          },
+          "telefono": {
+            "type": "string",
+            "description": "Celular de 10 dígitos (3XXXXXXXXX) o fijo de 7 o 10. Admite +57, espacios y guiones; se normaliza."
+          },
+          "correo": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "Opcional."
+          },
+          "direccion": {
+            "type": "string",
+            "maxLength": 300,
+            "description": "TCC: máximo 50. Envía: máximo 100."
+          },
+          "ciudad": {
+            "type": "string",
+            "pattern": "^([0-9]{5}|[0-9]{8})$",
+            "description": "Código DANE de 8 dígitos (uno de 5 se completa con 000). Debe tener cobertura de la transportadora (422 CIUDAD_SIN_COBERTURA)."
+          }
+        }
+      },
+      "Origen": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Opcional: de dónde sale el paquete si no es el origen de la tienda. `ciudad` y `direccion` van juntas o ninguna. Sin origen configurado y sin este campo: 422 ORIGEN_NO_CONFIGURADO.",
+        "properties": {
+          "ciudad": {
+            "type": "string",
+            "pattern": "^([0-9]{5}|[0-9]{8})$",
+            "description": "Código DANE de 8 dígitos."
+          },
+          "direccion": {
+            "type": "string",
+            "maxLength": 300
+          },
+          "telefono": {
+            "type": "string",
+            "description": "Opcional: celular de 10 dígitos o fijo de 7 o 10."
+          }
+        }
+      },
+      "LineaProducto": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "idProducto",
+          "cantidad",
+          "precioUnitario"
+        ],
+        "properties": {
+          "idProducto": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Id del producto en el catálogo de LogiGho (403 PRODUCTO_NO_PERMITIDO si no es usable por la tienda)."
+          },
+          "cantidad": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "precioUnitario": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647,
+            "description": "Pesos enteros, 0 o más. Obligatorio en `POST /v1/pedidos`."
+          }
+        }
+      },
+      "Pedido": {
+        "type": "object",
+        "description": "Lo que ves de un pedido al crearlo o en `GET /v1/pedidos/{id}`: aquí `estado` es el ciclo de vida de la solicitud, no el seguimiento de la transportadora. El `Estado` de la plataforma está en la lista `GET /v1/pedidos`.",
+        "required": [
+          "solicitudId",
+          "estado",
+          "transportadora",
+          "tiendaId",
+          "totalRecaudo",
+          "recibidaEn"
+        ],
+        "properties": {
+          "solicitudId": {
+            "type": "string",
+            "description": "Identificador del pedido. Úsalo en `GET /v1/pedidos/{id}` y en la anulación."
+          },
+          "estado": {
+            "type": "string",
+            "enum": [
+              "RECIBIDA",
+              "CREANDO",
+              "CREADA",
+              "FALLIDA",
+              "INCIERTA",
+              "ANULADA"
+            ],
+            "description": "RECIBIDA: aceptado, en preparación. CREANDO: pidiendo la guía a la transportadora. CREADA: la guía existe. FALLIDA: no se pudo crear (ver `motivo`). INCIERTA: la transportadora no respondió a tiempo y no se sabe si creó la guía; LogiGho lo revisa, no lo reenvíes. ANULADA."
+          },
+          "transportadora": {
+            "type": "string",
+            "enum": [
+              "INTERRAPIDISIMO",
+              "ENVIA",
+              "TCC",
+              "SERVIENTREGA"
+            ]
+          },
+          "tiendaId": {
+            "type": "integer"
+          },
+          "numeroGuia": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Solo cuando el estado es CREADA o ANULADA con guía."
+          },
+          "totalRecaudo": {
+            "type": "integer",
+            "description": "Lo que se cobra al destinatario (0 si no hay contraentrega)."
+          },
+          "recibidaEn": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "creadaEn": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "motivo": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Solo en FALLIDA: por qué la transportadora no la creó."
+          },
+          "urlGuia": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Dirección del PDF de la etiqueta. Aparece cuando la guía existe; no abre mientras `etiquetaLista` sea false."
+          },
+          "etiquetaLista": {
+            "type": "boolean",
+            "description": "true cuando el PDF de la etiqueta ya está disponible."
+          }
+        }
+      },
+      "Anulacion": {
+        "type": "object",
+        "required": [
+          "solicitudId",
+          "estado",
+          "anuladaEnTransportadora",
+          "mensaje"
+        ],
+        "properties": {
+          "solicitudId": {
+            "type": "string"
+          },
+          "estado": {
+            "type": "string",
+            "enum": [
+              "ANULADA"
+            ]
+          },
+          "anuladaEnTransportadora": {
+            "type": "boolean",
+            "description": "Si es false, el pedido quedó anulado solo en LogiGho y, si la guía ya está en la transportadora, hay que anularla allá por su canal."
+          },
+          "mensaje": {
+            "type": "string"
+          }
+        }
+      },
+      "EtiquetaLista": {
+        "type": "object",
+        "required": [
+          "numeroGuia",
+          "formato",
+          "estado",
+          "url"
+        ],
+        "properties": {
+          "numeroGuia": {
+            "type": "string"
+          },
+          "formato": {
+            "type": "string",
+            "enum": [
+              "sticker",
+              "mediana"
+            ]
+          },
+          "estado": {
+            "type": "string",
+            "enum": [
+              "LISTA"
+            ]
+          },
+          "url": {
+            "type": "string",
+            "description": "Dirección del PDF de la etiqueta."
+          }
+        }
+      },
+      "CupoTienda": {
+        "type": "object",
+        "description": "El saldo de una tienda. `saldoDisponible = saldoWallet + cupo − sinLiquidar − reservado`. Dinero en pesos enteros.",
+        "required": [
+          "tiendaId",
+          "nombre",
+          "saldoWallet",
+          "cupo",
+          "sinLiquidar",
+          "reservado",
+          "saldoDisponible"
+        ],
+        "properties": {
+          "tiendaId": {
+            "type": "integer"
+          },
+          "nombre": {
+            "type": "string"
+          },
+          "saldoWallet": {
+            "type": "integer",
+            "description": "El dinero que la tienda tiene en su wallet."
+          },
+          "cupo": {
+            "type": "integer",
+            "description": "Crédito que LogiGho da a la tienda para seguir enviando aunque el saldo no alcance."
+          },
+          "sinLiquidar": {
+            "type": "integer",
+            "description": "Lo generado por fuera de la API que todavía no se liquida. Se descuenta."
+          },
+          "reservado": {
+            "type": "integer",
+            "description": "Lo apartado por guías de la API que la transportadora aún confirma."
+          },
+          "saldoDisponible": {
+            "type": "integer",
+            "description": "Lo que puedes usar hoy para crear guías."
+          }
+        }
+      },
+      "RespuestaCupo": {
+        "type": "object",
+        "required": [
+          "tiendas"
+        ],
+        "properties": {
+          "tiendas": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CupoTienda"
+            }
+          }
+        }
+      },
+      "MovimientoCupo": {
+        "type": "object",
+        "required": [
+          "id",
+          "fecha",
+          "tipo",
+          "monto"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "fecha": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "tipo": {
+            "type": "string",
+            "description": "Qué pasó con el saldo (por ejemplo una reserva, un cobro o una liberación)."
+          },
+          "monto": {
+            "type": "integer",
+            "description": "Pesos enteros; negativo resta del saldo y positivo suma."
+          },
+          "solicitudId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "numeroGuia": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "origen": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reservadoDespues": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Lo reservado después de este movimiento."
+          },
+          "disponibleDespues": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "El saldo disponible después de este movimiento."
+          },
+          "motivo": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "RespuestaMovimientosCupo": {
+        "type": "object",
+        "required": [
+          "tiendaId",
+          "movimientos"
+        ],
+        "properties": {
+          "tiendaId": {
+            "type": "integer"
+          },
+          "movimientos": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MovimientoCupo"
+            }
+          },
+          "siguienteCursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Mándalo como `cursor` para la página que sigue. Si es nulo, no hay más."
+          }
+        }
+      },
+      "EtiquetaPendiente": {
+        "type": "object",
+        "required": [
+          "numeroGuia",
+          "formato",
+          "estado"
+        ],
+        "properties": {
+          "numeroGuia": {
+            "type": "string"
+          },
+          "formato": {
+            "type": "string",
+            "enum": [
+              "sticker",
+              "mediana"
+            ]
+          },
+          "estado": {
+            "type": "string",
+            "enum": [
+              "PENDIENTE"
+            ]
+          }
+        }
+      },
+      "Tienda": {
+        "type": "object",
+        "required": [
+          "idTienda",
+          "nombre",
+          "transportadoras"
+        ],
+        "properties": {
+          "idTienda": {
+            "type": "integer",
+            "description": "El número que se manda como `tiendaId` al crear un pedido."
+          },
+          "nombre": {
+            "type": "string"
+          },
+          "transportadoras": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Las transportadoras habilitadas para esta tienda."
+          }
+        }
+      },
+      "RespuestaTiendas": {
+        "type": "object",
+        "required": [
+          "tiendas"
+        ],
+        "properties": {
+          "tiendas": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Tienda"
+            }
+          }
+        }
+      },
+      "RespuestaTransportadoras": {
+        "type": "object",
+        "required": [
+          "transportadoras"
+        ],
+        "properties": {
+          "transportadoras": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Las transportadoras que tu aplicación puede usar."
+          }
+        }
+      },
+      "ListaPedidos": {
+        "type": "object",
+        "description": "Respuesta idéntica a la lista de la plataforma: nombres en PascalCase y, en cada pedido, los nombres de campo tal cual los configura LogiGho (con espacios y tildes).",
+        "required": [
+          "Error",
+          "NumeroPaginas",
+          "TotalRegistros",
+          "Resultado"
+        ],
+        "properties": {
+          "Error": {
+            "type": "boolean"
+          },
+          "Mensaje": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "NumeroPaginas": {
+            "type": "integer"
+          },
+          "TotalRegistros": {
+            "type": "integer"
+          },
+          "Resultado": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            },
+            "description": "Los pedidos de la página. Los campos que trae cada uno los define LogiGho."
+          }
+        }
+      },
+      "Producto": {
+        "type": "object",
+        "description": "Una variación de un producto del catálogo. Los nombres van en minúsculas, tal como salen de la plataforma.",
+        "properties": {
+          "idproducto": {
+            "type": "string",
+            "description": "Identificador del producto (todas sus variaciones lo comparten)."
+          },
+          "idvariacion": {
+            "type": "string",
+            "description": "Identificador de esta variación."
+          },
+          "variacion": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Nombre de la variación (por ejemplo la talla)."
+          },
+          "sku": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "nombre": {
+            "type": "string"
+          },
+          "categoria": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tipoproducto": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "color": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "estado": {
+            "type": "string",
+            "description": "Estado del producto (por ejemplo activo)."
+          },
+          "perfil": {
+            "type": "string",
+            "enum": [
+              "publico",
+              "privado",
+              "propio"
+            ],
+            "description": "A quién se muestra el producto."
+          },
+          "tiendaDuena": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "La tienda dueña del producto.",
+            "properties": {
+              "id": {
+                "type": "integer"
+              },
+              "nombre": {
+                "type": "string"
+              }
+            }
+          },
+          "tiendasAsignadas": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "integer"
+                },
+                "nombre": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Las tiendas a las que se asignó el producto."
+          },
+          "precioventa": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Precio de venta, entero en pesos."
+          },
+          "precioproveedor": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Precio del proveedor, entero en pesos."
+          },
+          "peso": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "largo": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "ancho": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "alto": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "urls": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Imágenes del producto. Siempre es una lista (vacía si no tiene)."
+          },
+          "inventario": {
+            "type": "object",
+            "description": "El inventario de la variación.",
+            "properties": {
+              "manejaInventario": {
+                "type": "boolean"
+              },
+              "actual": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "description": "Unidades disponibles; sin valor si no maneja inventario."
+              }
+            }
+          }
+        }
+      },
+      "ListaProductos": {
+        "type": "object",
+        "description": "Una página del catálogo. Los nombres del sobre van en PascalCase y los de cada producto en minúsculas.",
+        "required": [
+          "Error",
+          "NumeroPaginas",
+          "TotalRegistros",
+          "Resultado"
+        ],
+        "properties": {
+          "Error": {
+            "type": "boolean"
+          },
+          "Mensaje": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "NumeroPaginas": {
+            "type": "integer"
+          },
+          "TotalRegistros": {
+            "type": "integer"
+          },
+          "Resultado": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Producto"
+            }
+          }
+        }
+      },
+      "ErrorCampo": {
+        "type": "object",
+        "required": [
+          "campo",
+          "codigo",
+          "mensaje"
+        ],
+        "properties": {
+          "campo": {
+            "type": "string",
+            "description": "Ruta del campo, por ejemplo `productos[1].precioUnitario`."
+          },
+          "codigo": {
+            "type": "string",
+            "enum": [
+              "CAMPO_REQUERIDO",
+              "VALOR_INVALIDO",
+              "TIPO_INVALIDO",
+              "CAMPO_NO_PERMITIDO",
+              "RECAUDO_INVALIDO"
+            ]
+          },
+          "mensaje": {
+            "type": "string"
+          }
+        }
+      },
+      "Problema": {
+        "type": "object",
+        "description": "Todo error llega así (application/problem+json). `codigo` es estable: programa contra él, no contra `detail`.",
+        "required": [
+          "codigo",
+          "traceId"
+        ],
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "detail": {
+            "type": "string",
+            "description": "Explicación para una persona."
+          },
+          "codigo": {
+            "type": "string",
+            "description": "Código estable, por ejemplo VALIDACION o CUPO_INSUFICIENTE."
+          },
+          "traceId": {
+            "type": "string",
+            "description": "Guárdalo: es lo que pide soporte para ubicar la llamada."
+          },
+          "errores": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ErrorCampo"
+            },
+            "description": "Solo en 400 de validación: todos los campos con problema, juntos."
+          },
+          "motivo": {
+            "type": "string",
+            "description": "Solo en 409 PEDIDO_NO_ANULABLE: NoCreada, EnProceso, EstadoNoAnulable, TransportadoraNoAnulo o AnuladaEnTransportadoraSinConfirmarEnLogiGho."
+          },
+          "solicitudId": {
+            "type": "string",
+            "description": "En 409 SOLICITUD_EN_CURSO y en 422 TRANSPORTADORA_RECHAZO."
+          }
+        }
+      },
+      "SolicitudToken": {
+        "type": "object",
+        "required": [
+          "grant_type"
+        ],
+        "properties": {
+          "grant_type": {
+            "type": "string",
+            "enum": [
+              "client_credentials"
+            ]
+          },
+          "scope": {
+            "type": "string",
+            "description": "Permisos que pides, separados por espacio (por ejemplo los de «Permisos»). Pide solo los que tu aplicación tiene."
+          }
+        }
+      },
+      "Token": {
+        "type": "object",
+        "required": [
+          "access_token",
+          "expires_in"
+        ],
+        "properties": {
+          "access_token": {
+            "type": "string",
+            "description": "Va en `Authorization: Bearer`. Nunca lo escribas en logs."
+          },
+          "token_type": {
+            "type": "string"
+          },
+          "expires_in": {
+            "type": "integer",
+            "description": "Segundos de vigencia. Reutilízalo hasta que venza."
+          }
+        }
+      }
+    },
+    "securitySchemes": {
+      "oauth2": {
+        "type": "oauth2",
+        "description": "Token de cliente (client_credentials). Los permisos son guias:crear, guias:leer, guias:anular y productos:leer (una aplicación con guias:leer recibe además cupo:leer; si pides el token indicando `scope`, incluye cupo:leer para usar /v1/cupo); el nombre que ve tu aplicación puede llevar un prefijo del servidor de autenticación.",
+        "flows": {
+          "clientCredentials": {
+            "tokenUrl": "https://auth.logigho.com/oauth2/token",
+            "scopes": {
+              "guias:crear": "Crear pedidos.",
+              "guias:leer": "Consultar, listar y obtener etiquetas.",
+              "guias:anular": "Anular pedidos.",
+              "productos:leer": "Ver el catálogo de productos (`/v1/productos`). Es independiente de guias:leer.",
+              "cupo:leer": "Ver tu saldo y sus movimientos (`/v1/cupo`). Tu aplicación lo recibe junto con guias:leer."
+            }
+          }
+        }
+      },
+      "apiKey": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "x-api-key",
+        "description": "Llave de uso que LogiGho entrega junto con las credenciales. La exige API Gateway además del token; en el .env es LOGIGHO_API_KEY. Sin ella la llamada no llega al API."
+      },
+      "basicAuth": {
+        "type": "http",
+        "scheme": "basic",
+        "description": "Id y llave secreta de tu aplicación (solo para pedir el token)."
+      }
+    }
+  }
+}

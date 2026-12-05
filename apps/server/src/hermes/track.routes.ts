@@ -4,6 +4,7 @@ import type { FastifyInstance } from 'fastify';
 import { db } from '../db/db.ts';
 import { describeHokoError, guidePdf, HokoError } from './hoko-api.ts';
 import { guideImage, sampleImage } from './guide-image.ts';
+import * as logigho from './logigho.ts';
 
 /** El enlace del PDF que da el operador caduca a los 7 días: se reutiliza hasta 5 y después se pide uno nuevo. */
 const PDF_MAX_AGE_MS = 5 * 86_400_000;
@@ -18,10 +19,15 @@ export function isOperatorPdf(url: unknown): url is string {
   try {
     const u = new URL(url);
     const host = u.hostname.toLowerCase();
-    return u.protocol === 'https:' && !u.username && !u.password && PDF_HOSTS.some((h) => host === h || host.endsWith(`.${h}`));
+    return (u.protocol === 'https:' && !u.username && !u.password && PDF_HOSTS.some((h) => host === h || host.endsWith(`.${h}`))) || logigho.isLogighoPdf(url);
   } catch {
     return false;
   }
+}
+
+/** Pide el PDF de la guía a quien la generó: LogiGho o Hoko. */
+export async function operatorGuidePdf(operatorId: string, operatorRef: string, orderId: string): Promise<string | null> {
+  return (await logigho.isLogighoOperator(operatorId)) ? logigho.guidePdf(operatorId, orderId) : guidePdf(operatorId, operatorRef);
 }
 const page = (title: string, text: string) => `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><style>body{font-family:system-ui,sans-serif;margin:0;display:grid;place-items:center;min-height:100vh;background:#f5f6f8;color:#141a26}main{max-width:420px;margin:16px;padding:24px;background:#fff;border:1px solid #dfe3ea;border-radius:14px}h1{font-size:1.25rem;margin:0 0 8px}p{margin:0;color:#5d6677;line-height:1.5}</style></head><body><main><h1>${title}</h1><p>${text}</p></main></body></html>`;
 
@@ -62,7 +68,7 @@ export function trackRoutes(app: FastifyInstance): void {
     if (fresh && isOperatorPdf(o.guide_pdf_url)) return go(o.guide_pdf_url);
     if (!o.connected || !o.operator_ref) return html(404, 'La guía no está disponible', 'Si la necesitas, respóndenos en el mismo chat de WhatsApp y te la enviamos.');
     try {
-      const url = await guidePdf(o.operator_id, o.operator_ref);
+      const url = await operatorGuidePdf(o.operator_id, o.operator_ref, o.id);
       if (!url) return html(503, 'Tu guía se está generando', 'Vuelve a abrir este enlace en unos minutos.');
       if (!isOperatorPdf(url)) throw new HokoError(0, 'enlace_ajeno', 'El operador devolvió un enlace que no es de su sitio; no se abrió.');
       await db.query(`UPDATE hermes_orders SET guide_pdf_url = $2, guide_pdf_at = now() WHERE id = $1`, [o.id, url]);

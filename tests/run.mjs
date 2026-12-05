@@ -34,6 +34,10 @@ function testEnv(dataDir, extra = {}) {
     LOG_LEVEL: 'info',
     HOKO_API_URL: 'http://127.0.0.1:4191/api',
     HOKO_PDF_HOSTS: 'hoko.test',
+    LOGIGHO_TOKEN_URL: 'http://127.0.0.1:4193/oauth2/token',
+    LOGIGHO_API_URL: 'http://127.0.0.1:4193',
+    LOGIGHO_PDF_HOSTS: 'logigho.test',
+    LOGIGHO_POLL_MS: '5000',
     PANCAKE_API_URL: 'http://127.0.0.1:4199/v1',
     ATHENA_FORMS_URL: 'http://127.0.0.1:4192',
     // En las pruebas la consulta automática va más espaciada, para que no se cruce con las que piden ellas.

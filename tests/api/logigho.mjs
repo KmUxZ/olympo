@@ -1,0 +1,214 @@
+// Guías creadas por LogiGho. El servidor arranca apuntando a un LogiGho de mentira en 127.0.0.1:4193:
+// nada de esta prueba sale hacia el LogiGho real.
+import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+const BASE = 'http://127.0.0.1:4100';
+const pass = /cuentas\): (\S+)/.exec(readFileSync(process.argv[2], 'utf8'))[1];
+let f = 0; const check = (n, c, x = '') => { console.log(`${c ? 'OK  ' : 'FAIL'} ${n} ${c ? '' : JSON.stringify(x).slice(0, 700)}`); if (!c) f++; };
+const call = async (m, p, c, b) => { const r = await fetch(BASE + p, { method: m, headers: { ...(m !== 'GET' && m !== 'DELETE' ? { 'content-type': 'application/json' } : {}), ...(c ? { cookie: c } : {}) }, body: m !== 'GET' && m !== 'DELETE' ? JSON.stringify(b ?? {}) : undefined }); return { status: r.status, json: await r.json().catch(() => ({})), cookie: r.headers.get('set-cookie')?.split(';')[0] }; };
+const login = async (who) => (await call('POST', '/api/auth/login', null, { email: `${who}@demo.olympo.test`, password: pass })).cookie;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ───────── LogiGho de mentira ─────────
+const KEYS = { clientId: 'cliente-de-prueba', clientSecret: 'secreto-de-prueba', apiKey: 'llave-de-prueba' };
+const sent = [];              // lo que llegó a POST /v1/pedidos: { key, body }
+const shipments = new Map();  // solicitudId → pedido
+const byKey = new Map();
+const platform = new Map();   // guía → fila de la lista
+let next = 'creada';          // cómo responde la próxima creación
+let seq = 0, calls = 0;
+const mock = createServer((req, res) => {
+  let raw = '';
+  req.on('data', (d) => (raw += d));
+  req.on('end', () => {
+    calls++;
+    const url = new URL(req.url, 'http://x');
+    const json = (status, body, headers = {}) => { res.writeHead(status, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
+    if (url.pathname === '/oauth2/token') {
+      const ok = req.headers.authorization === `Basic ${Buffer.from(`${KEYS.clientId}:${KEYS.clientSecret}`).toString('base64')}`;
+      return ok ? json(200, { access_token: 'token-de-prueba', token_type: 'Bearer', expires_in: 3600 }) : json(400, { error: 'invalid_client' });
+    }
+    if (req.headers.authorization !== 'Bearer token-de-prueba' || req.headers['x-api-key'] !== KEYS.apiKey) return json(401, { codigo: 'NO_AUTENTICADO', traceId: 't-0' });
+    if (url.pathname === '/v1/transportadoras') return json(200, { transportadoras: ['ENVIA', 'INTERRAPIDISIMO'] });
+    if (url.pathname === '/v1/tiendas') return json(403, { message: 'Forbidden' });
+    if (url.pathname === '/v1/pedidos' && req.method === 'GET') {
+      const guide = url.searchParams.get('numeroGuia');
+      const rows = guide ? (platform.has(guide) ? [platform.get(guide)] : []) : [{ Idtienda: 501, Tienda: 'TIENDA UNO' }, { Idtienda: 502, Tienda: 'TIENDA DOS' }, { Idtienda: 501, Tienda: 'TIENDA UNO' }];
+      return json(200, { Error: false, Mensaje: null, NumeroPaginas: 1, TotalRegistros: rows.length, Resultado: rows });
+    }
+    if (url.pathname === '/v1/pedidos' && req.method === 'POST') {
+      const key = String(req.headers['idempotency-key'] ?? '');
+      const body = JSON.parse(raw);
+      sent.push({ key, body });
+      if (byKey.has(key)) return json(200, byKey.get(key));
+      const how = next;
+      next = 'creada';
+      if (how === 'caida') return json(500, { codigo: 'ERROR_INTERNO', traceId: 't-500', detail: 'Algo falló' });
+      const id = `sol-${++seq}`;
+      if (how === 'rechazo') return json(422, { codigo: 'TRANSPORTADORA_RECHAZO', traceId: 't-422', detail: 'Dirección no válida para la transportadora', solicitudId: id });
+      const guide = `2400000${String(seq).padStart(5, '0')}`;
+      const s = { solicitudId: id, estado: how === 'creada' ? 'CREADA' : how === 'incierta' ? 'INCIERTA' : 'CREANDO', transportadora: body.transportadora, tiendaId: body.tiendaId, numeroGuia: how === 'creada' ? guide : null, totalRecaudo: body.totalRecaudo ?? 0, recibidaEn: new Date().toISOString(), urlGuia: how === 'creada' ? `https://etiquetas.logigho.test/${guide}.pdf` : null, etiquetaLista: how === 'creada', _guide: guide };
+      shipments.set(id, s);
+      byKey.set(key, s);
+      return json(how === 'creada' ? 201 : 202, s);
+    }
+    let m = /^\/v1\/pedidos\/([^/]+)$/.exec(url.pathname);
+    if (m && req.method === 'GET') return shipments.has(m[1]) ? json(200, shipments.get(m[1])) : json(404, { codigo: 'PEDIDO_NO_ENCONTRADO', traceId: 't-404' });
+    m = /^\/v1\/pedidos\/([^/]+)\/anulacion$/.exec(url.pathname);
+    if (m && req.method === 'POST') {
+      const s = shipments.get(m[1]);
+      if (!s) return json(404, { codigo: 'PEDIDO_NO_ENCONTRADO', traceId: 't-404' });
+      if (s.bloqueada) return json(409, { codigo: 'PEDIDO_NO_ANULABLE', motivo: 'EstadoNoAnulable', traceId: 't-409' });
+      s.estado = 'ANULADA';
+      return json(200, { solicitudId: s.solicitudId, estado: 'ANULADA', anuladaEnTransportadora: true, mensaje: 'Anulada' });
+    }
+    m = /^\/v1\/guias\/([^/]+)\/etiqueta$/.exec(url.pathname);
+    if (m) return json(200, { numeroGuia: m[1], formato: 'sticker', estado: 'LISTA', url: `https://etiquetas.logigho.test/${m[1]}.pdf` });
+    return json(404, { codigo: 'NO_EXISTE', traceId: 't-x' });
+  });
+});
+await new Promise((r) => mock.listen(4193, '127.0.0.1', r));
+
+const adm = await login('admin'), sup = await login('supervisora');
+const order = async (name, phone, extra = {}) => (await call('POST', '/api/hermes/orders', sup, { customerName: name, phone, address: 'Calle 10 # 5-20 apto 201', neighborhood: 'Centro', city: 'Cali', items: [{ name: 'Camiseta', qty: 2, price: 45000 }], ...extra })).json;
+const confirm = (id) => call('POST', `/api/hermes/orders/${id}/action`, sup, { action: 'confirmar' });
+const get = async (id) => (await call('GET', `/api/hermes/orders/${id}`, sup)).json;
+const guide = (id, body = {}, who = sup) => call('POST', `/api/hermes/orders/${id}/guide`, who, body);
+const until = async (fn, ms = 40000) => { const end = Date.now() + ms; for (;;) { const v = await fn(); if (v || Date.now() > end) return v; await sleep(1000); } };
+
+// ───────── Conectar la cuenta ─────────
+let r = await call('POST', '/api/hermes/operators', adm, { name: 'LogiGho', carrier: '' });
+const L = r.json.id;
+const CFG = { storeId: 501, storeName: 'TIENDA UNO', carrier: 'INTERRAPIDISIMO', productId: 10097, weight: 1, length: 10, width: 10, height: 10, document: '' };
+check('supervisora no conecta LogiGho', (await call('PUT', `/api/hermes/operators/${L}/logigho`, sup, { ...KEYS, ...CFG })).status === 403);
+r = await call('POST', `/api/hermes/operators/${L}/logigho/check`, adm, { ...KEYS, clientSecret: 'otro-secreto' });
+check('llaves malas: lo dice claro y no guarda nada', r.status === 400 && r.json.error?.code === 'credenciales_no_validas', r.json);
+r = await call('POST', `/api/hermes/operators/${L}/logigho/check`, adm, KEYS);
+check('llaves buenas: trae transportadoras y tiendas (de la lista de pedidos)', r.status === 200 && r.json.carriers.includes('INTERRAPIDISIMO') && r.json.stores.length === 2 && r.json.stores[0].id === 501, r.json);
+r = await call('PUT', `/api/hermes/operators/${L}/logigho`, adm, { ...KEYS, ...CFG, carrier: 'TCC' });
+check('transportadora que la cuenta no tiene: no se guarda', r.status === 400 && r.json.error?.code === 'transportadora_no_permitida', r.json);
+r = await call('PUT', `/api/hermes/operators/${L}/logigho`, adm, { ...KEYS, ...CFG });
+check('admin conecta LogiGho', r.status === 200, r.json);
+r = await call('GET', '/api/hermes/operators', adm);
+const shown = JSON.stringify(r.json);
+check('queda como operador de LogiGho con su configuración', r.json.operators[0].driver === 'logigho' && r.json.operators[0].logigho?.storeId === 501 && r.json.operators[0].hasAccount === true, r.json.operators[0]);
+check('las llaves no se devuelven', !shown.includes(KEYS.clientSecret) && !shown.includes(KEYS.apiKey), shown.slice(0, 300));
+
+// ───────── Generar la guía ─────────
+const o1 = await order('Ana María Uno Pérez', '3005552001');
+r = await guide(o1.id, { document: '1020304050' });
+check('sin confirmar no se genera', r.status === 400 && sent.length === 0, r.json);
+await confirm(o1.id);
+r = await guide(o1.id);
+check('sin cédula no se genera y no sale nada a LogiGho', r.status === 400 && /c[eé]dula/i.test(r.json.error?.message ?? '') && sent.length === 0, r.json);
+r = await guide(o1.id, { document: '12' });
+check('cédula mal escrita: se rechaza', r.status === 400 && sent.length === 0, r.json);
+r = await guide(o1.id, { document: '1.020.304.050' });
+check('con cédula: guía creada', r.status === 200 && r.json.state === 'creada' && /^24/.test(r.json.guide), r.json);
+let d = await get(o1.id);
+check('el pedido queda despachado con la guía y la transportadora', d.order.status === 'despachado' && d.order.trackingNumber === r.json.guide && d.order.carrier === 'Interrapidísimo' && d.order.operatorName === 'LogiGho' && d.order.guideState === 'creada' && d.order.customerDocument === '1020304050', d.order);
+check('el cliente recibe la guía una sola vez', d.messages.filter((m) => m.direction === 'out' && m.body.includes(d.order.trackingNumber)).length === 1, d.messages.map((m) => m.body));
+const b1 = sent[0].body;
+check('a LogiGho le llega el pedido bien armado', b1.tiendaId === 501 && b1.transportadora === 'INTERRAPIDISIMO' && b1.destinatario.nombres === 'Ana María' && b1.destinatario.apellidos === 'Uno Pérez' && b1.destinatario.numeroDocumento === '1020304050'
+  && b1.destinatario.telefono === '3005552001' && b1.destinatario.ciudad === '76001000' && b1.aplicaRecaudo === true && b1.totalRecaudo === 90000 && b1.valorDeclarado === 90000 && b1.tipoEntrega === 1
+  && b1.peso === 1 && b1.largo === 10 && b1.productos[0].idProducto === 10097 && b1.productos[0].precioUnitario === 90000 && /2 Camiseta/.test(b1.diceContener) && b1.referencia === d.order.code, b1);
+check('cada intento lleva su clave', /^olympo-/.test(sent[0].key), sent[0].key);
+r = await guide(o1.id);
+check('pedir otra guía del mismo pedido: no', r.status === 400 && sent.length === 1, r.json);
+
+// Enlace del PDF: lleva a la etiqueta de LogiGho.
+const link = /https?:\/\/\S+\/g\/[A-Za-z0-9_-]+/.exec(d.messages.map((m) => m.body).join(' '))?.[0];
+if (link) {
+  const res = await fetch(BASE + new URL(link).pathname, { redirect: 'manual' });
+  check('el enlace del mensaje abre la etiqueta de LogiGho', res.status === 302 && /^https:\/\/etiquetas\.logigho\.test\//.test(res.headers.get('location') ?? ''), [res.status, res.headers.get('location')]);
+} else check('el mensaje de la guía lleva el enlace al PDF', false, d.messages.map((m) => m.body));
+
+// Entrega en oficina y ciudad que no se reconoce.
+const o2 = await order('Beto Dos', '3005552002', { address: 'Oficina Interrapidísimo, Calle 5 # 10-20', neighborhood: 'Centro', city: 'Medellín' });
+check('pedido para oficina creado', Boolean(o2.id), o2);
+await confirm(o2.id);
+r = await guide(o2.id, { document: '71234567' });
+check('recoge en oficina: sale como entrega en oficina', r.status === 200 && sent.at(-1).body.tipoEntrega === 2 && sent.at(-1).body.destinatario.ciudad === '05001000', sent.at(-1)?.body);
+const o3 = await order('Caro Tres', '3005552003', { city: 'Villa Inventada' });
+await confirm(o3.id);
+let before = sent.length;
+r = await guide(o3.id, { document: '52345678' });
+check('ciudad que no se reconoce: se explica y no sale nada', r.status === 400 && /ciudad/i.test(r.json.error?.message ?? '') && sent.length === before, r.json);
+
+// Rechazo de la transportadora y nuevo intento.
+const o4 = await order('Dani Cuatro', '3005552004');
+await confirm(o4.id);
+next = 'rechazo';
+r = await guide(o4.id, { document: '80123456' });
+d = await get(o4.id);
+check('rechazo de la transportadora: se muestra el motivo y el pedido sigue confirmado', r.status === 400 && /no aceptó/.test(r.json.error?.message ?? '') && d.order.status === 'confirmado' && d.order.guideState === 'fallida' && d.order.trackingNumber === '', [r.json, d.order.guideState]);
+const failedKey = sent.at(-1).key;
+r = await guide(o4.id);
+check('nuevo intento: va como pedido nuevo y sale bien (la cédula ya estaba guardada)', r.status === 200 && r.json.state === 'creada' && sent.at(-1).key !== failedKey && sent.at(-1).body.destinatario.numeroDocumento === '80123456', [r.json, sent.at(-1).key]);
+
+// LogiGho caído: se puede repetir sin duplicar.
+const o5 = await order('Eva Cinco', '3005552005');
+await confirm(o5.id);
+next = 'caida';
+r = await guide(o5.id, { document: '39123456' });
+check('LogiGho falla: se avisa y el pedido queda igual', r.status === 400 && r.json.error?.code === 'guia_operador_no_responde' && (await get(o5.id)).order.status === 'confirmado', r.json);
+const downKey = sent.at(-1).key;
+r = await guide(o5.id);
+check('al repetir se usa la misma clave (no se duplica) y sale', r.status === 200 && sent.at(-1).key === downKey, [r.json, sent.at(-1).key, downKey]);
+
+// La guía tarda: queda creando y la consulta automática la termina.
+const o6 = await order('Fede Seis', '3005552006');
+await confirm(o6.id);
+next = 'creando';
+r = await guide(o6.id, { document: '1098765432' });
+check('guía en proceso: queda creando, sin despachar todavía', r.status === 200 && r.json.state === 'creando' && (await get(o6.id)).order.status === 'confirmado', r.json);
+before = sent.length;
+r = await guide(o6.id);
+check('mientras se crea no se pide otra', r.status === 400 && sent.length === before, r.json);
+const s6 = [...shipments.values()].at(-1);
+s6.estado = 'CREADA'; s6.numeroGuia = s6._guide; s6.urlGuia = `https://etiquetas.logigho.test/${s6._guide}.pdf`; s6.etiquetaLista = true;
+d = await until(async () => { const x = await get(o6.id); return x.order.status === 'despachado' ? x : null; });
+check('cuando LogiGho la termina, el pedido se despacha solo y el cliente la recibe', Boolean(d) && d.order.trackingNumber === s6._guide && d.messages.filter((m) => m.direction === 'out' && m.body.includes(s6._guide)).length === 1, d?.order ?? (await get(o6.id)).order);
+
+// Incierta: no se deja pedir otra y queda para revisar.
+const o7 = await order('Gabi Siete', '3005552007');
+await confirm(o7.id);
+next = 'incierta';
+r = await guide(o7.id, { document: '1122334455' });
+d = await get(o7.id);
+check('incierta: queda para que una persona lo vea', r.status === 200 && r.json.state === 'incierta' && d.order.attention === true && d.order.status === 'confirmado', [r.json, d.order.attentionReason]);
+before = sent.length;
+check('incierta: no deja pedir otra guía', (await guide(o7.id)).status === 400 && sent.length === before);
+
+// ───────── Anular ─────────
+d = await get(o2.id);
+const g2 = d.order.trackingNumber;
+r = await call('POST', `/api/hermes/orders/${o2.id}/guide/cancel`, sup, { comment: 'Cliente cambió la dirección' });
+d = await get(o2.id);
+check('anular: el pedido vuelve a confirmado, sin guía, y queda para avisarle al cliente', r.status === 200 && d.order.status === 'confirmado' && d.order.trackingNumber === '' && d.order.guideState === 'anulada' && d.order.attention === true, [r.json, d.order]);
+r = await guide(o2.id);
+check('después de anular se puede generar otra, distinta', r.status === 200 && r.json.state === 'creada' && r.json.guide !== g2, r.json);
+[...shipments.values()].find((s) => s.numeroGuia === (r.json.guide)).bloqueada = true;
+r = await call('POST', `/api/hermes/orders/${o2.id}/guide/cancel`, sup, {});
+check('si la transportadora ya la movió, no se anula y se explica', r.status === 400 && /ya no se puede anular/.test(r.json.error?.message ?? '') && (await get(o2.id)).order.status === 'despachado', r.json);
+
+// ───────── Entrega y devolución, según la plataforma de LogiGho ─────────
+const g1 = (await get(o1.id)).order.trackingNumber, g4 = (await get(o4.id)).order.trackingNumber;
+platform.set(g1, { Numeropreenvio: g1, Estado: 'Pagada', 'Fecha Despacho': '2026-12-01', 'Fecha Entrega': '2026-12-03', 'Fecha Devolucion': '' });
+platform.set(g4, { Numeropreenvio: g4, Estado: 'Devolucion Completada', 'Fecha Despacho': '2026-12-01', 'Fecha Entrega': '', 'Fecha Devolucion': '2026-12-04' });
+check('entregado en LogiGho → entregado en Hermes', await until(async () => (await get(o1.id)).order.status === 'entregado'), (await get(o1.id)).order.status);
+check('devuelto en LogiGho → devuelto en Hermes', await until(async () => (await get(o4.id)).order.status === 'devuelto'), (await get(o4.id)).order.status);
+check('un pedido sin novedades en LogiGho sigue despachado', (await get(o5.id)).order.status === 'despachado');
+
+// ───────── Desconectar ─────────
+r = await call('DELETE', `/api/hermes/operators/${L}/logigho`, adm);
+r = await call('GET', '/api/hermes/operators', adm);
+check('al quitar la cuenta vuelve a operador manual', r.json.operators[0].driver === 'manual' && r.json.operators[0].hasAccount === false && !r.json.operators[0].logigho, r.json.operators[0]);
+const o8 = await order('Hugo Ocho', '3005552008');
+await confirm(o8.id);
+before = sent.length;
+check('sin cuenta conectada no se generan guías', (await guide(o8.id, { document: '1020304050' })).status === 400 && sent.length === before);
+
+mock.close();
+console.log(f ? `\n${f} FALLARON` : '\nTODO OK');
+process.exit(f ? 1 : 0);

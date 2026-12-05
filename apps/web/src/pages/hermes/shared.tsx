@@ -36,7 +36,7 @@ export const EVENT_LABEL: Record<string, string> = {
   devolucion_recibida: 'Devolución rectificada',
   bot_pausado: 'Una persona tomó la conversación', bot_reanudado: 'La conversación volvió al bot', direccion_incompleta: 'Dirección incompleta', direccion_por_revisar: 'Dirección por revisar',
   creado: 'Pedido creado', confirmacion_enviada: 'Confirmación enviada', recordatorio: 'Recordatorio', confirmado: 'Confirmado', cancelado: 'Cancelado',
-  operador_asignado: 'Operador logístico', en_oficina: 'Para reclamar en oficina', oficina_recordatorio: 'Recordatorio de oficina', oficina_respuesta: 'Respuesta sobre la oficina', oficina_gestion: 'Gestión de oficina', exportado: 'Descargado para el operador', despachado: 'Despachado', en_reparto: 'En reparto', novedad: 'Novedad', novedad_gestionada: 'Novedad gestionada', entregado: 'Entregado', devuelto: 'Devuelto',
+  operador_asignado: 'Operador logístico', guia_fallida: 'La guía no se pudo crear', guia_incierta: 'Guía por confirmar', guia_anulada: 'Guía anulada', en_oficina: 'Para reclamar en oficina', oficina_recordatorio: 'Recordatorio de oficina', oficina_respuesta: 'Respuesta sobre la oficina', oficina_gestion: 'Gestión de oficina', exportado: 'Descargado para el operador', despachado: 'Despachado', en_reparto: 'En reparto', novedad: 'Novedad', novedad_gestionada: 'Novedad gestionada', entregado: 'Entregado', devuelto: 'Devuelto',
   atencion: 'Requiere atención', atendido: 'Atendido', gestion: 'Apartado para gestión', gestion_retirada: 'Sacado de la bandeja de gestión', direccion_corregida: 'Dirección corregida',
   correccion_pedida: 'Corrección pedida a la vendedora', correccion_retirada: 'Corrección retirada', corregido: 'Datos corregidos por la vendedora',
 };
@@ -48,8 +48,8 @@ export function OrderDetailModal({ orderId, onClose, onChanged }: { orderId: str
   const { me } = useAuth();
   const canManage = me!.user.role !== 'seller';
   const detail = useApi(`/api/hermes/orders/${orderId}`, 5000);
-  const [panel, setPanel] = useState<'despachar' | 'novedad' | 'cancelar' | null>(null);
-  const operators = useApi<{ operators: { id: string; name: string; carrier: string; active: boolean; hasAccount?: boolean }[] }>(canManage ? '/api/hermes/operators' : null);
+  const [panel, setPanel] = useState<'despachar' | 'logigho' | 'novedad' | 'cancelar' | null>(null);
+  const operators = useApi<{ operators: { id: string; name: string; carrier: string; active: boolean; hasAccount?: boolean; driver?: string; logigho?: { document?: string; carrier?: string } | null }[] }>(canManage ? '/api/hermes/operators' : null);
   const [form, setForm] = useState({ operatorId: '', operatorRef: '', carrier: '', trackingNumber: '', trackingUrl: '', type: 'ausente', description: '', reason: '' });
   const [text, setText] = useState('');
   const [simText, setSimText] = useState('');
@@ -57,6 +57,8 @@ export function OrderDetailModal({ orderId, onClose, onChanged }: { orderId: str
   const [note, setNote] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [guide, setGuide] = useState({ operatorId: '', document: '' });
+  const [notice, setNotice] = useState<string | null>(null);
 
   async function run(fn: () => Promise<unknown>) {
     setBusy(true);
@@ -73,6 +75,8 @@ export function OrderDetailModal({ orderId, onClose, onChanged }: { orderId: str
     }
   }
   const act = (body: Record<string, unknown>) => run(() => api('POST', `/api/hermes/orders/${orderId}/action`, body));
+  const makeGuide = (body: Record<string, unknown>) => run(async () => { setNotice(null); const res = await api<{ message: string }>('POST', `/api/hermes/orders/${orderId}/guide`, body); setNotice(res.message); });
+  const cancelGuide = (comment: string) => run(async () => { setNotice(null); const res = await api<{ message: string }>('POST', `/api/hermes/orders/${orderId}/guide/cancel`, { comment }); setNotice(res.message); });
   const simulate = (body: { text?: string; payload?: string }) => run(() => api('POST', `/api/hermes/orders/${orderId}/simulate-reply`, body));
 
   if (!detail.data) return <Modal title="Pedido" onClose={onClose} wide><div className="modal-body">{detail.error ? <ErrorNote error={detail.error} /> : <Loading />}</div></Modal>;
@@ -85,12 +89,17 @@ export function OrderDetailModal({ orderId, onClose, onChanged }: { orderId: str
   const activeOperators = (operators.data?.operators ?? []).filter((op) => op.active || op.id === o.operatorId);
   // Con la cuenta del operador conectada, el número de su orden es lo que permite pedirle el PDF de la guía.
   const chosenOperator = activeOperators.find((op) => op.id === (form.operatorId || o.operatorId));
-  const wantsRef = Boolean(chosenOperator?.hasAccount);
+  const wantsRef = Boolean(chosenOperator?.hasAccount) && chosenOperator?.driver !== 'logigho';
+  // LogiGho crea la guía desde aquí: solo si el pedido no tiene operador o el suyo es de LogiGho.
+  const logighoOps = activeOperators.filter((op) => op.driver === 'logigho' && op.hasAccount && op.active && (!o.operatorId || op.id === o.operatorId));
+  const guideOp = logighoOps.find((op) => op.id === guide.operatorId) ?? (logighoOps.length === 1 ? logighoOps[0] : undefined);
+  const guideBusy = o.guideState === 'creando' || o.guideState === 'incierta';
 
   return (
     <Modal title={`Pedido ${o.code}`} onClose={onClose} wide>
       <div className="modal-body">
         <ErrorNote error={error} />
+        {notice && <div className="alert ok" role="status">{notice}</div>}
         <div className="row">
           <div className="grow">
             <strong style={{ fontSize: 'var(--text-lg)' }}>{o.customerName}</strong>
@@ -185,7 +194,9 @@ export function OrderDetailModal({ orderId, onClose, onChanged }: { orderId: str
                 {panel === null && (
                   <div className="actions">
                     {is('por_confirmar') && <button className="btn primary sm" disabled={busy} onClick={() => void act({ action: 'confirmar' })}>Confirmar manualmente</button>}
-                    {is('confirmado') && <button className="btn primary sm" onClick={() => setPanel('despachar')}>Despachar y enviar guía</button>}
+                    {is('confirmado') && logighoOps.length > 0 && !guideBusy && <button className="btn primary sm" onClick={() => { setGuide({ operatorId: guideOp?.id ?? '', document: o.customerDocument ?? '' }); setPanel('logigho'); }}>Generar guía en LogiGho</button>}
+                    {is('confirmado') && <button className={`btn sm${logighoOps.length > 0 ? '' : ' primary'}`} onClick={() => setPanel('despachar')}>{logighoOps.length > 0 ? 'Despachar con una guía que ya tengo' : 'Despachar y enviar guía'}</button>}
+                    {is('despachado') && o.operatorDriver === 'logigho' && o.guideState === 'creada' && <button className="btn sm danger" disabled={busy} onClick={() => { const why = window.prompt(`¿Anular la guía ${o.trackingNumber} en LogiGho? El cliente ya la recibió. Escribe el motivo (opcional):`, ''); if (why !== null) void cancelGuide(why.trim().slice(0, 250)); }}>Anular guía</button>}
                     {is('despachado', 'novedad') && <button className="btn primary sm" disabled={busy} onClick={() => void act({ action: 'en_reparto' })}>{is('novedad') ? 'Sale de nuevo a reparto' : 'Sale a reparto'}</button>}
                     {is('despachado', 'en_reparto') && <button className="btn sm" onClick={() => setPanel('novedad')}>Reportar novedad</button>}
                     {is('despachado', 'en_reparto', 'novedad') && <button className="btn sm" disabled={busy} onClick={() => void act({ action: 'entregado' })}>Entregado</button>}
@@ -193,6 +204,26 @@ export function OrderDetailModal({ orderId, onClose, onChanged }: { orderId: str
                     {is('por_confirmar', 'confirmado', 'novedad') && <button className="btn sm danger" onClick={() => setPanel('cancelar')}>Cancelar pedido</button>}
                     {o.sellerUserId && !o.correctionRequestedAt && !asking && <button className="btn sm" onClick={() => setAsking(true)}>Pedir corrección a la vendedora</button>}
                   </div>
+                )}
+                {panel === null && is('confirmado') && o.guideState === 'creando' && <div className="alert warn" role="status">LogiGho está creando la guía. Cuando quede lista, el pedido se despacha solo y el cliente la recibe.</div>}
+                {panel === null && is('confirmado') && o.guideState === 'incierta' && <div className="alert warn" role="status">La transportadora no respondió y LogiGho está revisando si la guía quedó creada. No generes otra hasta que se aclare.</div>}
+                {panel === null && is('confirmado') && o.guideState === 'fallida' && o.guideError && <div className="alert danger" role="alert"><strong>La última guía no se pudo crear.</strong> {o.guideError}</div>}
+                {panel === 'logigho' && (
+                  <form className="stack" onSubmit={(e: FormEvent) => { e.preventDefault(); void makeGuide({ operatorId: guideOp?.id, document: guide.document.trim() || undefined }); }}>
+                    {logighoOps.length > 1 && (
+                      <Field label="Operador">
+                        <select required value={guide.operatorId} onChange={(e) => setGuide({ ...guide, operatorId: e.target.value })}>
+                          <option value="">Elegir…</option>
+                          {logighoOps.map((op) => <option key={op.id} value={op.id}>{op.name}</option>)}
+                        </select>
+                      </Field>
+                    )}
+                    <Field label="Cédula del cliente" hint={guideOp?.logigho?.document ? 'Si la dejas vacía, la guía sale con el documento por defecto del operador.' : 'La transportadora la exige para crear la guía.'}>
+                      <input inputMode="numeric" maxLength={20} required={!guideOp?.logigho?.document} value={guide.document} onChange={(e) => setGuide({ ...guide, document: e.target.value })} placeholder="Solo números" />
+                    </Field>
+                    <p className="small muted" style={{ margin: 0 }}>Se crea un envío real a nombre de <strong>{o.customerName}</strong> en <strong>{o.city}</strong>, {o.payment === 'pagado' ? 'sin cobro al entregar' : <>cobrando <strong>{money(o.total)}</strong> al entregar</>}. Revisa la dirección antes: una guía creada cuesta.</p>
+                    <div className="actions"><button type="button" className="btn sm" onClick={() => setPanel(null)}>Volver</button><button className="btn primary sm" disabled={busy || (logighoOps.length > 1 && !guide.operatorId)}>{busy ? 'Creando la guía…' : 'Generar guía y avisar al cliente'}</button></div>
+                  </form>
                 )}
                 {panel === 'despachar' && (
                   <form className="stack" onSubmit={(e: FormEvent) => { e.preventDefault(); void act({ action: 'despachar', carrier: form.carrier, trackingNumber: form.trackingNumber, trackingUrl: form.trackingUrl, operatorId: (form.operatorId || o.operatorId) || null, operatorRef: form.operatorRef }); }}>
