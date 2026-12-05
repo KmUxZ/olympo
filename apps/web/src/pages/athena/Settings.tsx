@@ -81,6 +81,7 @@ export function AthenaSettings() {
       </div>
 
       <SpeedCard />
+      <FollowupsCard canEdit={canEdit} />
       <LinesSection canEdit={canEdit} pages={forms.data?.pages ?? []} />
       <AlertsCard canEdit={canEdit} lines={lineList.data?.lines ?? []} />
       </div>
@@ -388,6 +389,72 @@ interface SpeedRow { name: string; lineId: string | null; today: SpeedSlice; hou
 const secs = (n: number) => (n >= 90 ? `${Math.floor(n / 60)} min ${Math.round(n % 60)} s` : `${Math.round(n)} s`);
 
 /** Cuánto tarda Athena en responderle al cliente en vivo, y en qué se va ese tiempo. */
+interface Followups { enabled: boolean; from: string; to: string; steps: { minutes: number; text: string }[]; stats: { sent: number; answered: number } }
+
+/** Retomas: mensajes fijos para el cliente que dejó de responder. */
+function FollowupsCard({ canEdit }: { canEdit: boolean }) {
+  const state = useApi<Followups>('/api/athena/followups');
+  const [f, setF] = useState<Followups | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+  useEffect(() => { if (state.data) setF(state.data); }, [state.data]);
+  if (!f) return null;
+  const change = (patch: Partial<Followups>) => { setF({ ...f, ...patch }); setSaved(false); };
+  const step = (i: number, patch: Partial<{ minutes: number; text: string }>) => change({ steps: f.steps.map((s, n) => (n === i ? { ...s, ...patch } : s)) });
+  const time = (m: number) => (m % 60 === 0 ? `${m / 60} hora${m === 60 ? '' : 's'}` : m > 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`);
+  async function save() {
+    if (!f) return;
+    setBusy(true);
+    setError(null);
+    try {
+      setF(await api<Followups>('PUT', '/api/athena/followups', { enabled: f.enabled, from: f.from, to: f.to, steps: f.steps.map((s) => ({ minutes: Math.round(Number(s.minutes) || 0), text: s.text.trim() })) }));
+      setSaved(true);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="card card-pad stack">
+      <div className="row">
+        <h3 className="grow">Retomas</h3>
+        {f.stats.sent > 0 && <span className="xs muted">Últimas 24 horas: {f.stats.sent} enviada{f.stats.sent === 1 ? '' : 's'} · {f.stats.answered} respondida{f.stats.answered === 1 ? '' : 's'}</span>}
+        <Badge tone={f.enabled ? 'ok' : 'plain'}>{f.enabled ? 'Encendidas' : 'Apagadas'}</Badge>
+      </div>
+      <p className="small muted" style={{ margin: 0 }}>
+        Cuando un cliente deja de responder, Athena le vuelve a escribir con el mensaje que pongas aquí. Solo en los chats en vivo que ella lleva, sin pedido registrado y donde ella fue la última en escribir.
+        Si el cliente responde, Athena sigue la conversación normal y las retomas empiezan de cero. Después de 23 horas sin que el cliente escriba ya no se le retoma, porque WhatsApp no deja.
+      </p>
+      <ErrorNote error={error} />
+      <fieldset disabled={!canEdit || busy} className="stack" style={{ border: 0, padding: 0, margin: 0 }}>
+        <div className="row" style={{ flexWrap: 'wrap', alignItems: 'flex-start', gap: 24 }}>
+          <label className="switch">
+            <input type="checkbox" role="switch" checked={f.enabled} onChange={(e) => change({ enabled: e.target.checked })} />
+            <span className="switch-track" aria-hidden="true" /><span className="small"><strong>Enviar retomas</strong></span>
+          </label>
+          <Field label="Desde" hint="Hora en que puede empezar a retomar."><input type="time" value={f.from} onChange={(e) => change({ from: e.target.value })} /></Field>
+          <Field label="Hasta" hint="Fuera de este horario espera al día siguiente."><input type="time" value={f.to} onChange={(e) => change({ to: e.target.value })} /></Field>
+        </div>
+        {f.steps.map((s, i) => (
+          <div className="row" key={i} style={{ flexWrap: 'wrap', alignItems: 'flex-start' }}>
+            <Field label={`${i === 0 ? 'Primera' : 'Segunda'} retoma: minutos sin responder`} hint={`Ahora: ${time(Number(s.minutes) || 0)} después del último mensaje del cliente.`}>
+              <input type="number" min={5} max={1380} style={{ width: 140 }} value={s.minutes} onChange={(e) => step(i, { minutes: Number(e.target.value) })} />
+            </Field>
+            <div className="grow">
+              <Field label={`Mensaje de la ${i === 0 ? 'primera' : 'segunda'} retoma`} hint={i === 0 ? 'Se manda igual a todos los clientes.' : 'Déjalo vacío si solo quieres una retoma.'}>
+                <textarea rows={2} maxLength={1000} value={s.text} onChange={(e) => step(i, { text: e.target.value })} placeholder={i === 0 ? 'Ej.: Hola 😊 ¿Te quedó alguna duda? Sigo por aquí para ayudarte con tu pedido.' : 'Ej.: Hola, te escribo por última vez para no molestarte. La oferta sigue disponible hoy, ¿te lo separo?'} />
+              </Field>
+            </div>
+          </div>
+        ))}
+      </fieldset>
+      {canEdit && <div className="actions"><button type="button" className="btn primary" disabled={busy} onClick={() => void save()}>{busy ? 'Guardando…' : 'Guardar retomas'}</button>{saved && <span className="small" style={{ color: 'var(--color-ok)' }}>Guardado.</span>}</div>}
+    </div>
+  );
+}
+
 function SpeedCard() {
   const speed = useApi<{ all: SpeedRow; lines: SpeedRow[] }>('/api/athena/speed', 60_000);
   if (!speed.data) return null;

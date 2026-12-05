@@ -707,6 +707,33 @@ async function deliver(c: Conversation, since: Date): Promise<void> {
   }
 }
 
+/**
+ * Retoma: un mensaje fijo para el cliente que dejó de responder. Solo sale si el chat sigue como estaba: lo lleva Athena,
+ * no hay pedido y ella fue la última en escribir. `step` es cuántas retomas llevaba.
+ */
+export function followUp(companyId: string, conversationId: string, step: number, text: string): Promise<boolean> {
+  return inOrder(conversationId, async () => {
+    const c = await getConversation(companyId, conversationId);
+    if (!c || !c.is_live || c.status !== 'bot' || !c.external_id || c.order_id || c.order_code) return false;
+    const now = (await db.query<{ n: number; role: string | null }>(
+      `SELECT c.followups_sent AS n, (SELECT m.role FROM athena_messages m WHERE m.conversation_id = c.id AND m.role <> 'sistema' ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS role FROM athena_conversations c WHERE c.id = $1`,
+      [c.id],
+    )).rows[0];
+    if (!now || now.n !== step || now.role !== 'athena') return false;
+    const ch = await athenaChannel(c);
+    const res: pancake.SendResult = ch ? await pancake.replyText(ch, c.external_id, text) : { ok: false, error: 'La página de Pancake no está conectada' };
+    if (!res.ok) {
+      // No se insiste: queda anotado y se vuelve a intentar solo si el cliente escribe otra vez.
+      await db.query(`UPDATE athena_conversations SET followups_sent = 99 WHERE id = $1`, [c.id]);
+      await addMessage(c, 'sistema', `No se pudo enviar la retoma por WhatsApp (${res.error ?? 'error'}).`);
+      return false;
+    }
+    await addMessage(c, 'athena', text, '', { sent: true, followup: step + 1 });
+    await db.query(`UPDATE athena_conversations SET followups_sent = $2, followup_at = now() WHERE id = $1`, [c.id, step + 1]);
+    return true;
+  });
+}
+
 /** Una persona del equipo escribe desde OLYMPO en una conversación en vivo: el mensaje sale por WhatsApp. */
 export async function sendHuman(c: Conversation, body: string): Promise<pancake.SendResult> {
   const ch = await athenaChannel(c);

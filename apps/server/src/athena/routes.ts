@@ -12,6 +12,7 @@ import * as engine from './engine.ts';
 import * as shadow from './shadow.ts';
 import { healthOf, speedOf } from './health.ts';
 import * as alerts from './alerts.ts';
+import * as followups from './followups.ts';
 import * as pancake from '../hermes/pancake.ts';
 import { encryptSecret } from '../core/secrets.ts';
 import { newToken } from '../core/security.ts';
@@ -399,6 +400,27 @@ export function athenaRoutes(app: FastifyInstance): void {
     if (!res.sent) throw badRequest(`No llegó a ningún número. ${res.error} Si nadie le ha escrito a esa línea en las últimas 24 horas, WhatsApp solo deja enviar con una plantilla aprobada.`, 'no_llego');
     return res;
   });
+  // ───────── Retomas ─────────
+  // Mensajes fijos para el cliente que dejó de responder: la empresa escribe los textos y pone los tiempos y el horario.
+  const followState = async (companyId: string) => ({ ...(await followups.configFor(companyId)), stats: await followups.statsFor(companyId) });
+  app.get('/api/athena/followups', guard('admin', 'supervisor'), async (req) => followState(req.ctx.companyId));
+  app.put('/api/athena/followups', guard('admin'), async (req) => {
+    const hour = z.string().trim().regex(/^([01]?\d|2[0-3]):[0-5]\d$/, 'usa el formato 08:00');
+    const step = z.object({ minutes: z.number().int().min(5).max(1380), text: z.string().trim().max(1000) });
+    const b = parse(z.object({ enabled: z.boolean(), from: hour, to: hour, steps: z.tuple([step, step]) }), req.body);
+    if (b.enabled && !b.steps[0].text) throw badRequest('Escribe el mensaje de la primera retoma.', 'falta_mensaje');
+    if (b.steps[1].text && b.steps[1].minutes <= b.steps[0].minutes) throw badRequest('La segunda retoma tiene que ir después de la primera.', 'orden_retomas');
+    const prev = await followups.configFor(req.ctx.companyId);
+    await followups.saveConfig(req.ctx.companyId, b);
+    if (prev.enabled !== b.enabled) await auditBy(req.ctx, { action: 'athena.retomas', entityType: 'empresa', entityId: req.ctx.companyId, summary: b.enabled ? 'Encendió las retomas de Athena' : 'Apagó las retomas de Athena' });
+    return followState(req.ctx.companyId);
+  });
+  /** Envía ahora las retomas que ya tocan, sin esperar al minuto. */
+  app.post('/api/athena/followups/run', guard('admin'), async (req) => {
+    const tz = (await db.query<{ timezone: string }>(`SELECT timezone FROM core_companies WHERE id = $1`, [req.ctx.companyId])).rows[0]?.timezone || 'America/Bogota';
+    return { sent: await followups.sweepCompany(req.ctx.companyId, await followups.configFor(req.ctx.companyId), tz) };
+  });
+
   /** Revisa ahora si hay algo que avisar, sin esperar al minuto. */
   app.post('/api/athena/alerts/check', guard('admin'), async (req) => ({ sent: await alerts.checkCompany(req.ctx.companyId), ...(await alertsState(req.ctx.companyId)) }));
 

@@ -6,6 +6,7 @@ import { evaluateAlarms } from './alarms.ts';
 import { deliverQueued, runReminders } from '../hermes/bot.ts';
 import { dispatchLinkedGuides } from '../hermes/hoko.ts';
 import { LIVE_BACKLOG_MS, pollLive, pollShadow } from '../athena/shadow.ts';
+import { sweep as sweepFollowups } from '../athena/followups.ts';
 import { sendAlerts } from '../athena/alerts.ts';
 import { pollInbound } from '../hermes/inbound.ts';
 
@@ -82,6 +83,7 @@ export function startJobs(log: { error: (o: unknown, msg?: string) => void }): (
     // Cada 5 segundos: las líneas sin avisos de Pancake dependen de esta consulta para enterarse de que el cliente escribió.
     setInterval(safe('Athena en vivo', pollLive), Math.max(2000, Number(process.env.ATHENA_LIVE_POLL_MS) || 5000)),
     setInterval(safe('avisos de Athena', sendAlerts), 60_000),
+    setInterval(safe('retomas de Athena', sweepFollowups), 60_000),
     setInterval(safe('cola de envíos de Hermes', deliverQueued), 5_000),
     setInterval(safe('consulta de mensajes de Hermes', pollInbound), 60_000),
   ];

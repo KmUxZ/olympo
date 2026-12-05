@@ -411,6 +411,53 @@ r = await call('PUT', '/api/athena/settings', adm, { ...settings, shippingCost: 
 check('vacío vuelve a un solo valor', r.status === 200 && (await call('GET', '/api/athena/settings', adm)).json.settings.shippingCostBogota === null, r.json);
 
 // ── Apagar ──
+// ── Retomas: mensajes fijos para el cliente que dejó de responder (en la prueba, un «minuto» dura un segundo) ──
+// La tarea automática también las envía cada minuto: por eso se cuenta lo que le llegó al cliente, no quién lo mandó.
+const FU = (first, second, enabled = true) => ({ enabled, from: '00:00', to: '23:59', steps: [{ minutes: 5, text: first }, { minutes: 8, text: second }] });
+const runFollow = async () => (await call('POST', '/api/athena/followups/run', adm, {})).json.sent;
+const retomas = (conv, text) => sentTo(conv).filter((s) => s.message === text).length;
+r = await call('GET', '/api/athena/followups', sup);
+check('las retomas vienen apagadas, a la hora y a las 4 horas, de 8 a 8', r.status === 200 && r.json.enabled === false && r.json.steps[0].minutes === 60 && r.json.steps[1].minutes === 240 && r.json.from === '08:00' && r.json.to === '20:00', r.json);
+check('solo el administrador las cambia, y no se encienden sin mensaje', (await call('PUT', '/api/athena/followups', sup, FU('a', 'b'))).status === 403 && (await call('PUT', '/api/athena/followups', adm, FU('', 'b'))).json.error?.code === 'falta_mensaje');
+await call('PUT', '/api/athena/live', adm, { enabled: true, from: '', to: '' });
+await wait(1100);
+const FOLD = `${PAGE}_573001119950`;
+write(FOLD, 'hola, escribí antes de encender las retomas', null);
+await poll();
+await wait(1100);
+r = await call('PUT', '/api/athena/followups', adm, FU('RETOMA UNO', 'RETOMA DOS'));
+check('se encienden con sus dos mensajes', r.status === 200 && r.json.enabled === true && r.json.steps[1].text === 'RETOMA DOS', r.json);
+await wait(1100);
+const F1 = `${PAGE}_573001119901`, F2 = `${PAGE}_573001119902`;
+write(F1, 'hola, qué precio tiene?', null);
+write(F2, 'hola, info por favor', null);
+await poll();
+check('antes de tiempo no sale ninguna retoma', sentTo(F1).length === 1 && (await runFollow()) === 0, sentTo(F1));
+write(F2, 'ya te atiendo yo', 'Laura');
+await poll();
+await wait(5500);
+const firstRun = await runFollow();
+check('pasado el tiempo, sale la primera retoma al cliente que dejó de responder', firstRun <= 1 && retomas(F1, 'RETOMA UNO') === 1, [firstRun, sentTo(F1)]);
+check('no se retoma el chat donde escribió una persona, ni a quien escribió antes de encenderlas', retomas(F2, 'RETOMA UNO') === 0 && retomas(FOLD, 'RETOMA UNO') === 0);
+check('la segunda espera su turno', (await runFollow()) === 0 && retomas(F1, 'RETOMA DOS') === 0);
+await wait(3500);
+await poll();
+await runFollow();
+check('y sale después, una sola vez', retomas(F1, 'RETOMA DOS') === 1 && (await runFollow()) === 0 && retomas(F1, 'RETOMA DOS') === 1, sentTo(F1));
+await wait(3500);
+check('no hay tercera retoma', (await runFollow()) === 0 && sentTo(F1).length === 3, sentTo(F1));
+write(F1, 'perdón, y el envío cuánto vale?', null);
+await poll();
+check('si el cliente responde, Athena sigue la conversación normal', sentTo(F1).length === 4 && sentTo(F1).at(-1).message.startsWith('RESPUESTA'), sentTo(F1));
+await wait(5500);
+const again = await runFollow();
+check('y si vuelve a quedarse callado, las retomas empiezan de cero', again <= 1 && retomas(F1, 'RETOMA UNO') === 2, [again, sent.filter((s) => String(s.message).startsWith('RETOMA')).map((s) => [s.conv, s.message])]);
+r = await call('GET', '/api/athena/followups', adm);
+check('el panel cuenta las retomas enviadas y cuántas tuvieron respuesta', r.json.stats.sent === 3 && r.json.stats.answered === 2, r.json.stats);
+await call('PUT', '/api/athena/followups', adm, FU('RETOMA UNO', 'RETOMA DOS', false));
+await wait(3500);
+check('apagadas, no sale ninguna', (await runFollow()) === 0 && retomas(F1, 'RETOMA DOS') === 1);
+
 const sentC3 = sentTo(C3).length;
 r = await call('PUT', '/api/athena/live', adm, { enabled: false, from: '', to: '' });
 check('se apaga', r.status === 200 && r.json.liveEnabled === false, r.json);

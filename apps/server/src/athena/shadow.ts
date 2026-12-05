@@ -642,7 +642,8 @@ async function ingestLive(s: ShadowRow, conv: engine.Conversation, dated: pancak
     }
   }
   if (freshCustomer) {
-    await db.query(`UPDATE athena_conversations SET last_message_at = now() WHERE id = $1`, [conv.id]);
+    // El cliente volvió a escribir: las retomas empiezan de cero.
+    await db.query(`UPDATE athena_conversations SET last_message_at = now(), followups_sent = 0, followup_at = NULL WHERE id = $1`, [conv.id]);
     // Si la lleva una persona, solo se avisa que el cliente escribió.
     if (conv.status !== 'bot') await db.query(`UPDATE athena_conversations SET attention = true WHERE id = $1 AND status = 'humano'`, [conv.id]);
   }
