@@ -196,6 +196,8 @@ check('con la opción apagada, un chat de ayer que lleva una vendedora no lo toc
 r = await call('PUT', '/api/athena/live', adm, { enabled: true, overStaff: true });
 check('se enciende la opción de atender chats que ya respondió el equipo', r.json.liveOverStaff === true && r.json.liveEnabled === true, r.json);
 await poll();
+// Si la lectura automática tenía ese chat en ese instante, la respuesta sale un momento después.
+for (let i = 0; i < 40 && !sentTo(CO).length; i++) await wait(250);
 d = await conv(c1.id);
 const coCtx = seen.find((b) => b.messages.some((m) => m.content === 'Me gustaría en algodón'))?.messages.filter((m) => typeof m.content === 'string' && !m.content.startsWith('<estado>')) ?? [];
 check('con la opción encendida toma también el chat de ayer donde el cliente estaba esperando, siguiendo el hilo', sentTo(CO).length === 1 && sentTo(CO)[0].message === 'RESPUESTA a: Me gustaría en algodón' && coCtx.some((m) => m.role === 'assistant' && m.content.startsWith('Hola, bienvenido')) && (await inbox('bot')).some((c) => c.phone === '' && c.isLive), [sentTo(CO), coCtx]);

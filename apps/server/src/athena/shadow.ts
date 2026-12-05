@@ -215,8 +215,12 @@ export function forgetSkipped(companyId: string): void {
  * entonces no se vuelve a abrir: así cada pasada solo lee lo que de verdad tiene algo nuevo. Se olvida al reiniciar.
  */
 const seenUpdate = new Map<string, number>();
+/** Cambia cada vez que se olvida lo leído de una empresa. */
+const seenEpoch = new Map<string, number>();
 /** Al cambiar la configuración de una línea se vuelve a leer todo: lo que antes no entraba ahora puede entrar. */
 export function forgetSeen(companyId: string): void {
+  // Una lectura que venía en curso con la configuración vieja no debe volver a marcar chats como leídos.
+  seenEpoch.set(companyId, (seenEpoch.get(companyId) ?? 0) + 1);
   for (const key of seenUpdate.keys()) if (key.startsWith(`${companyId}|`)) seenUpdate.delete(key);
 }
 /** El cliente escribió hace poco en un chat que lleva Athena y todavía no tiene respuesta. */
@@ -276,6 +280,7 @@ async function pollOnce(s: ShadowRow): Promise<PollResult> {
   }
   const ch: pancake.Channel = { pageId: s.pancake_page_id, token: decryptSecret(s.pancake_token) };
   const until = new Date();
+  const epoch = seenEpoch.get(s.company_id) ?? 0;
   // Se retrocede un minuto: un mensaje pudo llegar justo cuando terminaba la consulta anterior.
   const since = new Date((s.shadow_cursor ?? s.shadow_since).getTime() - 60_000);
   const list = await pancake.listUpdatedConversations(ch, since, until);
@@ -305,7 +310,7 @@ async function pollOnce(s: ShadowRow): Promise<PollResult> {
         const n = await ingest(s, ch, item.id, false, item.tags);
         stumbles.delete(key);
         // Si el cliente quedó sin respuesta (otra respuesta iba en curso, un fallo pasajero), no se da por leído: se vuelve a mirar.
-        if (item.updatedAt && item.updatedAt.getTime() < until.getTime() - SETTLED_MS && !(await leftWaiting(s.company_id, item.id))) {
+        if (item.updatedAt && item.updatedAt.getTime() < until.getTime() - SETTLED_MS && epoch === (seenEpoch.get(s.company_id) ?? 0) && !(await leftWaiting(s.company_id, item.id))) {
           if (seenUpdate.size > 20_000) seenUpdate.clear();
           seenUpdate.set(key, item.updatedAt.getTime());
         }

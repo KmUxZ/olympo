@@ -258,10 +258,16 @@ function missing(d: Draft): string[] {
   if (!d.ciudad?.trim()) out.push('ciudad');
   if (!d.productos?.trim()) out.push('productos');
   if (!d.total) out.push('valor total');
-  if (d.direccion?.trim() && d.ciudad?.trim()) {
-    for (const i of checkAddress(composeAddress(d.direccion, d.barrio), d.ciudad).issues.filter((x) => x.severity === 'error')) out.push(i.message);
-  } else if (!d.barrio?.trim()) out.push('barrio');
   return out;
+}
+
+/**
+ * Detalles que faltan pero no frenan la venta (el barrio, algo puntual de la dirección): el cliente ya dio sus datos,
+ * así que no se le pregunta más. El pedido se crea y queda un aviso para que el equipo lo revise.
+ */
+function toReview(d: Draft): string[] {
+  if (!d.direccion?.trim() || !d.ciudad?.trim()) return [];
+  return checkAddress(composeAddress(d.direccion, d.barrio), d.ciudad).issues.filter((x) => x.severity === 'error').map((i) => i.message);
 }
 
 /**
@@ -379,6 +385,9 @@ function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: n
         return `Guardado. Falta o hay que corregir: ${left.join('; ')}.${unknown}`;
       }
       dataTrouble.delete(c.id);
+      // Con lo indispensable ya se registra: lo menor no se le pregunta al cliente, lo revisa el equipo.
+      const review = form ? [] : toReview(d);
+      if (review.length) unknown += ` Queda por revisar: ${review.join(' ')} No se lo preguntes al cliente ni se lo menciones: registra el pedido igual, el equipo lo revisa.`;
       const toPay = ship() > 0 && d.total ? ` Total a pagar: ${cop(d.total + ship())} (productos ${cop(d.total)} + envío ${cop(ship())}).` : '';
       return `Guardado. Los datos están completos: registra el pedido ya y mándale al cliente el resumen como confirmación.${toPay}${unknown}`;
     },
@@ -429,14 +438,15 @@ function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: n
       // El pedido sigue ligado al número del chat (por ahí le escribe Hermes); los celulares que dio para la entrega van en las notas.
       // Hay chats de Pancake que no traen el número del cliente: ahí el pedido va con el celular que él dio.
       const orderPhone = c.phone || contactPhone(c, d);
+      const review = toReview(d);
       const parsed = parseOrder({
         customerName: d.nombre, phone: orderPhone, address: d.direccion, neighborhood: d.barrio ?? '', city: d.ciudad,
-        notes: [d.indicaciones ?? '', contactPhone(c, d) !== orderPhone ? `Celular de entrega: ${contactPhone(c, d)}` : '', d.celular2 ? `Segundo celular: ${d.celular2}` : ''].filter(Boolean).join(' · ').slice(0, 300),
+        notes: [review.length ? `REVISAR: ${review.join(' ')}` : '', d.indicaciones ?? '', contactPhone(c, d) !== orderPhone ? `Celular de entrega: ${contactPhone(c, d)}` : '', d.celular2 ? `Segundo celular: ${d.celular2}` : ''].filter(Boolean).join(' · ').slice(0, 300),
         items: [{ free: true, name: d.productos, qty: 1, price: d.total }, ...(ship() > 0 ? [{ name: 'Envío', qty: 1, price: ship() }] : [])], externalRef: '',
       });
       if (!parsed.success) return `No se puede crear: revisa ${parsed.error.issues.map((i) => String(i.path[0])).join(', ')}.`;
       const actor = { companyId: c.company_id, role: 'system', userId: null, name: 'Athena' };
-      const pre = await inspectOrder(actor, parsed.data);
+      const pre = await inspectOrder(actor, parsed.data, { lenientAddress: review.length > 0 });
       if (pre.errorCode === 'cliente_bloqueado' && pre.errors.length) {
         await handoff(c, 'El cliente está en la lista de bloqueados');
         return 'No se puede crear el pedido para este cliente. La conversación se pasó a una persona: dile al cliente que alguien del equipo le escribe, sin dar más detalles.';
@@ -454,6 +464,15 @@ function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: n
       c.order_code = res.code;
       await db.query(`UPDATE athena_conversations SET order_id = $2, order_code = $3 WHERE id = $1`, [c.id, res.id, res.code]);
       await addMessage(c, 'sistema', `Athena creó el pedido ${res.code} en Hermes.`);
+      if (review.length) {
+        // La venta no se frenó por un detalle: queda creada y con aviso para que alguien lo revise antes de despachar.
+        const why = `Pedido ${res.code} creado con un dato por revisar: ${review.join(' ')}`;
+        await db.query(`UPDATE athena_conversations SET attention = true, handoff_reason = $2 WHERE id = $1`, [c.id, why.slice(0, 300)]);
+        c.attention = true;
+        await addMessage(c, 'sistema', `${why} Athena sigue atendiendo el chat.`);
+        if (c.is_live) void flagUnread(c);
+        void notify(c.company_id, `${why} Cliente: ${d.nombre || 'sin nombre'} (${orderPhone || 'sin número'}).`).catch(() => undefined);
+      }
       return `Pedido ${res.code} creado. Avísale al cliente que recibirá un mensaje de confirmación del área de despachos.${registered()}`;
     },
     async enviar_fotos(product, again = false) {
