@@ -3,6 +3,7 @@ import type { FormEvent, ReactNode } from 'react';
 import type { ApiError } from '../lib/api';
 import { useNow } from '../lib/api';
 import { ago, fmtTimeSec, LIVE_STATE, MINUTE_STATE } from '../lib/format';
+import { Emblem, PRODUCT_INFO } from './brand';
 
 export function PageHead({ title, subtitle, children }: { title: string; subtitle?: string; children?: ReactNode }) {
   return (
@@ -16,11 +17,64 @@ export function PageHead({ title, subtitle, children }: { title: string; subtitl
   );
 }
 
+/** Número que cuenta hasta su valor al aparecer y cada vez que cambia. */
+function CountUp({ value }: { value: number }) {
+  const [shown, setShown] = useState(0);
+  const from = useRef(0);
+  useEffect(() => {
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      from.current = value;
+      setShown(value);
+      return;
+    }
+    const start = performance.now();
+    const origin = from.current;
+    let raf = 0;
+    const step = (now: number) => {
+      const t = Math.min(1, (now - start) / 800);
+      setShown(Math.round(origin + (value - origin) * (1 - Math.pow(1 - t, 3))));
+      if (t < 1) raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+    return () => {
+      cancelAnimationFrame(raf);
+      from.current = value;
+    };
+  }, [value]);
+  return <>{shown.toLocaleString('es-CO')}</>;
+}
+
+/** Fondo del encabezado en el tema Olimpo: una constelación que se dibuja, la cumbre y la niebla. Decorativo. */
+function HeroArt() {
+  return (
+    <div className="hero-art" aria-hidden="true">
+      <svg className="hero-stars" viewBox="330 0 670 260" preserveAspectRatio="xMaxYMin slice">
+        <path d="M420 44 L492 70 L548 38 L610 82 L668 56" />
+        <path d="M492 70 L510 128 L574 150" />
+        <circle cx="420" cy="44" r="2.2" /><circle cx="492" cy="70" r="2.8" /><circle cx="548" cy="38" r="2" /><circle cx="610" cy="82" r="2.6" /><circle cx="668" cy="56" r="2" /><circle cx="510" cy="128" r="2" /><circle cx="574" cy="150" r="2.4" />
+        <circle cx="760" cy="30" r="1.4" /><circle cx="860" cy="64" r="1.6" /><circle cx="930" cy="26" r="1.2" /><circle cx="350" cy="110" r="1.3" />
+      </svg>
+      <svg className="hero-peak" viewBox="0 0 620 200" preserveAspectRatio="xMaxYMax slice">
+        <defs>
+          <linearGradient id="olimpo-far" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style={{ stopColor: 'var(--peak-far)', stopOpacity: 0.9 }} /><stop offset="1" style={{ stopColor: 'var(--peak-fade)', stopOpacity: 0 }} /></linearGradient>
+          <linearGradient id="olimpo-near" x1="0" y1="0" x2="0" y2="1"><stop offset="0" style={{ stopColor: 'var(--metal-hi)', stopOpacity: 0.7 }} /><stop offset=".25" style={{ stopColor: 'var(--peak-near)', stopOpacity: 0.8 }} /><stop offset="1" style={{ stopColor: 'var(--peak-fade)', stopOpacity: 0 }} /></linearGradient>
+        </defs>
+        <path d="M0 200 L120 120 L190 150 L290 70 L360 128 L440 96 L620 200Z" fill="url(#olimpo-far)" />
+        <path d="M210 200 L400 40 L452 84 L486 62 L620 170 L620 200Z" fill="url(#olimpo-near)" />
+        <path d="M400 40 L452 84 L486 62" fill="none" style={{ stroke: 'var(--metal-hi)' }} strokeOpacity=".6" strokeWidth="1" />
+      </svg>
+      <div className="hero-mist" />
+    </div>
+  );
+}
+
 /** Cabecera de pantalla con la identidad de Argos: título, acciones y hasta tres o cuatro indicadores clave. */
 export function PageHero({ title, subtitle, kpis = [], children, tone }: { title: string; subtitle?: string; kpis?: { label: string; value: ReactNode }[]; children?: ReactNode; /** color del producto: Hermes usa el azul */ tone?: 'hermes' | 'athena' | 'zeus' }) {
   return (
     <section className={`hero compact ${tone ?? ''}`} aria-label={title}>
+      <HeroArt />
       <div className="hero-main">
+        <span className="hero-eyebrow"><Emblem product={tone ?? 'argos'} />{PRODUCT_INFO[tone ?? 'argos'].name} · {PRODUCT_INFO[tone ?? 'argos'].tagline}</span>
         <h1>{title}</h1>
         {subtitle && <p>{subtitle}</p>}
         {children && <div className="hero-actions">{children}</div>}
@@ -28,7 +82,7 @@ export function PageHero({ title, subtitle, kpis = [], children, tone }: { title
       {kpis.length > 0 && (
         <div className="hero-kpis">
           {kpis.map((k) => (
-            <div className="hero-kpi" key={k.label}><b>{k.value}</b><span>{k.label}</span></div>
+            <div className="hero-kpi" key={k.label}><b>{typeof k.value === 'number' ? <CountUp value={k.value} /> : k.value}</b><span>{k.label}</span></div>
           ))}
         </div>
       )}
@@ -152,7 +206,11 @@ export function Empty({ children }: { children: ReactNode }) {
 }
 
 export function Loading() {
-  return <div className="empty">Cargando…</div>;
+  return (
+    <div className="skeleton" role="status" aria-label="Cargando…">
+      <i /><i /><i /><i /><i />
+    </div>
+  );
 }
 
 export function Timeline({ segments }: { segments: { start: string; end: string; state: string }[] }) {

@@ -1,0 +1,449 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OLYMPO · Propuesta visual 03 — Olimpo de noche</title>
+<style>
+  :root {
+    --night: #080b14; --night-2: #0d1220; --surface: #111828; --surface-2: #161e31;
+    --marble: #ece7da; --muted: #98a2b6; --line: rgb(var(--acc) / 16%); --line-soft: rgb(255 255 255 / 7%);
+    --gold: #d9b25f; --gold-hi: #f6e2a6; --gold-lo: #9c7426;
+    --g-gold: linear-gradient(115deg, #9c7426 0%, #d9b25f 30%, #f6e2a6 50%, #d9b25f 70%, #9c7426 100%);
+    --hermes: #7fb0ff; --argos: #3fd6c0; --athena: #b9c77a; --zeus: #f6e2a6;
+    --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+    --serif: "Cinzel", "Palatino Linotype", "Book Antiqua", Georgia, serif;
+    --meander: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='10'%3E%3Cpath d='M0 9h20M18 9V1H4v6h8V4' fill='none' stroke='%23d9b25f' stroke-width='1.2'/%3E%3C/svg%3E");
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body { font: 15px/1.45 "Montserrat", system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif; color: var(--marble); background: var(--night); }
+  button { font: inherit; cursor: pointer; }
+
+  /* Cielo: resplandores y estrellas detrás de toda la app */
+  .sky { position: fixed; inset: 0; z-index: 0; pointer-events: none;
+    background:
+      radial-gradient(900px 500px at 78% -10%, rgb(127 176 255 / 16%), transparent 60%),
+      radial-gradient(700px 480px at 8% 108%, rgb(var(--acc) / 12%), transparent 60%),
+      linear-gradient(#080b14, #0a0e1a); }
+  .sky::before, .sky::after { content: ""; position: absolute; inset: 0;
+    background-image: radial-gradient(1.2px 1.2px at 12% 18%, #fff 50%, transparent 51%), radial-gradient(1px 1px at 31% 62%, #fff 50%, transparent 51%), radial-gradient(1.4px 1.4px at 54% 9%, #f6e2a6 50%, transparent 51%), radial-gradient(1px 1px at 67% 44%, #fff 50%, transparent 51%), radial-gradient(1.2px 1.2px at 83% 71%, #fff 50%, transparent 51%), radial-gradient(1px 1px at 92% 23%, #f6e2a6 50%, transparent 51%), radial-gradient(1px 1px at 44% 86%, #fff 50%, transparent 51%), radial-gradient(1.3px 1.3px at 21% 91%, #fff 50%, transparent 51%);
+    background-size: 620px 520px; opacity: .55; animation: twinkle 5s ease-in-out infinite alternate; }
+  .sky::after { background-size: 410px 370px; background-position: 130px 90px; opacity: .3; animation-duration: 7s; animation-direction: alternate-reverse; }
+
+  /* ───── Barra de la propuesta (no es parte de la app) ───── */
+  .proposal { position: relative; z-index: 2; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 10px 18px; background: #05070d; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 13px; }
+  .proposal strong { color: var(--gold-hi); }
+  .proposal .spacer { flex: 1; }
+  .proposal button { border: 1px solid var(--line); background: rgb(255 255 255 / 4%); color: var(--marble); border-radius: 999px; padding: 6px 14px; transition: background .2s var(--ease), border-color .2s var(--ease); }
+  .proposal button:hover { background: rgb(var(--acc) / 14%); border-color: var(--gold); }
+  .proposal button[aria-pressed="true"] { background: var(--gold); color: #1a1405; }
+
+  /* ───── Estructura ───── */
+  .app { position: relative; z-index: 1; display: grid; grid-template-columns: 232px minmax(0, 1fr); min-height: calc(100vh - 46px); }
+  .side { background: linear-gradient(180deg, rgb(13 18 32 / 92%), rgb(8 11 20 / 92%)); border-right: 1px solid var(--line); padding: 20px 12px; display: flex; flex-direction: column; gap: 4px; backdrop-filter: blur(6px); }
+  .logo { display: flex; align-items: center; gap: 12px; padding: 2px 8px 14px; }
+  .logo .seal { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; color: var(--gold-hi); border: 1px solid var(--gold); background: radial-gradient(circle at 35% 30%, rgb(var(--acc) / 30%), rgb(var(--acc) / 4%) 70%); box-shadow: 0 0 22px rgb(var(--acc) / 28%), inset 0 0 10px rgb(var(--acc) / 18%); animation: halo 4.5s ease-in-out infinite alternate; }
+  .logo b { display: block; font: 700 17px/1 var(--serif); letter-spacing: .18em; background: var(--g-gold); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .logo small { display: block; margin-top: 5px; font: 600 9.5px/1 system-ui; letter-spacing: .22em; color: var(--muted); }
+  .greca { height: 10px; background: var(--meander) repeat-x; opacity: .55; margin: 0 6px 10px; }
+  .nav { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 10px; color: #b8c0d0; position: relative; transition: background .18s var(--ease), color .18s var(--ease), transform .18s var(--ease); }
+  .nav:hover { background: rgb(255 255 255 / 5%); color: var(--marble); transform: translateX(2px); }
+  .nav.on { color: var(--gold-hi); font-weight: 600; background: linear-gradient(90deg, rgb(var(--acc) / 20%), rgb(var(--acc) / 2%)); box-shadow: inset 2px 0 0 var(--gold); }
+  .nav .dot { width: 6px; height: 6px; transform: rotate(45deg); background: currentColor; opacity: .7; }
+  .nav .count { margin-left: auto; font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 999px; background: rgb(255 120 100 / 16%); color: #ff9a8a; }
+  .side h4 { margin: 16px 10px 4px; font: 700 10px/1 system-ui; letter-spacing: .2em; color: #6f7a90; }
+  .main { padding: 22px 26px 60px; display: grid; gap: 18px; align-content: start; }
+
+  /* ───── Encabezado: la cumbre de noche ───── */
+  .hero { position: relative; overflow: hidden; border-radius: 20px; padding: 28px 30px 34px; display: grid; grid-template-columns: minmax(260px, 1fr) auto; gap: 20px; align-items: center;
+    border: 1px solid var(--line); background: linear-gradient(160deg, #141c33 0%, #0c1122 55%, #0a0d19 100%); box-shadow: 0 24px 60px rgb(0 0 0 / 55%), inset 0 1px 0 rgb(246 226 166 / 16%); }
+  .hero > * { position: relative; z-index: 2; }
+  .hero .stars { position: absolute; top: 0; right: 0; bottom: 0; z-index: 0; width: 64%; height: 100%; }
+  .hero .stars path { fill: none; stroke: var(--gold); stroke-width: .8; opacity: .5; stroke-dasharray: 600; stroke-dashoffset: 600; animation: draw 2.6s .2s var(--ease) forwards; }
+  .hero .stars circle { fill: var(--gold-hi); animation: twinkle 2.8s ease-in-out infinite alternate; }
+  .hero .stars circle:nth-child(odd) { animation-delay: 1.1s; }
+  .hero .peak { position: absolute; right: 0; bottom: 10px; z-index: 1; width: 62%; height: 78%; opacity: .9; }
+  .hero .mist { position: absolute; z-index: 1; left: 30%; bottom: -30px; width: 70%; height: 90px; border-radius: 50%; background: rgb(160 190 255 / 18%); filter: blur(30px); animation: mist 16s ease-in-out infinite alternate; }
+  .hero::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 10px; background: var(--meander) repeat-x; opacity: .6; z-index: 2; }
+  .eyebrow { display: inline-flex; align-items: center; gap: 8px; font: 700 10.5px/1 system-ui; letter-spacing: .24em; color: var(--hermes); }
+  .eyebrow svg { width: 18px; height: 18px; }
+  .hero h1 { margin: 10px 0 0; font: 700 40px/1.05 var(--serif); letter-spacing: .06em; background: var(--g-gold); background-size: 220% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: sheen 7s linear infinite; }
+  .hero p { margin: 8px 0 0; color: #c2c9d8; max-width: 46ch; }
+  .hero .actions { display: flex; gap: 10px; margin-top: 18px; flex-wrap: wrap; }
+  .kpis { display: flex; gap: 12px; flex-wrap: wrap; }
+  .kpi { position: relative; min-width: 122px; padding: 14px 16px 12px; border-radius: 14px; background: rgb(10 14 26 / 62%); border: 1px solid var(--line-soft); backdrop-filter: blur(10px); transition: transform .22s var(--ease), border-color .22s var(--ease), box-shadow .22s var(--ease); }
+  .kpi::before { content: ""; position: absolute; left: 14px; right: 14px; top: 0; height: 2px; border-radius: 2px; background: var(--g-gold); opacity: .8; }
+  .kpi:hover { transform: translateY(-4px); border-color: var(--gold); box-shadow: 0 12px 30px rgb(var(--acc) / 18%); }
+  .kpi b { display: block; font: 700 28px/1.1 var(--serif); color: #fff; font-variant-numeric: tabular-nums; }
+  .kpi span { font-size: 11.5px; letter-spacing: .04em; color: var(--muted); }
+
+  /* ───── Botones ───── */
+  .btn { position: relative; overflow: hidden; border: 1px solid rgb(255 255 255 / 14%); background: rgb(255 255 255 / 4%); color: var(--marble); border-radius: 10px; padding: 8px 14px; font-weight: 600; transition: transform .16s var(--ease), box-shadow .16s var(--ease), border-color .16s var(--ease), background .16s var(--ease); }
+  .btn:hover { transform: translateY(-1px); border-color: var(--gold); background: rgb(var(--acc) / 10%); }
+  .btn:active { transform: scale(.97); }
+  .btn.sm { padding: 5px 11px; font-size: 13px; border-radius: 8px; }
+  .btn.gold { border: 0; color: #1a1405; background: var(--g-gold); background-size: 200% 100%; box-shadow: 0 6px 20px rgb(var(--acc) / 30%), inset 0 1px 0 rgb(255 255 255 / 55%); }
+  .btn.gold:hover { background-position: 100% 0; box-shadow: 0 8px 28px rgb(var(--acc) / 50%), inset 0 1px 0 rgb(255 255 255 / 55%); }
+  .btn.gold::after { content: ""; position: absolute; inset: 0; background: linear-gradient(105deg, transparent 35%, rgb(255 255 255 / 65%) 50%, transparent 65%); transform: translateX(-120%); }
+  .btn.gold:hover::after { transform: translateX(120%); transition: transform .7s var(--ease); }
+
+  /* ───── Pestañas ───── */
+  .bar { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  .tabs { position: relative; display: flex; gap: 2px; padding: 4px; border-radius: 12px; background: rgb(17 24 40 / 80%); border: 1px solid var(--line-soft); }
+  .tabs button { position: relative; z-index: 1; border: 0; background: none; padding: 7px 14px; border-radius: 9px; color: var(--muted); font-weight: 600; white-space: nowrap; transition: color .2s var(--ease); }
+  .tabs button:hover { color: var(--marble); }
+  .tabs button[aria-selected="true"] { color: #1a1405; }
+  .tabs .pill { position: absolute; z-index: 0; top: 4px; bottom: 4px; left: 0; width: 0; border-radius: 9px; background: var(--g-gold); box-shadow: 0 4px 16px rgb(var(--acc) / 35%); transition: transform .32s var(--ease), width .32s var(--ease); }
+  .search { flex: 1; min-width: 200px; max-width: 320px; border: 1px solid var(--line-soft); border-radius: 11px; padding: 9px 13px; font: inherit; color: var(--marble); background: rgb(17 24 40 / 80%); transition: box-shadow .2s var(--ease), border-color .2s var(--ease); }
+  .search::placeholder { color: #6f7a90; }
+  .search:focus { outline: 0; border-color: var(--gold); box-shadow: 0 0 0 4px rgb(var(--acc) / 16%); }
+
+  /* ───── Tabla ───── */
+  .card { background: linear-gradient(180deg, rgb(19 26 44 / 92%), rgb(13 18 32 / 92%)); border: 1px solid var(--line-soft); border-radius: 16px; box-shadow: 0 18px 44px rgb(0 0 0 / 40%), inset 0 1px 0 rgb(255 255 255 / 5%); overflow: hidden; }
+  .table-wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; }
+  th { text-align: left; font: 700 10.5px/1 system-ui; letter-spacing: .16em; text-transform: uppercase; color: var(--gold); padding: 15px 16px; border-bottom: 1px solid var(--line); background: rgb(var(--acc) / 4%); white-space: nowrap; }
+  td { padding: 13px 16px; border-bottom: 1px solid var(--line-soft); vertical-align: top; }
+  tr:last-child td { border-bottom: 0; }
+  tbody tr { opacity: 0; transform: translateY(10px); animation: rise .45s var(--ease) forwards; transition: background .18s var(--ease), box-shadow .18s var(--ease); }
+  tbody tr:hover { background: rgb(var(--acc) / 6%); box-shadow: inset 3px 0 0 var(--gold); }
+  tbody tr.flash { animation: rise .45s var(--ease) forwards, flash 1.8s var(--ease); }
+  td:first-child strong, td:nth-child(4) { white-space: nowrap; }
+  td strong { color: #fff; }
+  .sub { display: block; font-size: 12.5px; color: var(--muted); }
+  .mono { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 13px; color: #d6dbe6; }
+  .badge { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; padding: 3px 10px; border-radius: 999px; border: 1px solid; white-space: nowrap; }
+  .badge i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; box-shadow: 0 0 8px currentColor; }
+  .badge.live i { animation: pulse 1.6s ease-out infinite; }
+  .b-conf { color: #9cc0ff; background: rgb(127 176 255 / 12%); border-color: rgb(127 176 255 / 30%); }
+  .b-wait { color: #cfd5e2; background: rgb(255 255 255 / 6%); border-color: rgb(255 255 255 / 16%); }
+  .b-desp { color: var(--gold-hi); background: rgb(var(--acc) / 12%); border-color: rgb(var(--acc) / 36%); }
+  .b-rep { color: #ffbe85; background: rgb(255 160 90 / 12%); border-color: rgb(255 160 90 / 32%); }
+  .b-ent { color: #7fe6cf; background: rgb(63 214 192 / 11%); border-color: rgb(63 214 192 / 30%); }
+  .op { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 700; letter-spacing: .04em; padding: 2px 9px; border-radius: 6px; border: 1px solid; margin-top: 3px; }
+  .op.hoko { color: var(--argos); border-color: rgb(63 214 192 / 40%); background: rgb(63 214 192 / 8%); }
+  .op.logi { color: #c9b8ff; border-color: rgb(170 150 255 / 40%); background: rgb(170 150 255 / 9%); }
+
+  .skeleton td > span { display: block; height: 12px; border-radius: 6px; background: linear-gradient(90deg, rgb(255 255 255 / 5%) 25%, rgb(var(--acc) / 22%) 45%, rgb(255 255 255 / 5%) 65%); background-size: 300% 100%; animation: shimmer 1.3s linear infinite; }
+
+  /* ───── Aviso ───── */
+  .toast { position: fixed; right: 24px; bottom: 24px; display: flex; gap: 12px; align-items: center; padding: 14px 18px; border-radius: 14px; color: var(--marble); background: linear-gradient(160deg, #1a2340, #0d1220); border: 1px solid var(--gold); box-shadow: 0 18px 50px rgb(0 0 0 / 60%), 0 0 30px rgb(var(--acc) / 22%); transform: translateY(140%); opacity: 0; transition: transform .45s var(--ease), opacity .3s var(--ease); z-index: 5; }
+  .toast.show { transform: none; opacity: 1; }
+  .toast .check { width: 34px; height: 34px; border-radius: 50%; background: var(--g-gold); color: #1a1405; display: grid; place-items: center; }
+  .toast .check svg { width: 20px; height: 20px; }
+  .toast strong { color: #fff; }
+
+  /* ───── Los cuatro dioses ───── */
+  h3 { margin: 10px 0 0; font: 700 13px/1 var(--serif); letter-spacing: .2em; text-transform: uppercase; color: var(--gold); }
+  .family { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+  .god { --c: var(--gold); position: relative; overflow: hidden; border-radius: 16px; padding: 18px 16px 16px; border: 1px solid var(--line-soft); background: radial-gradient(260px 160px at 85% -10%, color-mix(in srgb, var(--c) 30%, transparent), transparent 70%), linear-gradient(180deg, #131a2c, #0c111f); transition: transform .25s var(--ease), border-color .25s var(--ease), box-shadow .25s var(--ease); }
+  .god:hover { transform: translateY(-5px); border-color: var(--c); box-shadow: 0 16px 40px color-mix(in srgb, var(--c) 22%, transparent); }
+  .god svg { width: 34px; height: 34px; color: var(--c); filter: drop-shadow(0 0 10px color-mix(in srgb, var(--c) 60%, transparent)); transition: transform .4s var(--ease); }
+  .god:hover svg { transform: scale(1.12) rotate(-4deg); }
+  .god b { display: block; margin-top: 10px; font: 700 17px/1.1 var(--serif); letter-spacing: .14em; color: #fff; }
+  .god span { display: block; font-size: 12.5px; color: var(--muted); }
+  .god em { display: block; margin-top: 8px; font-style: normal; font-size: 11.5px; color: var(--c); }
+  .note { font-size: 13px; color: var(--muted); max-width: 90ch; }
+
+  @keyframes twinkle { from { opacity: .25; } to { opacity: .75; } }
+  @keyframes halo { from { box-shadow: 0 0 14px rgb(var(--acc) / 18%), inset 0 0 10px rgb(var(--acc) / 14%); } to { box-shadow: 0 0 30px rgb(var(--acc) / 42%), inset 0 0 12px rgb(var(--acc) / 26%); } }
+  @keyframes draw { to { stroke-dashoffset: 0; } }
+  @keyframes mist { from { transform: translateX(-60px) scaleX(1); opacity: .7; } to { transform: translateX(70px) scaleX(1.2); opacity: 1; } }
+  @keyframes sheen { from { background-position: 220% 0; } to { background-position: 0% 0; } }
+  @keyframes rise { to { opacity: 1; transform: none; } }
+  @keyframes pulse { 0% { box-shadow: 0 0 0 0 currentColor; } 70% { box-shadow: 0 0 0 7px transparent; } 100% { box-shadow: 0 0 0 0 transparent; } }
+  @keyframes shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+  @keyframes flash { 0% { background: rgb(var(--acc) / 30%); } 100% { background: transparent; } }
+
+  /* ───── Modo claro: el Olimpo de día (mármol, bronce y cielo) ───── */
+  .proposal { --marble: #ece7da; --muted: #98a2b6; --gold: #d9b25f; --gold-hi: #f6e2a6; --line: rgb(var(--acc) / 16%); }
+  [data-theme="light"] { --night: #f5f1e6; --marble: #1c2233; --muted: #5f6880; --line: rgb(156 116 38 / 26%); --line-soft: rgb(28 34 51 / 10%);
+    --gold: #8a6414; --gold-hi: #7a560f; --hermes: #2f62d8; --argos: #0b8276; --athena: #66751f; --zeus: #a8780f;
+    --meander: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='10'%3E%3Cpath d='M0 9h20M18 9V1H4v6h8V4' fill='none' stroke='%239c7426' stroke-width='1.2'/%3E%3C/svg%3E"); }
+  [data-theme="light"] .sky { background: radial-gradient(900px 500px at 78% -10%, rgb(120 160 255 / 22%), transparent 60%), radial-gradient(700px 480px at 8% 108%, rgb(var(--acc) / 26%), transparent 60%), linear-gradient(#f8f5ec, #f1ecdf); }
+  [data-theme="light"] .sky::before, [data-theme="light"] .sky::after { display: none; }
+  [data-theme="light"] .side { background: linear-gradient(180deg, rgb(255 253 248 / 94%), rgb(248 244 234 / 94%)); }
+  [data-theme="light"] .nav { color: #4a5368; }
+  [data-theme="light"] .nav:hover { background: rgb(28 34 51 / 5%); }
+  [data-theme="light"] .nav.on { background: linear-gradient(90deg, rgb(var(--acc) / 34%), rgb(var(--acc) / 4%)); }
+  [data-theme="light"] .nav .count { background: #fdecea; color: #b42318; }
+  [data-theme="light"] .side h4 { color: #8a90a0; }
+  [data-theme="light"] .hero { background: linear-gradient(160deg, #fffaf0 0%, #f1f4fd 55%, #e3ebfb 100%); box-shadow: 0 20px 46px rgb(90 70 20 / 14%), inset 0 1px 0 #fff; }
+  [data-theme="light"] .hero p { color: #46506a; }
+  [data-theme="light"] .hero .mist { background: rgb(255 255 255 / 85%); }
+  [data-theme="light"] #m1 stop:first-child { stop-color: #a9bbdf; }
+  [data-theme="light"] #m2 stop:nth-child(1) { stop-color: rgb(var(--acc)); stop-opacity: .9; }
+  [data-theme="light"] #m2 stop:nth-child(2) { stop-color: #b7c7e8; }
+  [data-theme="light"] #m1 stop:last-child, [data-theme="light"] #m2 stop:last-child { stop-color: #e3ebfb; }
+  [data-theme="light"] .kpi { background: rgb(255 255 255 / 72%); }
+  [data-theme="light"] .kpi:hover { box-shadow: 0 12px 28px rgb(156 116 38 / 22%); }
+  [data-theme="light"] .kpi b, [data-theme="light"] td strong, [data-theme="light"] .toast strong, [data-theme="light"] .god b { color: #1c2233; }
+  [data-theme="light"] .btn { background: #fff; border-color: rgb(28 34 51 / 16%); }
+  [data-theme="light"] .btn:hover { background: #fdf6e3; }
+  [data-theme="light"] .btn.gold { background: var(--g-gold); background-size: 200% 100%; }
+  [data-theme="light"] .tabs, [data-theme="light"] .search { background: #fff; }
+  [data-theme="light"] .search::placeholder { color: #8a90a0; }
+  [data-theme="light"] .card { background: #fffdf8; box-shadow: 0 2px 4px rgb(90 70 20 / 5%), 0 14px 32px rgb(90 70 20 / 10%); }
+  [data-theme="light"] th { background: rgb(var(--acc) / 12%); }
+  [data-theme="light"] tbody tr:hover { background: rgb(var(--acc) / 12%); }
+  [data-theme="light"] .mono { color: #2c3550; }
+  [data-theme="light"] .badge i { box-shadow: none; }
+  [data-theme="light"] .b-conf { color: #1d4fc4; }
+  [data-theme="light"] .b-wait { color: #46506a; background: rgb(28 34 51 / 6%); border-color: rgb(28 34 51 / 16%); }
+  [data-theme="light"] .b-desp { background: rgb(var(--acc) / 22%); }
+  [data-theme="light"] .b-rep { color: #a8560a; }
+  [data-theme="light"] .b-ent { color: #0b7266; }
+  [data-theme="light"] .op.logi { color: #5a3fd0; }
+  [data-theme="light"] .skeleton td > span { background-image: linear-gradient(90deg, rgb(28 34 51 / 7%) 25%, rgb(var(--acc) / 40%) 45%, rgb(28 34 51 / 7%) 65%); }
+  [data-theme="light"] .toast { background: #fffdf8; box-shadow: 0 18px 44px rgb(90 70 20 / 24%); }
+  [data-theme="light"] .god { background: radial-gradient(260px 160px at 85% -10%, color-mix(in srgb, var(--c) 26%, transparent), transparent 70%), linear-gradient(180deg, #fffdf8, #f6f1e4); }
+  body, .side, .hero, .card, .kpi, .tabs, .search, .god { transition: background-color .35s var(--ease), color .35s var(--ease), border-color .35s var(--ease); }
+
+  /* ───── Color de acento: lo cambia el selector de la barra ───── */
+  :root { --acc: 217 178 95; }
+  .logo b, .hero h1 { background-image: var(--g-title, var(--g-gold)); }
+  #m2 stop:first-child { stop-color: var(--gold-hi); }
+  .hero .peak path[stroke] { stroke: var(--gold-hi); }
+  .swatches { display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px 3px 12px; border: 1px solid var(--line); border-radius: 999px; }
+  .proposal .swatches button { width: 22px; height: 22px; padding: 0; border-radius: 50%; border: 2px solid transparent; background: var(--sw); transition: transform .18s var(--ease); }
+  .proposal .swatches button:hover { transform: scale(1.18); background: var(--sw); }
+  .proposal .swatches button[aria-pressed="true"] { border-color: #fff; background: var(--sw); box-shadow: 0 0 12px var(--sw); }
+  .accent-name { color: #fff; font-weight: 600; min-width: 92px; }
+
+  .calm *, .calm *::before, .calm *::after { animation: none !important; transition: none !important; }
+  .calm tbody tr { opacity: 1; transform: none; }
+  .calm .hero .stars path { stroke-dashoffset: 0; }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } tbody tr { opacity: 1 !important; transform: none !important; } .hero .stars path { stroke-dashoffset: 0 !important; } }
+  @media (max-width: 900px) { .app { grid-template-columns: 1fr; } .side { display: none; } .hero { grid-template-columns: 1fr; } .hero .stars { opacity: .35; } .hero .peak { opacity: .45; } .family { grid-template-columns: repeat(2, 1fr); } }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-hermes" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17c7 0 12-3 17-12-.3 3.2-1.3 5.5-3 7 1.6.1 2.9-.3 4-1-1.2 3.6-3.900 5.600-7.500 6 .9.7 2 .9 3.200.8C14.200 20.300 8.500 20.500 3 17z"/><path d="M8.500 15.500c3-.8 5.300-2.600 7-5"/></symbol>
+  <symbol id="i-zeus" viewBox="0 0 24 24" fill="currentColor"><path d="M13.500 2 4.500 13.500h5.700L8.800 22l10-12.300h-5.900z"/></symbol>
+  <symbol id="i-athena" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4.500l3.500 2.800M20 4.500l-3.500 2.800M4 4.500V13a8 8 0 0 0 16 0V4.500"/><circle cx="8.600" cy="10.500" r="2.700"/><circle cx="15.400" cy="10.500" r="2.700"/><path d="M12 12.500l-1.300 2.700h2.600z" fill="currentColor"/></symbol>
+  <symbol id="i-argos" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3.200"/><circle cx="12" cy="12" r=".9" fill="currentColor"/></symbol>
+</svg>
+
+<div class="sky"></div>
+<div class="proposal">
+  <span><strong>Propuesta visual 03 · Olimpo</strong> · Pedidos de Hermes · datos de ejemplo</span>
+  <span class="spacer"></span>
+  <button id="replay">Repetir entrada</button>
+  <button id="loading">Ver carga</button>
+  <button id="notify">Simular «guía creada»</button>
+  <span class="swatches">Color <span class="accent-name" id="accentName"></span><span id="swatches" style="display:inline-flex;gap:6px"></span></span>
+  <button id="theme">☀ Modo claro</button>
+  <button id="calm" aria-pressed="false">Reducir movimiento</button>
+</div>
+
+<div class="app">
+  <aside class="side">
+    <div class="logo"><span class="seal"><svg width="22" height="22"><use href="#i-hermes"/></svg></span><div><b>HERMES</b><small>EL MENSAJERO</small></div></div>
+    <div class="greca"></div>
+    <h4>LOGÍSTICA</h4>
+    <div class="nav"><span class="dot"></span>Chats<span class="count">7</span></div>
+    <div class="nav on"><span class="dot"></span>Pedidos</div>
+    <div class="nav"><span class="dot"></span>Novedades de entrega</div>
+    <div class="nav"><span class="dot"></span>En oficina</div>
+    <div class="nav"><span class="dot"></span>Panel de entregas</div>
+    <h4>CUENTA</h4>
+    <div class="nav"><span class="dot"></span>Usuarios</div>
+    <div class="nav"><span class="dot"></span>Auditoría</div>
+  </aside>
+
+  <main class="main">
+    <section class="hero">
+      <svg class="stars" viewBox="330 0 670 260" preserveAspectRatio="xMaxYMin slice" aria-hidden="true">
+        <path d="M420 44 L492 70 L548 38 L610 82 L668 56"/>
+        <path d="M492 70 L510 128 L574 150"/>
+        <circle cx="420" cy="44" r="2.200"/><circle cx="492" cy="70" r="2.800"/><circle cx="548" cy="38" r="2"/><circle cx="610" cy="82" r="2.600"/><circle cx="668" cy="56" r="2"/><circle cx="510" cy="128" r="2"/><circle cx="574" cy="150" r="2.400"/>
+        <circle cx="760" cy="30" r="1.400"/><circle cx="860" cy="64" r="1.600"/><circle cx="930" cy="26" r="1.200"/><circle cx="350" cy="110" r="1.300"/>
+      </svg>
+      <svg class="peak" viewBox="0 0 620 200" preserveAspectRatio="xMaxYMax slice" aria-hidden="true">
+        <defs>
+          <linearGradient id="m1" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2a3a66" stop-opacity=".9"/><stop offset="1" stop-color="#0c1122" stop-opacity="0"/></linearGradient>
+          <linearGradient id="m2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f6e2a6" stop-opacity=".55"/><stop offset=".25" stop-color="#3a4a7a" stop-opacity=".8"/><stop offset="1" stop-color="#0c1122" stop-opacity="0"/></linearGradient>
+        </defs>
+        <path d="M0 200 L120 120 L190 150 L290 70 L360 128 L440 96 L620 200Z" fill="url(#m1)"/>
+        <path d="M210 200 L400 40 L452 84 L486 62 L620 170 L620 200Z" fill="url(#m2)"/>
+        <path d="M400 40 L452 84 L486 62" fill="none" stroke="#f6e2a6" stroke-opacity=".6" stroke-width="1"/>
+      </svg>
+      <div class="mist"></div>
+      <div>
+        <span class="eyebrow"><svg><use href="#i-hermes"/></svg>HERMES · LOGÍSTICA</span>
+        <h1>Pedidos</h1>
+        <p>Hermes confirma cada pedido con el cliente, envía la guía y acompaña la entrega.</p>
+        <div class="actions">
+          <button class="btn gold">Nuevo pedido</button>
+          <button class="btn">Importar en lote</button>
+        </div>
+      </div>
+      <div class="kpis">
+        <div class="kpi"><b data-count="38">0</b><span>Por confirmar</span></div>
+        <div class="kpi"><b data-count="7">0</b><span>Por atender</span></div>
+        <div class="kpi"><b data-count="524">0</b><span>En camino</span></div>
+        <div class="kpi"><b data-count="1286">0</b><span>Entregados</span></div>
+      </div>
+    </section>
+
+    <div class="bar">
+      <div class="tabs" role="tablist" id="tabs">
+        <span class="pill"></span>
+        <button role="tab" aria-selected="true">Todos</button>
+        <button role="tab" aria-selected="false">Por confirmar</button>
+        <button role="tab" aria-selected="false">Por despachar</button>
+        <button role="tab" aria-selected="false">Despachados</button>
+        <button role="tab" aria-selected="false">Entregados</button>
+      </div>
+      <input class="search" placeholder="Buscar por nombre, teléfono, pedido o guía" aria-label="Buscar pedido">
+      <button class="btn gold">Generar 3 guías en LogiGho</button>
+    </div>
+
+    <div class="card table-wrap">
+      <table>
+        <thead><tr><th>Pedido</th><th>Cliente</th><th>Productos</th><th>Valor</th><th>Estado</th><th>Guía y operador</th><th></th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+
+    <h3>Cada dios con su emblema y su luz</h3>
+    <div class="family">
+      <div class="god" style="--c: var(--argos)"><svg><use href="#i-argos"/></svg><b>ARGOS</b><span>Turnos y actividad</span><em>El de los cien ojos · verde pavo real</em></div>
+      <div class="god" style="--c: var(--hermes)"><svg><use href="#i-hermes"/></svg><b>HERMES</b><span>Pedidos y guías</span><em>El mensajero alado · azul cielo</em></div>
+      <div class="god" style="--c: var(--athena)"><svg><use href="#i-athena"/></svg><b>ATHENA</b><span>Ventas por chat</span><em>La lechuza sabia · verde olivo</em></div>
+      <div class="god" style="--c: var(--zeus)"><svg><use href="#i-zeus"/></svg><b>ZEUS</b><span>Plataforma</span><em>El rayo · oro claro</em></div>
+    </div>
+    <p class="note">La idea: toda la plataforma vive en el Olimpo de noche. El oro es el hilo común (botones, títulos, greca griega), y cada app se reconoce por el emblema y la luz de su dios. Los títulos usan una letra tipo inscripción; el resto sigue en Montserrat.</p>
+  </main>
+</div>
+
+<div class="toast" id="toast" role="status"><span class="check"><svg><use href="#i-hermes"/></svg></span><div><strong>Guía 240000081537 creada</strong><div style="font-size:13px;color:var(--muted)">H-000412 · el cliente ya la recibió</div></div></div>
+
+<script>
+  const DATA = [
+    ['H-000415', 'Hoy 10:42', 'Laura Gómez', '300 555 0101 · Cali', '2 × Camiseta básica talla M', '$117.800', ['b-conf live', 'Por confirmar'], null, null],
+    ['H-000414', 'Hoy 10:31', 'Andrés Rojas', '300 555 0102 · Medellín', '1 × Combo 5 camisetas', '$97.800', ['b-wait', 'Confirmado'], null, 'logi'],
+    ['H-000413', 'Hoy 10:18', 'Marcela Ruiz', '300 555 0103 · Pereira', '1 × Combo 5 camisetas', '$106.800', ['b-wait', 'Confirmado'], null, 'logi'],
+    ['H-000412', 'Hoy 09:57', 'Julián Pardo', '300 555 0104 · Bogotá', '2 × Camiseta estampada', '$136.800', ['b-wait', 'Confirmado'], null, 'logi'],
+    ['H-000411', 'Hoy 09:40', 'Diana Salas', '300 555 0105 · Santa Marta', '1 × Combo 5 camisetas', '$97.800', ['b-desp', 'Despachado'], '240000081529', 'hoko'],
+    ['H-000410', 'Ayer 17:12', 'Óscar Peña', '300 555 0106 · Cúcuta', '3 × Camiseta básica talla L', '$176.800', ['b-rep live', 'En reparto'], '240000081411', 'hoko'],
+    ['H-000409', 'Ayer 16:48', 'Paola Mejía', '300 555 0107 · Ibagué', '1 × Combo 5 camisetas', '$97.800', ['b-ent', 'Entregado'], '240000081377', 'logi'],
+  ];
+  const rows = document.getElementById('rows');
+  const OP = { hoko: 'Hoko', logi: 'LogiGho' };
+  function render() {
+    rows.classList.remove('skeleton');
+    rows.innerHTML = DATA.map((d, i) => `
+      <tr style="animation-delay:${i * 55}ms" data-code="${d[0]}">
+        <td><strong>${d[0]}</strong><span class="sub">${d[1]}</span></td>
+        <td>${d[2]}<span class="sub">${d[3]}</span></td>
+        <td>${d[4]}</td>
+        <td><strong>${d[5]}</strong></td>
+        <td><span class="badge ${d[6][0]}"><i></i>${d[6][1]}</span></td>
+        <td>${d[7] ? `<span class="mono">${d[7]}</span><br>` : ''}${d[8] ? `<span class="op ${d[8]}">${OP[d[8]]}</span>` : '<span class="sub">Sin operador</span>'}</td>
+        <td style="white-space:nowrap">${d[6][1] === 'Confirmado' ? '<button class="btn sm gold">Guía LogiGho</button> ' : ''}<button class="btn sm">Abrir</button></td>
+      </tr>`).join('');
+  }
+  function skeleton() {
+    rows.classList.add('skeleton');
+    rows.innerHTML = Array.from({ length: 6 }, (_, i) => `<tr style="animation-delay:${i * 40}ms">${[70, 150, 190, 60, 90, 120, 60].map((w) => `<td><span style="width:${w}px"></span></td>`).join('')}</tr>`).join('');
+  }
+  function countUp() {
+    document.querySelectorAll('[data-count]').forEach((el) => {
+      const target = Number(el.dataset.count), start = performance.now(), calm = document.body.classList.contains('calm');
+      const step = (now) => {
+        const t = calm ? 1 : Math.min(1, (now - start) / 900), eased = 1 - Math.pow(1 - t, 3);
+        el.textContent = Math.round(target * eased).toLocaleString('es-CO');
+        if (t < 1) requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
+    });
+  }
+  const tabs = document.getElementById('tabs'), pill = tabs.querySelector('.pill');
+  function movePill() {
+    const on = tabs.querySelector('[aria-selected="true"]');
+    pill.style.width = on.offsetWidth + 'px';
+    pill.style.transform = `translateX(${on.offsetLeft}px)`;
+  }
+  tabs.addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    tabs.querySelectorAll('button').forEach((x) => x.setAttribute('aria-selected', String(x === b)));
+    movePill();
+    render();
+  });
+  function enter() {
+    render(); countUp(); movePill();
+    document.querySelectorAll('.hero .stars path').forEach((p) => { p.style.animation = 'none'; void p.getBoundingClientRect(); p.style.animation = ''; });
+  }
+  document.getElementById('replay').onclick = enter;
+  document.getElementById('loading').onclick = () => { skeleton(); setTimeout(enter, 1500); };
+  document.getElementById('notify').onclick = () => {
+    const toast = document.getElementById('toast'), row = rows.querySelector('[data-code="H-000412"]');
+    if (row) {
+      row.children[4].innerHTML = '<span class="badge b-desp"><i></i>Despachado</span>';
+      row.children[5].innerHTML = '<span class="mono">240000081537</span><br><span class="op logi">LogiGho</span>';
+      row.children[6].innerHTML = '<button class="btn sm">Abrir</button>';
+      row.classList.remove('flash'); void row.offsetWidth; row.classList.add('flash');
+    }
+    toast.classList.add('show');
+    setTimeout(() => toast.classList.remove('show'), 3200);
+  };
+  document.getElementById('calm').onclick = (e) => {
+    const on = document.body.classList.toggle('calm');
+    e.currentTarget.setAttribute('aria-pressed', String(on));
+  };
+  document.getElementById('theme').onclick = (e) => {
+    const light = document.body.dataset.theme !== 'light';
+    document.body.dataset.theme = light ? 'light' : 'dark';
+    e.currentTarget.textContent = light ? '☾ Modo oscuro' : '☀ Modo claro';
+    paint();
+  };
+
+  // Colores de acento para comparar: [base, brillo, sombra, texto en claro, texto fuerte en claro]
+  const ACC = {
+    'Oro clásico': ['217 178 95', '#f6e2a6', '#9c7426', '#8a6414', '#6b4a0c'],
+    'Champán': ['226 208 164', '#fbf2da', '#a48d62', '#7a683c', '#5c4d28'],
+    'Bronce': ['210 140 92', '#f5c7a6', '#8f4f27', '#8f4f27', '#6e3815'],
+    'Platino': ['196 205 220', '#f4f7fb', '#7f8aa0', '#4f5b73', '#343e54'],
+    'Rayo celeste': ['118 180 255', '#d6ebff', '#3f84dc', '#1f55b8', '#163d88'],
+    'Oro viejo': ['190 150 70', '#e6cb8c', '#7d5c1c', '#765510', '#573d08'],
+    'Ámbar': ['240 170 70', '#ffdc9c', '#b06a12', '#9a5a0a', '#754204'],
+    'Oro rosa': ['228 168 150', '#fbdcd2', '#a8695a', '#99503f', '#763a2c'],
+    'Cobre rojizo': ['214 112 84', '#f7b9a2', '#93401f', '#93401f', '#6f2c12'],
+    'Vino': ['200 92 120', '#f3b3c4', '#8a2c48', '#8a2c48', '#681c34'],
+    'Púrpura imperial': ['176 128 232', '#e2ccfb', '#6f3fb8', '#6335ac', '#4a2484'],
+    'Zafiro': ['96 132 240', '#c6d4ff', '#2f4fc0', '#2947b4', '#1c3288'],
+    'Turquesa egeo': ['72 200 208', '#bff1f3', '#1f8a92', '#0f727a', '#07565c'],
+    'Esmeralda': ['72 200 140', '#bdf0d6', '#1f8a58', '#0f7446', '#075632'],
+    'Olivo': ['172 186 100', '#e2eab4', '#6f7c2c', '#5f6c1c', '#465010'],
+    'Marfil': ['236 228 210', '#ffffff', '#a89c80', '#6e6248', '#524832'],
+  };
+  // Elegidos: rayo celeste en los dos modos. El selector cambia el del modo que esté puesto.
+  const chosen = { dark: 'Rayo celeste', light: 'Rayo celeste' };
+  function paint() {
+    const accent = chosen[document.body.dataset.theme === 'light' ? 'light' : 'dark'];
+    const [rgb, hi, lo, lt, ltHi] = ACC[accent], base = `rgb(${rgb})`, light = document.body.dataset.theme === 'light', st = document.body.style;
+    const metal = `linear-gradient(115deg, ${lo} 0%, ${base} 30%, ${hi} 50%, ${base} 70%, ${lo} 100%)`;
+    const hex = '#' + rgb.split(' ').map((n) => Number(n).toString(16).padStart(2, '0')).join('');
+    st.setProperty('--acc', rgb);
+    st.setProperty('--gold', light ? lt : base);
+    st.setProperty('--gold-hi', light ? ltHi : hi);
+    st.setProperty('--gold-lo', lo);
+    st.setProperty('--g-gold', metal);
+    st.setProperty('--g-title', light ? `linear-gradient(115deg, ${ltHi} 0%, ${lt} 30%, ${base} 50%, ${lt} 70%, ${ltHi} 100%)` : metal);
+    st.setProperty('--line', `rgb(${rgb} / ${light ? 50 : 16}%)`);
+    st.setProperty('--meander', `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' width='20' height='10'><path d='M0 9h20M18 9V1H4v6h8V4' fill='none' stroke='${light ? lt : hex}' stroke-width='1.2'/></svg>`)}")`);
+    document.getElementById('accentName').textContent = accent;
+    document.querySelectorAll('#swatches button').forEach((b) => b.setAttribute('aria-pressed', String(b.title === accent)));
+  }
+  document.getElementById('swatches').innerHTML = Object.entries(ACC).map(([name, c]) => `<button title="${name}" aria-label="${name}" aria-pressed="false" style="--sw: rgb(${c[0]})"></button>`).join('');
+  document.getElementById('swatches').onclick = (e) => { const b = e.target.closest('button'); if (b) { chosen[document.body.dataset.theme === 'light' ? 'light' : 'dark'] = b.title; paint(); } };
+  paint();
+  window.addEventListener('resize', movePill);
+  enter();
+</script>
+</body>
+</html>

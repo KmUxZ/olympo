@@ -38,6 +38,10 @@ import { Splash } from './components/brand';
 import { api } from './lib/api';
 import '@fontsource-variable/montserrat/wght.css';
 import './styles/base.css';
+import './styles/olimpo.css';
+import { applyTheme, preferredTheme } from './lib/theme';
+
+applyTheme(preferredTheme());
 
 /**
  * Puerta de entrada de las vendedoras: sin la extensión conectada, Argos no puede registrar su turno,

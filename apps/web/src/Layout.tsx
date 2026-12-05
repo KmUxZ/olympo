@@ -6,6 +6,7 @@ import { api } from './lib/api';
 import { ROLE_LABEL } from './lib/format';
 import { OlympoMark, PRODUCT_INFO } from './components/brand';
 import { Icon } from './components/Icon';
+import { applyTheme, preferredTheme } from './lib/theme';
 
 interface Item {
   label: string;
@@ -159,6 +160,12 @@ export function Layout() {
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const lastProduct = useRef('argos');
   const switcherRef = useRef<HTMLDivElement>(null);
+  const [theme, setTheme] = useState(preferredTheme);
+  const toggleTheme = () => {
+    const next = theme === 'dark' ? 'light' : 'dark';
+    applyTheme(next, true);
+    setTheme(next);
+  };
 
   // El selector se cierra al cambiar de pantalla, con Escape o al pulsar fuera.
   useEffect(() => setSwitcherOpen(false), [location.pathname]);
@@ -278,6 +285,9 @@ export function Layout() {
             {me.company.isDemo && <span className="badge warn plain">Demo</span>}
           </div>
           <div className="topbar-actions">
+            <button className="icon-btn" onClick={toggleTheme} aria-label={theme === 'dark' ? 'Cambiar a modo claro' : 'Cambiar a modo oscuro'} title={theme === 'dark' ? 'Modo claro' : 'Modo oscuro'}>
+              <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={20} />
+            </button>
             {role !== 'seller' && owned.includes('argos') && (
               <Link to="/alarmas" className="icon-btn" aria-label={`Alarmas${counts?.openAlerts ? `: ${counts.openAlerts} abiertas` : ''}`}>
                 <Icon name="bell" size={20} />

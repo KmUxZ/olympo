@@ -97,6 +97,27 @@ export function ZeusMark({ size = 28 }: { size?: number }) {
   );
 }
 
+/**
+ * Emblema de cada dios, en trazo y del color que tenga el texto: el ojo de Argos, el ala de Hermes,
+ * la lechuza de Athena y el rayo de Zeus. Acompaña al título de cada pantalla (tema Olimpo).
+ */
+export function Emblem({ product, size = 18 }: { product: string; size?: number }) {
+  const line = { fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' } as const;
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+      {product === 'hermes' ? (
+        <g {...line}><path d="M3 17c7 0 12-3 17-12-.3 3.2-1.3 5.5-3 7 1.6.1 2.9-.3 4-1-1.2 3.6-3.9 5.6-7.5 6 .9.7 2 .9 3.2.8C14.2 20.3 8.5 20.5 3 17z" /><path d="M8.5 15.5c3-.8 5.3-2.6 7-5" /></g>
+      ) : product === 'athena' ? (
+        <g {...line}><path d="M4 4.5l3.500 2.800M20 4.500l-3.500 2.800M4 4.500V13a8 8 0 0 0 16 0V4.500" /><circle cx="8.600" cy="10.500" r="2.700" /><circle cx="15.400" cy="10.500" r="2.700" /><path d="M12 12.500l-1.300 2.700h2.600z" fill="currentColor" /></g>
+      ) : product === 'zeus' ? (
+        <path d="M13.500 2 4.500 13.500h5.700L8.800 22l10-12.300h-5.900z" fill="currentColor" />
+      ) : (
+        <g {...line}><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z" /><circle cx="12" cy="12" r="3.200" /><circle cx="12" cy="12" r=".9" fill="currentColor" /></g>
+      )}
+    </svg>
+  );
+}
+
 /** Catálogo de productos del ecosistema: nombre, lema, marca y a dónde lleva cada uno. */
 export const PRODUCT_INFO: Record<string, { name: string; tagline: string; home: string; available: boolean; /** en pausa para el público: no se ofrece ni se muestra a quien no lo tiene */ internal?: boolean; Mark: (p: { size?: number }) => React.JSX.Element }> = {
   argos: { name: 'Argos', tagline: 'Equipo', home: '/', available: true, Mark: ArgosMark },

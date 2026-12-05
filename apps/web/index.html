@@ -6,9 +6,20 @@
     <title>Argos · OLYMPO</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="theme-color" content="#111827" />
+    <script>
+      /* Modo claro u oscuro antes de pintar (la misma regla que lib/theme.ts). */
+      (function () {
+        var t = null;
+        try { t = localStorage.getItem('olympo-theme'); } catch (e) {}
+        if (t !== 'light' && t !== 'dark') t = window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+        document.documentElement.setAttribute('data-theme', t);
+      })();
+    </script>
     <style>
       /* Pantalla de carga mientras llega la aplicación (la misma que dibuja Splash en brand.tsx). */
       .boot { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center; gap: 10px; background: #f7f8fc; font: 800 1.25rem system-ui, sans-serif; letter-spacing: 0.02em; text-transform: uppercase; color: #111827; }
+      [data-theme="dark"] .boot { background: #080b14; color: #ece7da; }
+      [data-theme="light"] .boot { background: #f6f2ea; }
       .boot-ring { transform-box: view-box; transform-origin: 24px 25.7px; animation: boot-spin 1.1s cubic-bezier(0.6, 0.1, 0.4, 0.9) infinite; }
       @keyframes boot-spin { to { transform: rotate(360deg); } }
       @media (prefers-reduced-motion: reduce) { .boot-ring { animation: none; } }
