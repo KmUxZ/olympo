@@ -207,6 +207,19 @@ check('entregado en LogiGho → entregado en Hermes', await until(async () => (a
 check('devuelto en LogiGho → devuelto en Hermes', await until(async () => (await get(o4.id)).order.status === 'devuelto'), (await get(o4.id)).order.status);
 check('un pedido sin novedades en LogiGho sigue despachado', (await get(o5.id)).order.status === 'despachado');
 
+// ───────── Importar con cédula y operador ─────────
+const fila = (name, phone, extra) => ({ customerName: name, phone, address: 'Carrera 7 # 12-34', neighborhood: 'Centro', city: 'Pereira', products: '1 camiseta', total: 60000, ...extra });
+r = await call('POST', '/api/hermes/import/preview', sup, { rows: [fila('Irma Nueve', '3005552009', { document: '1.088.123.456', operator: 'logigho' }), fila('Juan Diez', '3005552010', { document: '12', operator: 'No Existe' })] });
+check('importar: la vista previa dice por cuál operador sale y avisa lo que no sirve', r.status === 200 && r.json.rows[0].operatorName === 'LogiGho' && r.json.rows[0].ok && r.json.rows[1].ok && r.json.rows[1].warnings.length >= 2 && !JSON.stringify(r.json).includes('1088123456'), r.json);
+r = await call('POST', '/api/hermes/import', sup, { rows: [fila('Irma Nueve', '3005552009', { document: '1.088.123.456', operator: 'logigho' }), fila('Juan Diez', '3005552010', { document: '12', operator: 'No Existe' })] });
+check('importar: crea los dos pedidos', r.status === 200 && r.json.created.length === 2, r.json);
+const byCode = async (code) => (await call('GET', `/api/hermes/orders?q=${code}`, sup)).json.orders.find((x) => x.code === code);
+const o9 = await byCode(r.json.created[0].code), o10 = await byCode(r.json.created[1].code);
+check('importar: el pedido queda con su cédula y su operador', o9.customerDocument === '1088123456' && o9.operatorName === 'LogiGho' && o10.customerDocument === '' && !o10.operatorName, [o9, o10]);
+await confirm(o9.id);
+r = await guide(o9.id);
+check('importado con cédula: la guía sale sin pedir nada más', r.status === 200 && r.json.state === 'creada' && sent.at(-1).body.destinatario.numeroDocumento === '1088123456' && sent.at(-1).body.destinatario.ciudad === '66001000', [r.json, sent.at(-1)?.body]);
+
 // ───────── Desconectar ─────────
 r = await call('DELETE', `/api/hermes/operators/${L}/logigho`, adm);
 r = await call('GET', '/api/hermes/operators', adm);

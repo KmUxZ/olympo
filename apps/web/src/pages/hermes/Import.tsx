@@ -5,7 +5,7 @@ import { api } from '../../lib/api';
 import { Badge, ErrorNote, Modal } from '../../components/ui';
 
 type Row = Record<string, string>;
-interface PreviewRow { index: number; ok: boolean; errors: string[]; warnings: string[]; customerName: string; phone: string; city: string; address: string }
+interface PreviewRow { index: number; ok: boolean; errors: string[]; warnings: string[]; customerName: string; phone: string; city: string; address: string; operatorName?: string }
 
 // Nombres de columna aceptados (sin tildes ni mayúsculas) → campo del pedido.
 const COLUMNS: Record<string, string[]> = {
@@ -20,6 +20,8 @@ const COLUMNS: Record<string, string[]> = {
   notes: ['indicaciones', 'notas', 'observaciones', 'informacion adicional', 'informacion adicional (opcional)'],
   seller: ['vendedora', 'vendedor', 'asesora', 'asesor'],
   externalRef: ['referencia', 'ref', 'id', 'numero de pedido'],
+  document: ['cedula', 'documento', 'identificacion', 'identificacion (opcional)', 'numero de documento', 'cc', 'cedula del cliente'],
+  operator: ['operador', 'operador logistico', 'plataforma', 'sale por'],
 };
 const DEFAULT_ORDER = ['customerName', 'phone', 'address', 'neighborhood', 'city', 'products', 'total'];
 const plain = (s: string) => s.toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu, '').replace(/\s+/g, ' ').trim();
@@ -165,7 +167,7 @@ export function ImportModal({ onClose, onImported }: { onClose: () => void; onIm
           <>
             <p className="small muted">
               Copia las filas en Excel o Google Sheets y pégalas aquí, o sube el libro de Excel (.xlsx) tal cual; también sirve un CSV. Columnas: <strong>Nombre, Teléfono, Dirección, Barrio, Ciudad, Productos, Valor</strong>,
-              y opcionales Pago, Indicaciones, Vendedora y Referencia. Si incluyes la fila de títulos, el orden no importa.
+              y opcionales Pago, Indicaciones, Vendedora, Referencia, Cédula y Operador (por cuál sale: el nombre que le pusiste, por ejemplo Hoko o LogiGho). Si incluyes la fila de títulos, el orden no importa.
             </p>
             <textarea aria-label="Filas a importar" value={text} onChange={(e) => setText(e.target.value)} placeholder={'Nombre\tTeléfono\tDirección\tBarrio\tCiudad\tProductos\tValor\nLaura Gómez\t3001234567\tCalle 10 # 5-20\tCentro\tCali\t2 fajas talla M\t120000'} className="mono" style={{ minHeight: 190 }} />
             <div className="actions">
@@ -198,7 +200,7 @@ export function ImportModal({ onClose, onImported }: { onClose: () => void; onIm
                     <tr key={r.index}>
                       <td>{r.index + 1}</td>
                       <td>{r.customerName || '—'}<span className="sub">{r.phone}</span></td>
-                      <td style={{ maxWidth: 260 }}>{r.address || '—'}<span className="sub">{r.city}</span></td>
+                      <td style={{ maxWidth: 260 }}>{r.address || '—'}<span className="sub">{r.city}{r.operatorName ? ` · sale por ${r.operatorName}` : ''}</span></td>
                       <td>{r.ok ? (r.warnings.length ? <Badge tone="warn">Lista, con avisos</Badge> : <Badge tone="ok">Lista</Badge>) : <Badge tone="danger">No se puede crear</Badge>}</td>
                       <td style={{ maxWidth: 380 }}>
                         {r.errors.map((e, i) => <div key={`e${i}`} style={{ color: 'var(--color-danger)' }}>{e}</div>)}

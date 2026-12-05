@@ -11,6 +11,7 @@ import { db } from '../db/db.ts';
 import { auditBy, badRequest, forbidden, guard, HttpError, notFound, parse } from '../core/http.ts';
 import type { Ctx } from '../core/http.ts';
 import * as bot from './bot.ts';
+import { validDocument } from './logigho.ts';
 import { checkAddress, checkContact, composeAddress, summarizeHistory } from './address.ts';
 
 /** Historial de pedidos de un teléfono en la empresa: sirve para estimar el riesgo de devolución. */
@@ -179,13 +180,28 @@ const importRow = z.object({
   notes: z.string().max(2000).default(''),
   seller: z.string().max(2000).default(''),
   externalRef: z.string().max(2000).default(''),
+  document: z.union([z.number(), z.string()]).default(''),
+  operator: z.string().max(2000).default(''),
 });
 const importBody = z.object({ rows: z.array(importRow).min(1).max(300) });
 
 /** Convierte una fila de la hoja en un pedido, resolviendo la vendedora por nombre o correo. */
-async function rowToOrder(ctx: Ctx, row: z.infer<typeof importRow>, sellers: { id: string; name: string; email: string }[]) {
+async function rowToOrder(ctx: Ctx, row: z.infer<typeof importRow>, sellers: { id: string; name: string; email: string }[], operators: { id: string; name: string }[] = []) {
   const errors: string[] = [];
   const warnings: string[] = [];
+  // Cédula y operador son opcionales: si no sirven, el pedido se crea igual y se avisa.
+  let document = String(row.document ?? '').replace(/\D/g, '');
+  if (document && !validDocument(document)) {
+    warnings.push('La cédula no parece válida: el pedido se crea sin ella.');
+    document = '';
+  }
+  let operatorId: string | null = null;
+  const wanted = row.operator.trim().toLowerCase();
+  if (wanted) {
+    const found = operators.find((op) => op.name.toLowerCase() === wanted) ?? operators.find((op) => op.name.toLowerCase().includes(wanted) || wanted.includes(op.name.toLowerCase()));
+    if (found) operatorId = found.id;
+    else warnings.push(`No hay un operador activo llamado «${row.operator.trim().slice(0, 60)}»: el pedido quedará sin operador.`);
+  }
   // Una celda más larga de lo que cabe no tumba el lote: se recorta y se avisa en esa fila.
   const LIMITS: [keyof typeof row, number, string][] = [['customerName', 120, 'El nombre'], ['address', 300, 'La dirección'], ['neighborhood', 80, 'El barrio'], ['city', 80, 'La ciudad'], ['products', 400, 'El texto de productos'], ['notes', 300, 'Las indicaciones'], ['externalRef', 120, 'La referencia']];
   row = { ...row };
@@ -217,10 +233,10 @@ async function rowToOrder(ctx: Ctx, row: z.infer<typeof importRow>, sellers: { i
       const f = field[String(issue.path[0])];
       if (f && !errors.some((e) => e.includes(f.split(' ')[1]))) errors.push(`Revisa ${f}.`);
     }
-    return { order: null, pre: null, errors: errors.length ? errors : ['Datos no válidos.'], warnings };
+    return { order: null, pre: null, errors: errors.length ? errors : ['Datos no válidos.'], warnings, document, operatorId };
   }
   const pre = await inspectOrder(ctx, parsed.data, { lenientAddress: true });
-  return { order: parsed.data, pre, errors: [...errors, ...pre.errors], warnings: [...warnings, ...pre.warnings] };
+  return { order: parsed.data, pre, errors: [...errors, ...pre.errors], warnings: [...warnings, ...pre.warnings], document, operatorId };
 }
 
 export function hermesRoutes(app: FastifyInstance): void {
@@ -467,17 +483,18 @@ export function hermesRoutes(app: FastifyInstance): void {
    */
   async function inspectRows(ctx: Ctx, rows: z.infer<typeof importRow>[]) {
     const sellers = (await db.query(`SELECT id, name, email FROM core_users WHERE company_id = $1 AND status = 'active'`, [ctx.companyId])).rows;
+    const operators = (await db.query<{ id: string; name: string }>(`SELECT id, name FROM hermes_operators WHERE company_id = $1 AND active`, [ctx.companyId])).rows;
     const seen = new Map<string, number>();
     const out = [];
     for (const [index, row] of rows.entries()) {
-      const r = await rowToOrder(ctx, row, sellers);
+      const r = await rowToOrder(ctx, row, sellers, operators);
       const phone = r.pre?.phone ?? bot.normalizePhone(row.phone);
       // El mismo teléfono dos veces en el archivo.
       if (phone.length >= 10) {
         if (seen.has(phone)) r.warnings.push(`El teléfono se repite en la fila ${seen.get(phone)! + 1} de este archivo.`);
         else seen.set(phone, index);
       }
-      out.push({ index, ok: r.errors.length === 0, errors: r.errors, warnings: r.warnings, order: r.order, pre: r.pre, customerName: row.customerName, phone, city: r.pre?.addressCheck.city?.name ?? row.city, address: r.pre?.fullAddress ?? row.address });
+      out.push({ index, ok: r.errors.length === 0, errors: r.errors, warnings: r.warnings, order: r.order, pre: r.pre, document: r.document, operatorId: r.operatorId, operatorName: operators.find((op) => op.id === r.operatorId)?.name ?? '', customerName: row.customerName, phone, city: r.pre?.addressCheck.city?.name ?? row.city, address: r.pre?.fullAddress ?? row.address });
     }
     return out;
   }
@@ -488,14 +505,14 @@ export function hermesRoutes(app: FastifyInstance): void {
       .header('content-type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
       .header('content-disposition', 'attachment; filename="plantilla-pedidos-hermes.xlsx"')
       .send(buildXlsx('Pedidos', [
-        ['Nombre', 'Teléfono', 'Dirección', 'Barrio', 'Ciudad', 'Productos', 'Valor', 'Pago', 'Indicaciones', 'Vendedora', 'Referencia'],
-        ['Laura Gómez', '3001234567', 'Calle 10 # 5-20 apto 201', 'Centro', 'Cali', '2 fajas talla M y 1 crema', 120000, 'Contraentrega', 'Portería', '', ''],
+        ['Nombre', 'Teléfono', 'Dirección', 'Barrio', 'Ciudad', 'Productos', 'Valor', 'Pago', 'Indicaciones', 'Vendedora', 'Referencia', 'Cédula', 'Operador'],
+        ['Laura Gómez', '3001234567', 'Calle 10 # 5-20 apto 201', 'Centro', 'Cali', '2 fajas talla M y 1 crema', 120000, 'Contraentrega', 'Portería', '', '', '', ''],
       ])));
 
   app.post('/api/hermes/import/preview', guard('admin', 'supervisor'), async (req) => {
     const b = parse(importBody, req.body);
     const rows = await inspectRows(req.ctx, b.rows);
-    return { total: rows.length, valid: rows.filter((r) => r.ok).length, rows: rows.map(({ order: _o, pre: _p, ...r }) => r) };
+    return { total: rows.length, valid: rows.filter((r) => r.ok).length, rows: rows.map(({ order: _o, pre: _p, document: _d, operatorId: _op, ...r }) => r) };
   });
 
   /** Crea los pedidos válidos del lote. Las filas con errores se omiten y se devuelven para corregirlas. */
@@ -516,6 +533,7 @@ export function hermesRoutes(app: FastifyInstance): void {
         continue;
       }
       const res = await createOrder(req.ctx, r.order, pre, 'importacion');
+      if (r.document || r.operatorId) await db.query(`UPDATE hermes_orders SET customer_document = $2, operator_id = $3 WHERE id = $1`, [res.id, r.document, r.operatorId]);
       created.push({ index: r.index, code: res.code });
     }
     await auditBy(req.ctx, { action: 'hermes.importacion', entityType: 'empresa', entityId: req.ctx.companyId, summary: `Importó ${created.length} pedidos (${skipped.length} omitidos)`, metadata: { creados: created.length, omitidos: skipped.length } });
