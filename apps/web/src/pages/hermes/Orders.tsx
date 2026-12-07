@@ -94,7 +94,7 @@ function ManageOrders() {
         <div className="tabs grow" role="tablist" style={{ flexWrap: 'wrap', minWidth: 'min(100%, 560px)' }}>
           {TABS.map(([v, label]) => (
             <button key={v} role="tab" aria-selected={tab === v} onClick={() => setTab(v)}>
-              {label}{v === 'atencion' && attention > 0 && <> <Badge tone="danger">{attention}</Badge></>}
+              {label}{v === 'atencion' ? attention > 0 && <> <Badge tone="danger">{attention}</Badge></> : v && count(v) > 0 && <span className="tab-count">{count(v).toLocaleString('es-CO')}</span>}
             </button>
           ))}
         </div>
@@ -126,7 +126,7 @@ function ManageOrders() {
         {!list.data ? (list.error ? <ErrorNote error={list.error} /> : <Loading />) : list.data.orders.length ? (
           <div className="table-wrap">
             <table>
-              <thead><tr>{operators.length > 0 && <th><input type="checkbox" aria-label="Elegir todos los pedidos sin despachar" disabled={!assignable.length} checked={allPicked} onChange={() => setChosen(allPicked ? [] : assignable.map((o) => o.id))} /></th>}<th>Pedido</th><th>Cliente</th><th>Productos</th><th>Valor</th><th>Estado</th><th>Guía y operador</th><th>Venta de</th><th></th></tr></thead>
+              <thead><tr>{operators.length > 0 && <th><input type="checkbox" aria-label="Elegir todos los pedidos sin despachar" disabled={!assignable.length} checked={allPicked} onChange={() => setChosen(allPicked ? [] : assignable.map((o) => o.id))} /></th>}<th>Pedido</th><th>Cliente</th><th>Productos</th><th className="num">Valor</th><th>Estado</th><th>Guía y operador</th><th>Venta de</th><th></th></tr></thead>
               <tbody>
                 {list.data.orders.map((o) => (
                   <tr key={o.id}>
@@ -138,7 +138,7 @@ function ManageOrders() {
                       {o.customerRisk === 'alto' && <span className="sub" style={{ color: 'var(--color-danger)' }}>Riesgo alto de devolución</span>}
                     </td>
                     <td style={{ maxWidth: 240 }}>{itemsLabel(o.items)}</td>
-                    <td className="nowrap">{money(o.total)}{o.payment === 'pagado' && <span className="sub">Ya pagado</span>}</td>
+                    <td className="nowrap num">{money(o.total)}{o.payment === 'pagado' && <span className="sub">Ya pagado</span>}</td>
                     <td>
                       <Badge tone={ORDER_STATUS[o.status]?.tone}>{ORDER_STATUS[o.status]?.label ?? o.status}</Badge>
                       {o.attention && <span className="sub" style={{ color: 'var(--color-danger)' }}>Necesita atención: {o.attentionReason}</span>}
