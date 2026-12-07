@@ -23,6 +23,17 @@ export function ImportModal({ onClose, onImported }: { onClose: () => void; onIm
   const [result, setResult] = useState<ImportResult | null>(null);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState('');
+  // Resumen de cómo van a salir las filas listas: por operador, transportadora y línea.
+  const ready = (preview?.rows ?? []).filter((r) => r.ok);
+  const showRoute = ready.some((r) => r.storeName || r.carrierName);
+  const tally = (pick: (r: PreviewRow) => string, empty: string): [string, number][] => {
+    const m = new Map<string, number>();
+    for (const r of ready) { const k = pick(r) || empty; m.set(k, (m.get(k) ?? 0) + 1); }
+    return [...m].sort((a, b) => b[1] - a[1]);
+  };
+  const groups: [string, [string, number][]][] = showRoute
+    ? [['Operador', tally((r) => r.operatorName ?? '', 'Sin operador')], ['Transportadora', tally((r) => r.carrierName ?? '', 'La del operador')], ['Línea', tally((r) => r.storeName ?? '', 'Sin línea')]]
+    : [];
   const [error, setError] = useState<string | null>(null);
 
   async function review(source = text) {
@@ -139,15 +150,30 @@ export function ImportModal({ onClose, onImported }: { onClose: () => void; onIm
                 <button className="btn primary" disabled={busy || preview.valid === 0} onClick={() => void run()}>{busy ? progress || 'Creando…' : `Crear ${preview.valid.toLocaleString('es-CO')} pedido(s)`}</button>
               </div>
             </div>
+            {groups.length > 0 && (
+              <div className="stack" style={{ gap: 6 }} aria-label="Cómo van a salir los pedidos">
+                {groups.map(([label, counts]) => (
+                  <div key={label} className="row" style={{ gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                    <span className="small muted" style={{ minWidth: 104 }}>{label}</span>
+                    {counts.map(([name, n]) => <Badge key={name} tone={name.startsWith('Sin ') ? 'warn' : undefined}>{name}: {n.toLocaleString('es-CO')}</Badge>)}
+                  </div>
+                ))}
+              </div>
+            )}
+            <div className="alert" role="note" style={{ margin: 0 }}>
+              <strong>Crear los pedidos no genera guías.</strong> Solo le pide la confirmación a cada cliente. Las guías se generan después en Pedidos,
+              {showRoute ? ' y cada una sale por la tienda y la transportadora de su fila.' : ' cuando eliges el operador.'}
+            </div>
             <div className="table-wrap" style={{ maxHeight: '50vh', overflowY: 'auto' }}>
               <table>
-                <thead><tr><th>Fila</th><th>Cliente</th><th>Dirección</th><th>Resultado</th><th>Detalle</th></tr></thead>
+                <thead><tr><th>Fila</th><th>Cliente</th><th>Dirección</th>{showRoute && <th>Sale por</th>}<th>Resultado</th><th>Detalle</th></tr></thead>
                 <tbody>
                   {preview.rows.map((r) => (
                     <tr key={r.index}>
                       <td>{r.index + 1}</td>
                       <td>{r.customerName || '—'}<span className="sub">{r.phone}</span></td>
-                      <td style={{ maxWidth: 260 }}>{r.address || '—'}<span className="sub">{r.city}{r.operatorName ? ` · sale por ${r.operatorName}` : ''}{r.storeName ? ` · ${r.storeName}` : ''}{r.carrierName ? ` · ${r.carrierName}` : ''}</span></td>
+                      <td style={{ maxWidth: 260 }}>{r.address || '—'}<span className="sub">{r.city}{!showRoute && r.operatorName ? ` · sale por ${r.operatorName}` : ''}</span></td>
+                      {showRoute && <td style={{ maxWidth: 200 }}>{r.carrierName ? <strong>{r.carrierName}</strong> : <span className="muted">La del operador</span>}<span className="sub">{[r.storeName, r.operatorName].filter(Boolean).join(' · ') || 'Sin operador'}</span></td>}
                       <td>{r.ok ? (r.warnings.length ? <Badge tone="warn">Lista, con avisos</Badge> : <Badge tone="ok">Lista</Badge>) : <Badge tone="danger">No se puede crear</Badge>}</td>
                       <td style={{ maxWidth: 380 }}>
                         {r.errors.map((e, i) => <div key={`e${i}`} style={{ color: 'var(--color-danger)' }}>{e}</div>)}
