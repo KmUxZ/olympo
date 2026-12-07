@@ -14,6 +14,8 @@ import { healthOf, speedOf } from './health.ts';
 import * as alerts from './alerts.ts';
 import * as followups from './followups.ts';
 import * as pancake from '../hermes/pancake.ts';
+import { assignAd } from './ads.ts';
+import * as metaAds from './meta-ads.ts';
 import { encryptSecret } from '../core/secrets.ts';
 import { newToken } from '../core/security.ts';
 import { publicUrl } from '../argos/extension.routes.ts';
@@ -187,7 +189,7 @@ export function athenaRoutes(app: FastifyInstance): void {
 
   // ───────── Catálogo ─────────
   app.get('/api/athena/products', guard('admin', 'supervisor'), async (req) => {
-    const { rows } = await db.query(`SELECT p.id, p.name, p.description, p.price, p.offers, p.category, p.active, p.ad_links AS "adLinks", p.form_page AS "formPage", p.extra_pages AS "extraPages", p.welcome_message AS "welcomeMessage", (SELECT coalesce(jsonb_agg(i.id ORDER BY i.created_at), '[]'::jsonb) FROM athena_images i WHERE i.product_id = p.id) AS images, (SELECT coalesce(jsonb_agg(v.id ORDER BY v.created_at), '[]'::jsonb) FROM athena_videos v WHERE v.product_id = p.id) AS videos FROM athena_products p WHERE p.company_id = $1 ORDER BY p.active DESC, p.created_at`, [req.ctx.companyId]);
+    const { rows } = await db.query(`SELECT p.id, p.name, p.description, p.price, p.offers, p.category, p.active, p.ad_links AS "adLinks", p.form_page AS "formPage", p.extra_pages AS "extraPages", p.welcome_message AS "welcomeMessage", p.origin, (SELECT coalesce(jsonb_agg(i.id ORDER BY i.created_at), '[]'::jsonb) FROM athena_images i WHERE i.product_id = p.id) AS images, (SELECT coalesce(jsonb_agg(v.id ORDER BY v.created_at), '[]'::jsonb) FROM athena_videos v WHERE v.product_id = p.id) AS videos FROM athena_products p WHERE p.company_id = $1 ORDER BY p.active DESC, p.created_at`, [req.ctx.companyId]);
     return { products: rows };
   });
   app.post('/api/athena/products', guard('admin', 'supervisor'), async (req) => {
@@ -228,7 +230,7 @@ export function athenaRoutes(app: FastifyInstance): void {
   interface AdProduct { id: string; name: string; ad_links: string[]; form_page: string; extra_pages: { page: string; links: string[] }[] }
   // Los anuncios desde los que han llegado clientes, para decirle a Athena de qué producto es cada uno.
   app.get('/api/athena/ads', guard('admin', 'supervisor'), async (req) => {
-    const [seen, products, perLine] = await Promise.all([
+    const [seen, products, perLine, infos] = await Promise.all([
       db.query<{ link: string; chats: number; sales: number; lastAt: Date; lineName: string | null }>(
         `SELECT a.link, count(DISTINCT a.chat_key)::int AS chats, max(a.seen_at) AS "lastAt", max(l.name) AS "lineName",
                 (SELECT count(*)::int FROM athena_conversations c WHERE c.company_id = $1 AND c.ad_link = a.link AND c.order_code <> '' AND NOT c.is_shadow AND NOT c.is_test) AS sales
@@ -244,34 +246,67 @@ export function athenaRoutes(app: FastifyInstance): void {
           WHERE a.company_id = $1 GROUP BY a.link, coalesce(l.name, '')`,
         [req.ctx.companyId],
       ),
+      // Lo que se leyó de cada anuncio en Meta y lo que Athena decidió con él.
+      db.query<{ link: string; page_name: string; body: string; status: string; decision: string; product_id: string | null; product_name: string | null; page: string; confidence: string; reason: string }>(
+        `SELECT i.link, i.page_name, i.body, i.status, i.decision, i.product_id, p.name AS product_name, i.page, i.confidence, i.reason
+           FROM athena_ad_info i LEFT JOIN athena_products p ON p.id = i.product_id WHERE i.company_id = $1`,
+        [req.ctx.companyId],
+      ),
     ]);
+    const infoOf = new Map(infos.rows.map((i) => [i.link, {
+      pageName: i.page_name, text: i.body.slice(0, 600), status: i.status, decision: i.decision, reason: i.reason,
+      product: i.product_id ? { id: i.product_id, name: i.product_name ?? '', page: i.page, confidence: i.confidence } : null,
+    }]));
     const linesOf = new Map<string, { name: string; chats: number }[]>();
     for (const r of perLine.rows) if (r.name) linesOf.set(r.link, [...(linesOf.get(r.link) ?? []), { name: r.name, chats: r.chats }]);
     for (const list of linesOf.values()) list.sort((x, y) => y.chats - x.chats);
     const owner = new Map<string, { id: string; name: string; page: string }>();
     for (const p of products.rows) for (const link of p.ad_links ?? []) if (!owner.has(link)) owner.set(link, { id: p.id, name: p.name, page: (p.extra_pages ?? []).find((x) => x.links.includes(link))?.page ?? p.form_page });
     // «lineName» es la línea por la que más chats han entrado; «lines», todas, con su cuenta.
-    return { ads: seen.rows.map((a) => ({ ...a, lineName: linesOf.get(a.link)?.[0]?.name ?? null, lines: linesOf.get(a.link) ?? [], productId: owner.get(a.link)?.id ?? null, productName: owner.get(a.link)?.name ?? null, page: owner.get(a.link)?.page ?? '' })) };
+    return { ads: seen.rows.map((a) => ({ ...a, lineName: linesOf.get(a.link)?.[0]?.name ?? null, lines: linesOf.get(a.link) ?? [], productId: owner.get(a.link)?.id ?? null, productName: owner.get(a.link)?.name ?? null, page: owner.get(a.link)?.page ?? '', info: infoOf.get(a.link) ?? null })) };
   });
   /** Asigna un anuncio a un producto (o lo deja sin asignar). Un anuncio es de un solo producto y, si el producto se vende desde varias páginas, de una sola de ellas. */
   app.put('/api/athena/ads', guard('admin', 'supervisor'), async (req) => {
     const b = parse(z.object({ link: z.string().trim().min(4).max(300), productId: z.uuid().nullable(), page: z.string().trim().max(80).optional() }), req.body);
     const link = pancake.adLinkOf(b.link);
     if (!link) throw badRequest('Ese enlace de anuncio no es válido.', 'enlace_no_valido');
-    const { rows } = await db.query<AdProduct>(`SELECT id, name, ad_links, form_page, extra_pages FROM athena_products WHERE company_id = $1`, [req.ctx.companyId]);
-    const target = b.productId ? rows.find((p) => p.id === b.productId) : null;
-    if (b.productId && !target) throw notFound('Producto no encontrado.');
-    // La página solo cuenta si es una de las adicionales del producto; cualquier otra cosa es la principal.
-    const extra = target ? (target.extra_pages ?? []).find((x) => x.page === b.page) : undefined;
-    for (const p of rows) {
-      const before = p.ad_links ?? [], beforeExtras = p.extra_pages ?? [];
-      const should = p.id === b.productId;
-      const next = should ? (before.includes(link) ? before : [...before, link]) : before.filter((x) => x !== link);
-      const extras = beforeExtras.map((x) => ({ page: x.page, links: should && x.page === extra?.page ? (x.links.includes(link) ? x.links : [...x.links, link]) : x.links.filter((l) => l !== link) }));
-      if (JSON.stringify(next) === JSON.stringify(before) && JSON.stringify(extras) === JSON.stringify(beforeExtras)) continue;
-      await db.query(`UPDATE athena_products SET ad_links = $2::jsonb, extra_pages = $3::jsonb WHERE id = $1`, [p.id, JSON.stringify(next), JSON.stringify(extras)]);
+    const done = await assignAd(req.ctx.companyId, link, b.productId, b.page ?? '');
+    if (!done) throw notFound('Producto no encontrado.');
+    // Quien lo asigna a mano manda: la sugerencia de Athena para ese anuncio queda resuelta.
+    await db.query(`UPDATE athena_ad_info SET decision = 'manual' WHERE company_id = $1 AND link = $2`, [req.ctx.companyId, link]);
+    return { ok: true, link, productId: done.product?.id ?? null, productName: done.product?.name ?? null, page: done.page };
+  });
+
+  // ───────── Meta: leer los anuncios para saber solos de qué producto son ─────────
+  const actor = (ctx: Ctx) => ({ id: ctx.userId, name: ctx.name, ip: ctx.ip });
+  app.get('/api/athena/meta', guard('admin', 'supervisor'), async (req) => ({ meta: await metaAds.statusOf(req.ctx.companyId) }));
+  /** Conecta (o cambia) el permiso de Meta. Solo lectura de las cuentas publicitarias; el permiso se guarda cifrado y nunca se devuelve. */
+  app.put('/api/athena/meta', guard('admin'), async (req) => {
+    const b = parse(z.object({ token: z.string().trim().min(20).max(1000).regex(/^[A-Za-z0-9_|.-]+$/, 'El permiso de Meta es una sola línea de letras y números.') }), req.body);
+    try {
+      return { meta: await metaAds.connect(req.ctx.companyId, b.token, actor(req.ctx)) };
+    } catch (err) {
+      if (err instanceof metaAds.MetaError) throw badRequest(err.message, 'meta_rechazo');
+      throw err;
     }
-    return { ok: true, link, productId: target?.id ?? null, productName: target?.name ?? null, page: target ? (extra?.page ?? target.form_page) : '' };
+  });
+  app.patch('/api/athena/meta', guard('admin'), async (req) => {
+    const b = parse(z.object({ autoAssign: z.boolean() }), req.body);
+    await metaAds.setAutoAssign(req.ctx.companyId, b.autoAssign);
+    await auditBy(req.ctx, { action: 'athena.meta_ajuste', entityType: 'meta', entityId: req.ctx.companyId, summary: b.autoAssign ? 'Encendió que Athena asigne sola los anuncios nuevos' : 'Apagó que Athena asigne sola los anuncios nuevos' });
+    return { meta: await metaAds.statusOf(req.ctx.companyId) };
+  });
+  app.delete('/api/athena/meta', guard('admin'), async (req) => {
+    await metaAds.disconnect(req.ctx.companyId, actor(req.ctx));
+    return { ok: true };
+  });
+  /** Vuelve a leer los anuncios y revisa los que siguen sin producto. Corre en segundo plano: el avance se ve en el estado. */
+  app.post('/api/athena/meta/review', guard('admin', 'supervisor'), async (req) => {
+    const st = await metaAds.statusOf(req.ctx.companyId);
+    if (!st.connected) throw badRequest('Primero conecta Meta.', 'meta_sin_conectar');
+    if (st.reviewing) return { started: false, meta: st };
+    void metaAds.reviewAll(req.ctx.companyId).catch(() => undefined);
+    return { started: true, meta: await metaAds.statusOf(req.ctx.companyId) };
   });
 
   // ───────── Preguntas frecuentes ─────────

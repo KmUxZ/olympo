@@ -298,6 +298,60 @@ export async function looksLikeComplaint(model: string, turns: { who: 'cliente' 
   return m ? { complaint: true, reason: m[1].replace(/[«»"]/g, '').trim().slice(0, 160) || 'El cliente tiene un reclamo', usage } : { complaint: false, reason: '', usage };
 }
 
+const AD_MATCH_PROMPT = `Ordenas el catálogo de una tienda en línea de Colombia. Te paso un anuncio de Facebook o Instagram (la página que lo publica y su texto) y la lista de productos del catálogo. Decide de cuál producto es el anuncio. No le escribes a ningún cliente.
+
+Cómo decidir:
+- Fíjate en qué se vende (tipo de prenda o artículo, equipo, marca, para quién) y en los precios y combos del anuncio comparados con el precio y las ofertas de cada producto.
+- La página ayuda a desempatar: cada producto dice desde qué páginas se vende, aunque el nombre no sea idéntico (por ejemplo «Mega ofertas 24/7» es la página «Mega Ofertas»).
+- «alta» solo si el anuncio vende claramente ese producto y ningún otro de la lista encaja. Si dos productos podrían ser, si el precio no cuadra o si solo tienes la página, usa «media» o «baja».
+- Si el anuncio vende algo que no está en la lista, devuelve producto null y llena «nuevo»: un nombre corto del producto como lo llamaría la tienda, el precio en pesos de una unidad (o del combo más barato) sin puntos, y las ofertas por cantidad tal como las dice el anuncio. Si no hay texto del anuncio, «nuevo» va en null.
+
+Responde SOLO con un JSON en una línea, sin nada más:
+{"producto": <número del producto en la lista, o null>, "pagina": "<de las páginas de ese producto, la que corresponde al anuncio; vacío si no sabes>", "seguridad": "alta" | "media" | "baja", "nuevo": null | {"nombre": "...", "precio": 0, "ofertas": "..."}, "motivo": "<una frase corta>"}`;
+
+export interface AdMatch { product: number | null; page: string; confidence: 'alta' | 'media' | 'baja'; fresh: { name: string; price: number; offers: string } | null; reason: string }
+
+/** Lee lo que respondió la IA al buscar el producto de un anuncio. Lo que no se entienda queda como «baja» y sin producto. */
+export function parseAdMatch(said: string): AdMatch {
+  const empty: AdMatch = { product: null, page: '', confidence: 'baja', fresh: null, reason: '' };
+  const raw = /\{[\s\S]*\}/.exec(said)?.[0];
+  if (!raw) return { ...empty, reason: 'La IA no dio una respuesta clara.' };
+  let j: Record<string, unknown>;
+  try { j = JSON.parse(raw); } catch { return { ...empty, reason: 'La IA no dio una respuesta clara.' }; }
+  const n = Number(j.producto);
+  const conf = String(j.seguridad ?? '').toLowerCase();
+  const nuevo = j.nuevo && typeof j.nuevo === 'object' ? j.nuevo as Record<string, unknown> : null;
+  const freshName = nuevo ? String(nuevo.nombre ?? '').trim().slice(0, 120) : '';
+  return {
+    product: j.producto !== null && Number.isInteger(n) && n > 0 ? n : null,
+    page: String(j.pagina ?? '').trim().slice(0, 80),
+    confidence: conf === 'alta' || conf === 'media' ? conf : 'baja',
+    fresh: freshName.length >= 2 ? { name: freshName, price: Math.max(0, Math.min(100_000_000, Math.round(Number(String(nuevo!.precio ?? '').replace(/[^\d]/g, '')) || 0))), offers: String(nuevo!.ofertas ?? '').trim().slice(0, 600) } : null,
+    reason: String(j.motivo ?? '').trim().slice(0, 200),
+  };
+}
+
+/** ¿De cuál producto del catálogo es este anuncio? Lanza si la API falla. */
+export async function matchAdToProduct(
+  model: string,
+  ad: { pageName: string; text: string },
+  products: { name: string; price: number; offers: string; description: string; pages: string[]; draft: boolean }[],
+): Promise<AdMatch & { usage: { input: number; output: number; cached: number; write: number } }> {
+  client ??= new Anthropic({ timeout: AI_TIMEOUT_MS, maxRetries: 1 });
+  const list = products.map((p, i) => `${i + 1}. ${p.name}${p.draft ? ' (borrador, aún no se vende)' : ''} — ${money(p.price)}${p.offers ? ` · Ofertas: ${p.offers.replace(/\s+/g, ' ').slice(0, 300)}` : ''}${p.pages.length ? ` · Páginas: ${p.pages.join(', ')}` : ''}${p.description ? ` · ${p.description.replace(/\s+/g, ' ').slice(0, 200)}` : ''}`).join('\n');
+  const response = await client.beta.messages.create({
+    model,
+    max_tokens: 1500,
+    output_config: { effort: 'low' },
+    betas: ['server-side-fallback-2026-07-01'],
+    fallbacks: 'default',
+    system: [{ type: 'text', text: AD_MATCH_PROMPT, cache_control: { type: 'ephemeral' } }],
+    messages: [{ role: 'user', content: `<productos>\n${list || '(el catálogo está vacío)'}\n</productos>\n\n<anuncio>\nPágina: ${ad.pageName || 'no se sabe'}\nTexto: ${ad.text ? ad.text.slice(0, 2000) : '(no se pudo leer el texto del anuncio)'}\n</anuncio>\n\n¿De cuál producto es este anuncio?` }],
+  });
+  const usage = { input: response.usage.input_tokens, output: response.usage.output_tokens, cached: response.usage.cache_read_input_tokens ?? 0, write: response.usage.cache_creation_input_tokens ?? 0 };
+  return { ...parseAdMatch(response.content.map((b) => (b.type === 'text' ? b.text : '')).join(' ')), usage };
+}
+
 /**
  * A veces la IA escribe la respuesta, usa una herramienta y la vuelve a escribir casi igual: al cliente le llegaría dos veces.
  * De los párrafos que dicen lo mismo (mismas palabras, aunque cambie el orden) solo queda el último.

@@ -40,6 +40,9 @@ function testEnv(dataDir, extra = {}) {
     LOGIGHO_POLL_MS: '5000',
     PANCAKE_API_URL: 'http://127.0.0.1:4199/v1',
     ATHENA_FORMS_URL: 'http://127.0.0.1:4192',
+    // Meta imitado: ninguna prueba toca el Meta real.
+    META_GRAPH_URL: 'http://127.0.0.1:4194',
+    META_SHORTLINK_ORIGIN: 'http://127.0.0.1:4195',
     // En las pruebas la consulta automática va más espaciada, para que no se cruce con las que piden ellas.
     ATHENA_LIVE_POLL_MS: '15000',
     ...extra,

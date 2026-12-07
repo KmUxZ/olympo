@@ -7,6 +7,7 @@ import { decryptSecret } from '../core/secrets.ts';
 import * as pancake from '../hermes/pancake.ts';
 import { aiReady } from './brain.ts';
 import * as engine from './engine.ts';
+import * as metaAds from './meta-ads.ts';
 import { localParts } from '../core/time.ts';
 import { alertConfig } from './alerts.ts';
 
@@ -367,6 +368,8 @@ async function collectAds(s: ShadowRow, ch: pancake.Channel, externalId: string)
   for (const m of messages ?? []) {
     if (m.sender !== 'cliente' || !m.adLink || !m.at || m.at.getTime() < s.shadow_since.getTime()) continue;
     await sawAd(s.company_id, s.id, m.adLink, externalId, m.at);
+    // Con Meta conectado, el anuncio se revisa sin esperar: aquí no se le responde a nadie.
+    void metaAds.ensureAd(s.company_id, m.adLink, 0);
   }
   return null;
 }
@@ -457,6 +460,9 @@ async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string, ado
     if (j - i > 1) dated.splice(i, j - i, ...dated.slice(i, j).reverse());
     i = j;
   }
+  // Llegó por un anuncio que aún no tiene producto: con Meta conectado, se averigua cuál es antes de decidir y responder.
+  const lastAd = [...dated].reverse().find((m) => m.sender === 'cliente' && m.adLink)?.adLink;
+  if (lastAd) await metaAds.ensureAd(s.company_id, lastAd);
   let conv = (await db.query<engine.Conversation>(`SELECT * FROM athena_conversations WHERE company_id = $1 AND external_id = $2`, [s.company_id, externalId])).rows[0];
   const oldest = dated[0]?.at;
   // Lo que cuenta es la conversación de ahora: si hubo un silencio de más de un día, empieza de nuevo después de él.

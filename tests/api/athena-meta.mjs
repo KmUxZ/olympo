@@ -1,0 +1,212 @@
+// Anuncios desde Meta: con el permiso de leer las cuentas publicitarias, Athena sabe de qué producto es cada anuncio.
+// Usa un Meta imitado (4194), enlaces cortos imitados (4195), un Pancake imitado (4199) y una IA imitada (4200).
+// Uso: node athena-meta.mjs <credenciales>
+import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+const BASE = 'http://127.0.0.1:4100';
+const pass = /cuentas\): (\S+)/.exec(readFileSync(process.argv[2], 'utf8'))[1];
+let f = 0; const check = (n, c, x = '') => { console.log(`${c ? 'OK  ' : 'FAIL'} ${n} ${c ? '' : JSON.stringify(x).slice(0, 900)}`); if (!c) f++; };
+const call = async (m, p, c, b) => { const r = await fetch(BASE + p, { method: m, headers: { ...(m !== 'GET' && m !== 'DELETE' ? { 'content-type': 'application/json' } : {}), ...(c ? { cookie: c } : {}) }, body: m !== 'GET' && m !== 'DELETE' ? JSON.stringify(b ?? {}) : undefined }); return { status: r.status, json: await r.json().catch(() => ({})), cookie: r.headers.get('set-cookie')?.split(';')[0] }; };
+const login = async (who) => (await call('POST', '/api/auth/login', null, { email: `${who}@demo.olympo.test`, password: pass })).cookie;
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const until = async (fn, ms = 15000) => { const end = Date.now() + ms; while (Date.now() < end) { if (await fn()) return true; await wait(250); } return false; };
+
+// ── Meta imitado: dos cuentas publicitarias, con sus anuncios y las páginas que publican ──
+const GOOD = 'EAAprueba1234567890abcdefghij';
+let accepted = GOOD;
+const leaked = [];
+const creatives = {
+  111: [
+    { id: 'c1', body: '🔥 Combo 12 bóxers + 12 medias gratis por $99.900', title: 'Chatea con nosotros', effective_object_story_id: 'P1_122150809407477746' },
+    { id: 'c2', body: 'Polos del verde: 1 por $69.900, 2 por $89.900', title: 'Chatea con nosotros', effective_object_story_id: 'P2_122153628051477746' },
+    { id: 'c0', body: '', title: '', effective_object_story_id: 'P1_122100000000477746', object_story_spec: { page_id: 'P1', video_data: { message: 'Bóxers viejos' } } },
+  ],
+  222: [
+    { id: 'c3', body: 'Reloj inteligente resistente al agua a solo $79.900. 2 por $139.900', effective_object_story_id: 'P3_1154741510778127' },
+    { id: 'c5', body: 'Reloj inteligente: el más vendido, $79.900', effective_object_story_id: 'P3_1154741510778999' },
+  ],
+};
+const pagesOf = { 111: [{ id: 'P1', name: 'King Boxer Oficial' }, { id: 'P2', name: 'Verdolaga Sport' }], 222: [{ id: 'P3', name: 'Gadgets Store' }] };
+createServer((req, res) => {
+  const url = new URL(req.url, 'http://x');
+  const reply = (status, json) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(json)); };
+  if (url.searchParams.has('access_token')) leaked.push(url.pathname);
+  if (req.headers.authorization !== `Bearer ${accepted}`) return reply(400, { error: { message: 'Error validating access token', type: 'OAuthException', code: 190 } });
+  const path = url.pathname;
+  if (path === '/me') return reply(200, { id: '900', name: 'Dueño Prueba' });
+  if (path === '/me/adaccounts') return reply(200, { data: [{ account_id: '111', id: 'act_111' }, { account_id: '222', id: 'act_222' }] });
+  if (path === '/debug_token') return reply(200, { data: { expires_at: Math.floor(Date.now() / 1000) + 50 * 86400 } });
+  const m = /^\/act_(\d+)\/(adcreatives|promote_pages)$/.exec(path);
+  if (!m) return reply(404, { error: { message: 'no existe', code: 803 } });
+  if (m[2] === 'promote_pages') return reply(200, { data: pagesOf[m[1]] ?? [] });
+  // De a dos por página, para que se lea más de una.
+  const all = creatives[m[1]] ?? [];
+  const from = Number(url.searchParams.get('after') || 0);
+  const data = all.slice(from, from + 2);
+  return reply(200, { data, paging: from + 2 < all.length ? { cursors: { after: String(from + 2) }, next: 'https://graph.test/next' } : { cursors: { after: String(from + 2) } } });
+}).listen(4194, '127.0.0.1');
+
+// ── Enlaces cortos imitados: a qué publicación lleva cada uno ──
+const SHORT = {
+  boxer1: 'https://www.facebook.com/story.php?story_fbid=122150809401477746&id=61594332388056',
+  polo1: 'https://www.facebook.com/story.php?story_fbid=122153628045477746&id=61500000000002&post_id=61500000000002_122153628045477746',
+  reloj1: 'https://www.facebook.com/61500000000003/posts/1154741510778127/',
+  reloj2: 'https://www.facebook.com/story.php?story_fbid=1154741510778999&id=61500000000003',
+  perdido1: 'https://www.facebook.com/story.php?story_fbid=pfbid0abcdef&id=61599999999999',
+  boxer2: 'https://www.facebook.com/story.php?story_fbid=122150900001477746&id=61594332388056',
+};
+createServer((req, res) => {
+  const code = req.url.slice(1);
+  if (!SHORT[code]) { res.writeHead(404); return res.end(); }
+  res.writeHead(302, { location: SHORT[code] });
+  res.end();
+}).listen(4195, '127.0.0.1');
+
+// ── Pancake imitado, una página ──
+const PG = 'waba_meta', TOKEN = 'tok-meta-1234567890';
+const stamp = (d = new Date()) => d.toISOString().replace('Z', '000');
+const convs = {}; const updated = {}; const sent = []; let seq = 0;
+createServer((req, res) => {
+  const url = new URL(req.url, 'http://x');
+  const chunks = [];
+  req.on('data', (d) => chunks.push(d));
+  req.on('end', () => {
+    const reply = (status, json) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(json)); };
+    const m = /^\/(v1|v2)\/pages\/([^/]+)\/(users|upload_contents|conversations|conversations\/([^/]+)\/(messages|unread))$/.exec(url.pathname);
+    if (!m || m[2] !== PG || url.searchParams.get('page_access_token') !== TOKEN) return reply(401, { success: false });
+    if (m[3] === 'users') return reply(200, { success: true, users: [] });
+    if (m[3] === 'upload_contents') return reply(200, { success: true, id: 'content_1' });
+    if (m[3] === 'conversations') {
+      const since = Number(url.searchParams.get('since')) * 1000;
+      return reply(200, { success: true, conversations: Object.entries(updated).filter(([, at]) => at.getTime() >= since).map(([id, at]) => ({ id, type: 'INBOX', updated_at: stamp(at) })) });
+    }
+    const conv = decodeURIComponent(m[4]);
+    if (m[5] === 'unread') return reply(200, { success: true });
+    if (req.method === 'GET') return reply(200, { success: true, messages: convs[conv] ?? [] });
+    const body = JSON.parse(Buffer.concat(chunks).toString() || '{}');
+    const id = `out_${++seq}`;
+    sent.push({ conv, id, ...body });
+    (convs[conv] ??= []).unshift({ id: `eco_${seq}`, message: body.message ?? '(plantilla)', inserted_at: stamp(), from: { id: PG, admin_name: 'Public API' } });
+    updated[conv] = new Date();
+    reply(200, { success: true, id });
+  });
+}).listen(4199, '127.0.0.1');
+const write = (conv, message, code) => {
+  (convs[conv] ??= []).unshift({ id: `m_${++seq}`, message, attachments: code ? [{ type: 'ad_click', url: `https://fb.me/${code}` }] : undefined, inserted_at: stamp(), from: { id: 'cliente', name: 'Cliente' } });
+  updated[conv] = new Date();
+};
+
+// ── IA imitada: decide el producto de un anuncio por palabras, y responde los chats ──
+const seen = [];
+const matches = [];
+createServer((req, res) => {
+  let body = '';
+  req.on('data', (d) => (body += d));
+  req.on('end', () => {
+    const b = JSON.parse(body || '{}');
+    seen.push(b);
+    res.setHeader('content-type', 'application/json');
+    const out = (text) => res.end(JSON.stringify({ id: 'msg_test', type: 'message', role: 'assistant', model: 'claude-haiku-5-5', content: [{ type: 'text', text }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 100, output_tokens: 20 } }));
+    if (b.system?.[0]?.text?.startsWith('Ordenas el catálogo')) {
+      const asked = b.messages[0].content;
+      matches.push(asked);
+      const list = [...asked.matchAll(/^(\d+)\. (.+?) — /gm)].map((x) => ({ n: Number(x[1]), name: x[2] }));
+      const n = (name) => list.find((p) => p.name === name)?.n ?? null;
+      const text = /Texto: (.*)/.exec(asked)?.[1] ?? '';
+      if (/bóxers/i.test(text)) return out(`{"producto": ${n('Combo de bóxers')}, "pagina": "King Boxer", "seguridad": "alta", "nuevo": null, "motivo": "Combo de 12 bóxers con medias"}`);
+      if (/Polos/.test(text)) return out(`{"producto": ${n('Polo Nacional')}, "pagina": "", "seguridad": "media", "nuevo": null, "motivo": "Puede ser el polo o la camiseta"}`);
+      if (/Reloj/.test(text)) return out(n('Reloj inteligente') ? `{"producto": ${n('Reloj inteligente')}, "pagina": "", "seguridad": "alta", "nuevo": null, "motivo": "El reloj"}` : '{"producto": null, "pagina": "", "seguridad": "alta", "nuevo": {"nombre": "Reloj inteligente", "precio": 79900, "ofertas": "2 por $139.900"}, "motivo": "No está en el catálogo"}');
+      // Sin texto del anuncio, la IA arriesga con la página.
+      return out(`{"producto": ${n('Combo de bóxers')}, "pagina": "", "seguridad": "alta", "nuevo": null, "motivo": "Solo por la página"}`);
+    }
+    const said = b.messages.filter((x) => x.role === 'user' && typeof x.content === 'string' && !x.content.startsWith('<estado>')).at(-1)?.content ?? '';
+    out(`RESPUESTA a: ${said}`);
+  });
+}).listen(4200, '127.0.0.1');
+
+const adm = await login('admin'), sup = await login('supervisora');
+const poll = async () => { for (;;) { const j = (await call('POST', '/api/athena/shadow/poll', sup, {})).json; if (j.status !== 'ocupado') return j; await wait(400); } };
+const ads = async () => (await call('GET', '/api/athena/ads', sup)).json.ads;
+const adOf = async (code) => (await ads()).find((a) => a.link === `fb.me/${code}`);
+const meta = async () => (await call('GET', '/api/athena/meta', sup)).json.meta;
+await call('PUT', '/api/athena/settings', adm, { enabled: false, assistantName: 'Camila', businessAbout: 'Tienda.', tone: '', shippingPolicy: 'Todo el país.', paymentPolicy: 'Contraentrega.', extraRules: '', model: 'claude-haiku-5-5', createOrders: true });
+
+// ── Catálogo y una línea que solo lee anuncios ──
+const boxerId = (await call('POST', '/api/athena/products', sup, { name: 'Combo de bóxers', price: 99900, offers: '12 bóxers + 12 medias', formPage: 'King Boxer' })).json.id;
+const poloId = (await call('POST', '/api/athena/products', sup, { name: 'Polo Nacional', price: 69900, formPage: 'Verdolaga' })).json.id;
+await call('POST', '/api/athena/products', sup, { name: 'Camiseta Nacional', price: 99900, formPage: 'Verdolaga' });
+const line = (await call('POST', '/api/athena/lines', adm, { name: 'Tienda', pageId: PG, token: TOKEN, adsOnly: true })).json;
+check('la línea queda leyendo anuncios', line.adsOnly === true, line);
+await wait(1100);
+const chats = { boxer1: '573001000001', polo1: '573001000002', reloj1: '573001000003', reloj2: '573001000004', perdido1: '573001000005' };
+for (const [code, phone] of Object.entries(chats)) write(`${PG}_${phone}`, 'Hola, quiero información', code);
+await poll();
+check('sin Meta conectado, los anuncios quedan sin asignar y sin leer', (await ads()).length === 5 && (await ads()).every((a) => !a.productId && !a.info), await ads());
+
+// ── Conectar Meta ──
+let m = await meta();
+check('al empezar Meta no está conectado', m.connected === false, m);
+check('solo el administrador conecta Meta', (await call('PUT', '/api/athena/meta', sup, { token: GOOD })).status === 403);
+let r = await call('PUT', '/api/athena/meta', adm, { token: 'EAAotroTokenQueMetaNoAcepta123' });
+check('un permiso que Meta no acepta no se guarda', r.status === 400 && r.json.error?.code === 'meta_rechazo' && !(await meta()).connected, r.json);
+r = await call('PUT', '/api/athena/meta', adm, { token: GOOD });
+check('con un permiso bueno queda conectado, con sus cuentas y la fecha en que vence, sin devolver el permiso', r.status === 200 && r.json.meta.connected && r.json.meta.accounts === 2 && r.json.meta.userName === 'Dueño Prueba' && r.json.meta.expiresAt && !JSON.stringify(r.json).includes(GOOD), r.json);
+check('al conectar, revisa de una vez los anuncios que estaban sin producto', await until(async () => { const x = await meta(); return !x.reviewing && /Revisados/.test(x.status); }), await meta());
+m = await meta();
+check('lee los anuncios de todas las cuentas, pasando de página', m.ads === 5, m);
+check('el permiso va en la cabecera, nunca en la dirección', leaked.length === 0, leaked);
+
+// ── Lo que decidió con cada anuncio ──
+let a = await adOf('boxer1');
+check('un anuncio claro queda asignado solo, aunque su número no sea idéntico al del enlace', a.productId === boxerId && a.info.decision === 'auto' && a.page === 'King Boxer', a);
+check('y se ve qué dice el anuncio y desde qué página se publica, sin el «Chatea con nosotros»', a.info.pageName === 'King Boxer Oficial' && a.info.text.includes('12 bóxers') && !a.info.text.includes('Chatea'), a.info);
+a = await adOf('polo1');
+check('si duda, no lo asigna: deja la sugerencia', !a.productId && a.info.decision === 'sugerido' && a.info.product?.id === poloId && a.info.product.confidence === 'media' && a.info.pageName === 'Verdolaga Sport', a);
+const products = (await call('GET', '/api/athena/products', sup)).json.products;
+const drafts = products.filter((p) => p.name === 'Reloj inteligente');
+check('un anuncio de algo que no está en el catálogo crea un borrador apagado, con precio, ofertas y el texto del anuncio', drafts.length === 1 && !drafts[0].active && drafts[0].origin === 'anuncio' && drafts[0].price === 79900 && drafts[0].offers === '2 por $139.900' && drafts[0].description.includes('resistente al agua'), drafts);
+check('dos anuncios del mismo producto nuevo usan el mismo borrador', drafts[0]?.adLinks.includes('fb.me/reloj1') && drafts[0]?.adLinks.includes('fb.me/reloj2'), drafts[0]?.adLinks);
+check('el borrador se le muestra a quien revisa', (await adOf('reloj1')).info.decision === 'nuevo' && (await adOf('reloj1')).productId === drafts[0]?.id);
+a = await adOf('perdido1');
+check('un anuncio que no aparece en Meta no se asigna solo', !a.productId && a.info && a.info.decision !== 'auto', a);
+
+// ── Aceptar una sugerencia ──
+r = await call('PUT', '/api/athena/ads', sup, { link: 'fb.me/polo1', productId: poloId });
+a = await adOf('polo1');
+check('al aceptar la sugerencia queda asignado y la sugerencia se da por resuelta', r.status === 200 && a.productId === poloId && a.info.decision === 'manual', a);
+
+// ── En vivo: un anuncio que sale hoy se reconoce antes de responder ──
+await call('PUT', `/api/athena/lines/${line.id}`, adm, { adsOnly: false, enabled: true, liveEnabled: true });
+await wait(1100);
+creatives[111].unshift({ id: 'c4', body: 'NUEVO: 12 bóxers + 12 medias gratis, envío gratis', title: '', effective_object_story_id: 'P1_122150900007477746' });
+const C = `${PG}_573001000009`;
+const before = seen.length;
+write(C, 'hola', 'boxer2');
+await poll();
+const toC = sent.filter((x) => x.conv === C && String(x.message ?? '').startsWith('RESPUESTA'));
+const asked = seen.slice(before).find((b) => !b.system?.[0]?.text?.startsWith('Ordenas el catálogo'));
+check('Athena busca el anuncio nuevo en Meta y, antes de responder, ya sabe que es del combo de bóxers', toC.length === 1 && JSON.stringify(asked ?? {}).includes('Producto del anuncio por el que llegó el cliente: Combo de bóxers'), [toC, JSON.stringify(asked ?? {}).slice(0, 300)]);
+check('y el anuncio queda asignado', (await adOf('boxer2'))?.productId === boxerId, await adOf('boxer2'));
+check('a la IA le llega el catálogo con los borradores marcados', matches.some((x) => x.includes('Reloj inteligente (borrador, aún no se vende)')), matches.at(-1));
+
+// ── Solo sugerir ──
+check('solo el administrador cambia si asigna solo', (await call('PATCH', '/api/athena/meta', sup, { autoAssign: false })).status === 403);
+r = await call('PATCH', '/api/athena/meta', adm, { autoAssign: false });
+check('se puede dejar en «solo sugiere»', r.status === 200 && r.json.meta.autoAssign === false, r.json);
+
+// ── Meta deja de aceptar el permiso ──
+accepted = 'EAAotroPermiso000000000000000';
+r = await call('POST', '/api/athena/meta/review', sup, {});
+check('se puede pedir otra revisión', r.status === 200 && r.json.started === true, r.json);
+check('si Meta rechaza el permiso, queda marcado', await until(async () => { const x = await meta(); return x.failing && !x.reviewing; }), await meta());
+const h = (await call('GET', '/api/athena/health', sup)).json;
+check('y se avisa en la salud de Athena para que lo vuelvan a conectar', h.warnings.some((w) => w.includes('Meta dejó de aceptar el permiso')), h.warnings);
+
+// ── Desconectar ──
+check('solo el administrador desconecta', (await call('DELETE', '/api/athena/meta', sup)).status === 403);
+r = await call('DELETE', '/api/athena/meta', adm);
+check('al desconectar se borra el permiso, y lo ya asignado se queda', r.status === 200 && !(await meta()).connected && (await adOf('boxer1')).productId === boxerId, await meta());
+check('revisar sin Meta conectado no hace nada', (await call('POST', '/api/athena/meta/review', sup, {})).json.error?.code === 'meta_sin_conectar');
+
+console.log(f ? `\n${f} FALLARON` : '\nTODO OK');
+process.exit(f ? 1 : 0);

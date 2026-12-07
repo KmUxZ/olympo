@@ -100,6 +100,17 @@ export async function healthOf(companyId: string): Promise<Health> {
   }
   const warnings = lines.map((l) => l.problem);
   const alerts = lines.map((l) => ({ key: `linea:${l.id}`, text: l.problem }));
+  // El permiso de Meta para leer los anuncios: si Meta lo rechaza o está por vencer, los anuncios nuevos dejan de asignarse solos.
+  const meta = (await db.query<{ failing: boolean; days: number | null }>(`SELECT failing_since IS NOT NULL AS failing, extract(epoch FROM expires_at - now())::float / 86400 AS days FROM athena_meta WHERE company_id = $1`, [companyId])).rows[0];
+  if (meta?.failing) {
+    const text = 'Meta dejó de aceptar el permiso para leer los anuncios: los anuncios nuevos ya no se asignan solos. Vuelve a conectarlo en Catálogo y respuestas → Anuncios.';
+    warnings.push(text);
+    alerts.push({ key: 'meta:permiso', text });
+  } else if (meta?.days != null && meta.days <= 7) {
+    const text = `El permiso de Meta para leer los anuncios vence ${meta.days <= 1 ? 'en menos de un día' : `en ${Math.floor(meta.days)} días`}. Renuévalo en Catálogo y respuestas → Anuncios para que los anuncios nuevos se sigan asignando solos.`;
+    warnings.push(text);
+    alerts.push({ key: 'meta:vence', text });
+  }
   const money = (n: number) => `US$${n.toFixed(2)}`;
   const before = warnings.length;
   if (spend.overBudget) warnings.unshift(`Se alcanzó el límite de gasto de la IA de hoy (${money(spend.spendTodayUsd)} de ${money(spend.budgetUsd)}): Athena dejó de responder y pasa los chats a una persona hasta mañana. Puedes subir el límite en Ajustes de Athena → Ventas y pedidos.`);

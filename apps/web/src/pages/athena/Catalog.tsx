@@ -1,11 +1,15 @@
 // Athena · lo que Athena sabe: catálogo de productos y preguntas frecuentes. No responde nada que no esté aquí o en los ajustes.
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, useApi } from '../../lib/api';
+import { useAuth } from '../../auth';
 import { Badge, Empty, ErrorNote, Field, FormModal, Loading, PageHero } from '../../components/ui';
 
-interface Product { id: string; name: string; description: string; price: number; offers: string; category: string; active: boolean; images: string[]; videos?: string[]; adLinks: string[]; formPage: string; extraPages?: { page: string; links: string[] }[]; welcomeMessage: string }
+interface Product { id: string; name: string; description: string; price: number; offers: string; category: string; active: boolean; images: string[]; videos?: string[]; adLinks: string[]; formPage: string; extraPages?: { page: string; links: string[] }[]; welcomeMessage: string; origin?: string }
 interface LineOption { id: string; name: string; pageId: string; formPages: string[] }
-interface Ad { link: string; chats: number; sales: number; lastAt: string; lineName: string | null; lines?: { name: string; chats: number }[]; productId: string | null; productName: string | null; page: string }
+/** Lo que se leyó del anuncio en Meta y lo que Athena decidió con él. */
+interface AdInfo { pageName: string; text: string; status: string; decision: string; reason: string; product: { id: string; name: string; page: string; confidence: string } | null }
+interface Ad { link: string; chats: number; sales: number; lastAt: string; lineName: string | null; lines?: { name: string; chats: number }[]; productId: string | null; productName: string | null; page: string; info?: AdInfo | null }
+interface MetaStatus { connected: boolean; userName: string; accounts: number; expiresAt: string | null; autoAssign: boolean; status: string; failing: boolean; syncedAt: string | null; ads: number; reviewing: boolean }
 interface Faq { id: string; question: string; answer: string; active: boolean }
 const money = (n: number) => `$${n.toLocaleString('es-CO')}`;
 
@@ -28,6 +32,7 @@ export function AthenaCatalog() {
   const [adProduct, setAdProduct] = useState('');
   const [adPage, setAdPage] = useState('');
   const allAds = ads.data?.ads ?? [];
+  const suggested = allAds.filter((a) => !a.productId && a.info?.decision === 'sugerido' && a.info.product).length;
   const adLinesOf = (a: Ad) => (a.lines?.length ? a.lines.map((l) => l.name) : a.lineName ? [a.lineName] : []);
   const adLineNames = [...new Set(allAds.flatMap(adLinesOf))].sort((x, y) => x.localeCompare(y));
   const adPageNames = [...new Set(allAds.map((a) => a.page).filter(Boolean))].sort((x, y) => x.localeCompare(y));
@@ -94,7 +99,7 @@ export function AthenaCatalog() {
               <tbody>
                 {list.map((p) => (
                   <tr key={p.id}>
-                    <td style={{ maxWidth: 380 }}><strong>{p.name}</strong><span className="sub">{p.description || 'Sin descripción'}</span><span className="sub">{p.images.length ? `${p.images.length} foto${p.images.length === 1 ? '' : 's'}` : 'Sin fotos'}{p.videos?.length ? ` · ${p.videos.length} video${p.videos.length === 1 ? '' : 's'}` : ''}{p.adLinks?.length ? ` · ${p.adLinks.length} anuncio${p.adLinks.length === 1 ? '' : 's'}` : ''}</span>{pagesOf(p).length > 0 && <span className="sub">{pagesOf(p).length > 1 ? `Páginas: ${pagesOf(p).join(', ')} (principal: ${p.formPage || 'la general'})` : `Página: ${pagesOf(p)[0]}`}</span>}{p.welcomeMessage && <span className="sub">Con bienvenida propia</span>}{lines.length > 0 && p.active && (linesOf(p).length
+                    <td style={{ maxWidth: 380 }}><strong>{p.name}</strong>{p.origin === 'anuncio' && !p.active && <> <Badge tone="warn">Borrador de un anuncio</Badge><span className="sub" style={{ color: 'var(--color-warn, #b45309)' }}>Athena lo creó porque llegó un anuncio de algo que no estaba en el catálogo. Revisa el nombre, el precio, las ofertas y las fotos, y enciéndelo.</span></>}<span className="sub">{p.description || 'Sin descripción'}</span><span className="sub">{p.images.length ? `${p.images.length} foto${p.images.length === 1 ? '' : 's'}` : 'Sin fotos'}{p.videos?.length ? ` · ${p.videos.length} video${p.videos.length === 1 ? '' : 's'}` : ''}{p.adLinks?.length ? ` · ${p.adLinks.length} anuncio${p.adLinks.length === 1 ? '' : 's'}` : ''}</span>{pagesOf(p).length > 0 && <span className="sub">{pagesOf(p).length > 1 ? `Páginas: ${pagesOf(p).join(', ')} (principal: ${p.formPage || 'la general'})` : `Página: ${pagesOf(p)[0]}`}</span>}{p.welcomeMessage && <span className="sub">Con bienvenida propia</span>}{lines.length > 0 && p.active && (linesOf(p).length
                       ? <span className="sub">Sale en: {linesOf(p).join(', ')}</span>
                       : <span className="sub" style={{ color: 'var(--color-warn, #b45309)' }}>{pagesOf(p).length ? 'Ninguna línea atiende esta página: no se está ofreciendo' : 'Sin página: no se está ofreciendo en ninguna línea'}</span>)}</td>
                     <td className="nowrap">{money(p.price)}</td>
@@ -116,11 +121,12 @@ export function AthenaCatalog() {
       </div>
 
       <div className="card">
-        <div className="card-head"><h3>Anuncios</h3><span className="small muted">{ads.data ? `${ads.data.ads.filter((a) => !a.productId).length} sin asignar` : ''}</span></div>
+        <div className="card-head"><h3>Anuncios</h3><span className="small muted">{ads.data ? `${ads.data.ads.filter((a) => !a.productId).length} sin asignar${suggested ? ` · ${suggested} con sugerencia` : ''}` : ''}</span></div>
         <p className="small muted" style={{ margin: '0 16px 12px' }}>
           Cuando un cliente escribe desde un anuncio de Meta, Athena guarda de cuál vino. Dile aquí de qué producto es cada anuncio y, desde el siguiente chat, arranca con ese producto aunque el cliente solo diga «hola».
           Abre el enlace para ver cuál anuncio es.
         </p>
+        <MetaPanel onReviewed={async () => { await Promise.all([ads.reload(), products.reload()]); }} />
         {allAds.length > 0 && (
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', margin: '0 16px 12px' }}>
             <input aria-label="Buscar anuncio" placeholder="Buscar por enlace" value={adSearch} onChange={(e) => setAdSearch(e.target.value)} style={{ maxWidth: 220 }} />
@@ -148,7 +154,11 @@ export function AthenaCatalog() {
               <tbody>
                 {shownAds.map((a) => (
                   <tr key={a.link}>
-                    <td><a href={`https://${a.link}`} target="_blank" rel="noreferrer noopener">{a.link}</a></td>
+                    <td style={{ maxWidth: 320 }}>
+                      <a href={`https://${a.link}`} target="_blank" rel="noreferrer noopener">{a.link}</a>
+                      {a.info?.pageName && <span className="sub"><strong>{a.info.pageName}</strong></span>}
+                      {a.info?.text && <span className="sub" title={a.info.text} style={{ display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{a.info.text}</span>}
+                    </td>
                     <td>{(a.lines?.length ?? 0) > 1 ? a.lines!.map((l) => <span key={l.name} style={{ display: 'block' }}>{l.name} ({l.chats})</span>) : (a.lineName || <span className="muted">—</span>)}</td>
                     <td>{a.chats}</td>
                     <td>{a.sales || <span className="muted">—</span>}</td>
@@ -156,8 +166,9 @@ export function AthenaCatalog() {
                     <td>
                       <select aria-label={`Producto del anuncio ${a.link}`} value={a.productId ?? ''} onChange={(e) => void assignAd(a.link, e.target.value)} style={a.productId ? undefined : { borderColor: 'var(--color-danger)' }}>
                         <option value="">Sin asignar</option>
-                        {list.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                        {list.map((p) => <option key={p.id} value={p.id}>{p.name}{p.origin === 'anuncio' && !p.active ? ' (borrador)' : ''}</option>)}
                       </select>
+                      <AdNote ad={a} onAccept={(id, page) => void assignAd(a.link, id, page)} />
                     </td>
                     <td>{(() => {
                       // Solo hay que elegir página cuando el producto se vende desde varias.
@@ -203,6 +214,115 @@ export function AthenaCatalog() {
       {product && <ProductModal product={product === 'new' ? null : product} onClose={() => setProduct(null)} onSaved={async () => { setProduct(null); await products.reload(); }} onChanged={async () => { await products.reload(); }} />}
       {faq && <FaqModal faq={faq === 'new' ? null : faq} onClose={() => setFaq(null)} onSaved={async () => { setFaq(null); await faqs.reload(); }} />}
     </>
+  );
+}
+
+/** Debajo del producto de un anuncio: qué hizo Athena con él, o su sugerencia para aceptar con un clic. */
+function AdNote({ ad, onAccept }: { ad: Ad; onAccept: (productId: string, page: string) => void }) {
+  const i = ad.info;
+  if (!i) return null;
+  const confidence: Record<string, string> = { alta: 'muy probable', media: 'probable', baja: 'poco seguro' };
+  if (ad.productId && i.decision === 'auto' && i.product?.id === ad.productId) return <span className="sub" title={i.reason}>Lo asignó Athena por el texto del anuncio</span>;
+  if (ad.productId && i.decision === 'nuevo' && i.product?.id === ad.productId) return <span className="sub" style={{ color: 'var(--color-warn, #b45309)' }} title={i.reason}>Producto nuevo: Athena creó un borrador apagado. Revísalo en Productos.</span>;
+  if (ad.productId) return null;
+  if (i.decision === 'sugerido' && i.product) {
+    return (
+      <span className="sub" title={i.reason}>
+        Sugerencia: <strong>{i.product.name}</strong> ({confidence[i.product.confidence] ?? i.product.confidence}){' '}
+        <button className="btn sm" onClick={() => onAccept(i.product!.id, i.product!.page)}>Aceptar</button>
+        {i.reason && <span style={{ display: 'block' }}>{i.reason}</span>}
+      </span>
+    );
+  }
+  return i.reason ? <span className="sub muted">{i.reason}</span> : null;
+}
+
+/** Conexión con Meta: con ella Athena lee el texto y la página de cada anuncio y decide sola de qué producto es. */
+function MetaPanel({ onReviewed }: { onReviewed: () => Promise<void> }) {
+  const { me } = useAuth();
+  const isAdmin = me?.user.role === 'admin';
+  const meta = useApi<{ meta: MetaStatus }>('/api/athena/meta', 6000);
+  const m = meta.data?.meta;
+  const [connecting, setConnecting] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // Cuando termina una revisión, se recargan los anuncios y los productos para ver lo que asignó.
+  const wasReviewing = useRef(false);
+  useEffect(() => {
+    if (wasReviewing.current && m && !m.reviewing) void onReviewed();
+    wasReviewing.current = Boolean(m?.reviewing);
+  }, [m?.reviewing]); // eslint-disable-line react-hooks/exhaustive-deps
+  async function run(fn: () => Promise<unknown>) {
+    setBusy(true);
+    setError(null);
+    try {
+      await fn();
+      await meta.reload();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  if (!m) return null;
+  const date = (d: string) => new Date(d).toLocaleDateString('es-CO', { day: 'numeric', month: 'short', year: 'numeric' });
+  return (
+    <div style={{ margin: '0 16px 12px' }}>
+      <ErrorNote error={error} />
+      {!m.connected ? (
+        <div className="alert" role="note" style={{ margin: 0 }}>
+          <strong>Que Athena asigne sola los anuncios nuevos.</strong> Conecta Meta y Athena lee el texto y la página de cada anuncio para saber de qué producto es.
+          Si está segura, lo asigna; si duda, te deja una sugerencia; y si es un producto que no está en el catálogo, crea un borrador apagado para que lo revises. Solo lee: no cambia nada en tus anuncios.
+          <div className="actions" style={{ marginTop: 8 }}>
+            {isAdmin ? <button className="btn primary sm" onClick={() => setConnecting(true)}>Conectar Meta</button> : <span className="small muted">Pídele al administrador que conecte Meta.</span>}
+          </div>
+        </div>
+      ) : (
+        <div className={`alert ${m.failing ? 'danger' : ''}`} role="status" style={{ margin: 0 }}>
+          <div>
+            <strong>{m.failing ? 'Meta dejó de aceptar el permiso.' : 'Meta conectado.'}</strong>{' '}
+            {m.userName && `A nombre de ${m.userName} · `}{m.accounts} cuenta(s) publicitaria(s) · {m.ads.toLocaleString('es-CO')} anuncio(s) leídos
+            {m.expiresAt && ` · el permiso vence el ${date(m.expiresAt)}`}
+          </div>
+          {m.status && <div className="small muted">{m.status}</div>}
+          <div className="actions" style={{ marginTop: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            <button className="btn sm" disabled={busy || m.reviewing || m.failing} onClick={() => void run(() => api('POST', '/api/athena/meta/review'))}>{m.reviewing ? 'Revisando…' : 'Revisar los anuncios sin producto'}</button>
+            {isAdmin && (
+              <label className="switch" title="Con esto apagado, Athena solo deja sugerencias: no asigna ni crea borradores.">
+                <input type="checkbox" role="switch" checked={m.autoAssign} disabled={busy} onChange={(e) => void run(() => api('PATCH', '/api/athena/meta', { autoAssign: e.target.checked }))} aria-label="Athena asigna sola los anuncios nuevos" />
+                <span className="switch-track" aria-hidden="true" />
+                <span className="switch-label">{m.autoAssign ? 'Asigna sola los anuncios nuevos' : 'Solo sugiere'}</span>
+              </label>
+            )}
+            {isAdmin && <button className="btn sm ghost" disabled={busy} onClick={() => setConnecting(true)}>{m.failing ? 'Volver a conectar' : 'Cambiar el permiso'}</button>}
+            {isAdmin && <button className="btn sm ghost" disabled={busy} onClick={() => window.confirm('¿Desconectar Meta? Los anuncios nuevos dejarán de asignarse solos. Lo que ya se asignó se queda.') && void run(() => api('DELETE', '/api/athena/meta'))}>Desconectar</button>}
+          </div>
+        </div>
+      )}
+      {connecting && <MetaConnectModal onClose={() => setConnecting(false)} onSaved={async () => { setConnecting(false); await meta.reload(); }} />}
+    </div>
+  );
+}
+
+function MetaConnectModal({ onClose, onSaved }: { onClose: () => void; onSaved: () => Promise<void> }) {
+  const [token, setToken] = useState('');
+  async function save() {
+    await api('PUT', '/api/athena/meta', { token: token.trim() });
+    await onSaved();
+  }
+  return (
+    <FormModal title="Conectar Meta" submitLabel="Conectar" onClose={onClose} onSubmit={save} wide>
+      <p className="small">Athena necesita permiso para <strong>leer</strong> tus anuncios (el texto y la página). No puede crear, pausar ni cambiar nada. Se hace una vez, con el Facebook que administra tus cuentas publicitarias:</p>
+      <ol className="small" style={{ paddingLeft: 20, lineHeight: 1.6 }}>
+        <li>Entra a <a href="https://developers.facebook.com/apps" target="_blank" rel="noreferrer noopener">developers.facebook.com/apps</a> y toca <strong>Crear app</strong>. Elige <strong>Otro</strong> y luego <strong>Empresa</strong>. Nómbrala, por ejemplo, «OLYMPO».</li>
+        <li>Abre el <a href="https://developers.facebook.com/tools/explorer/" target="_blank" rel="noreferrer noopener">Explorador de la API Graph</a>. Arriba a la derecha elige tu app. En <strong>Permisos</strong> agrega <strong>ads_read</strong>. Toca <strong>Generate Access Token</strong> y, cuando Facebook pregunte, marca <strong>todas</strong> tus cuentas publicitarias.</li>
+        <li>Para que dure 60 días: toca el ícono <strong>ⓘ</strong> al lado del token → <strong>Abrir en la herramienta del token de acceso</strong> → <strong>Ampliar el token de acceso</strong>. Copia el token largo que aparece abajo.</li>
+        <li>Pégalo aquí. Hermes lo guarda cifrado y te avisa una semana antes de que venza.</li>
+      </ol>
+      <Field label="Token de Meta" hint="Empieza por EAA. No lo compartas con nadie más: es como una llave para leer tus anuncios.">
+        <textarea required rows={3} value={token} onChange={(e) => setToken(e.target.value)} autoComplete="off" spellCheck={false} className="mono" />
+      </Field>
+    </FormModal>
   );
 }
 
