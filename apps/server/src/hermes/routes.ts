@@ -11,7 +11,7 @@ import { db } from '../db/db.ts';
 import { auditBy, badRequest, forbidden, guard, HttpError, notFound, parse } from '../core/http.ts';
 import type { Ctx } from '../core/http.ts';
 import * as bot from './bot.ts';
-import { storeByName, validDocument, type LogighoConfig } from './logigho.ts';
+import { CARRIER_NAMES, carrierCode, storeByName, validDocument, type LogighoConfig } from './logigho.ts';
 import { checkAddress, checkContact, composeAddress, summarizeHistory } from './address.ts';
 
 /** Historial de pedidos de un teléfono en la empresa: sirve para estimar el riesgo de devolución. */
@@ -53,7 +53,7 @@ const ORDER_COLUMNS = `o.id, o.code, o.customer_name AS "customerName", o.phone,
   o.status, o.awaiting, o.attention, o.attention_reason AS "attentionReason", o.seller_user_id AS "sellerUserId", u.name AS "sellerName",
   o.source, o.external_ref AS "externalRef", o.operator_id AS "operatorId", o.operator_ref AS "operatorRef",
   (SELECT op.name FROM hermes_operators op WHERE op.id = o.operator_id) AS "operatorName", o.carrier, o.tracking_number AS "trackingNumber", o.tracking_url AS "trackingUrl",
-  o.customer_document AS "customerDocument", o.store_name AS "storeName", o.guide_state AS "guideState", o.guide_error AS "guideError", (SELECT op.driver FROM hermes_operators op WHERE op.id = o.operator_id) AS "operatorDriver",
+  o.customer_document AS "customerDocument", o.store_name AS "storeName", o.wanted_carrier AS "wantedCarrier", o.guide_state AS "guideState", o.guide_error AS "guideError", (SELECT op.driver FROM hermes_operators op WHERE op.id = o.operator_id) AS "operatorDriver",
   o.address_check AS "addressCheck", o.customer_risk AS "customerRisk",
   o.bot_paused AS "botPaused", o.taken_by AS "takenBy", o.attention_at AS "attentionAt",
   o.review_tag AS "reviewTag", o.review_note AS "reviewNote", o.review_by AS "reviewBy", o.review_at AS "reviewAt",
@@ -184,6 +184,8 @@ const importRow = z.object({
   operator: z.string().max(2000).default(''),
   /** Línea o tienda del pedido, como viene en la hoja. */
   store: z.string().max(2000).default(''),
+  /** Transportadora con que debe salir (Interrapidísimo, Envía…), como viene en la hoja. */
+  carrier: z.string().max(200).default(''),
   /** De qué plataforma es la hoja, si se reconoce por sus columnas: el pedido sale por el operador de esa plataforma. */
   platform: z.enum(['', 'hoko', 'logigho']).default(''),
 });
@@ -218,6 +220,10 @@ async function rowToOrder(ctx: Ctx, row: z.infer<typeof importRow>, sellers: { i
   if (store && storeOp?.driver === 'logigho' && storeOp.api_config && !storeByName(storeOp.api_config, store)) {
     warnings.push(`La línea «${store}» no coincide con ninguna tienda de LogiGho: al generar la guía tendrás que elegirla a mano.`);
   }
+  // Se guarda el código de LogiGho; si la hoja trae otra cosa, el texto tal cual, para que la guía pida elegirla.
+  const carrierText = row.carrier.replace(/\s+/g, ' ').trim().slice(0, 40);
+  const carrier = carrierCode(carrierText) || carrierText;
+  if (carrierText && !carrierCode(carrierText)) warnings.push(`No se reconoce la transportadora «${carrierText}»: al generar la guía tendrás que elegirla a mano.`);
   // Una celda más larga de lo que cabe no tumba el lote: se recorta y se avisa en esa fila.
   const LIMITS: [keyof typeof row, number, string][] = [['customerName', 120, 'El nombre'], ['address', 300, 'La dirección'], ['neighborhood', 80, 'El barrio'], ['city', 80, 'La ciudad'], ['products', 400, 'El texto de productos'], ['notes', 300, 'Las indicaciones'], ['externalRef', 120, 'La referencia']];
   row = { ...row };
@@ -249,17 +255,17 @@ async function rowToOrder(ctx: Ctx, row: z.infer<typeof importRow>, sellers: { i
       const f = field[String(issue.path[0])];
       if (f && !errors.some((e) => e.includes(f.split(' ')[1]))) errors.push(`Revisa ${f}.`);
     }
-    return { order: null, pre: null, errors: errors.length ? errors : ['Datos no válidos.'], warnings, document, operatorId, store };
+    return { order: null, pre: null, errors: errors.length ? errors : ['Datos no válidos.'], warnings, document, operatorId, store, carrier };
   }
   const pre = await inspectOrder(ctx, parsed.data, { lenientAddress: true });
-  return { order: parsed.data, pre, errors: [...errors, ...pre.errors], warnings: [...warnings, ...pre.warnings], document, operatorId, store };
+  return { order: parsed.data, pre, errors: [...errors, ...pre.errors], warnings: [...warnings, ...pre.warnings], document, operatorId, store, carrier };
 }
 
 export function hermesRoutes(app: FastifyInstance): void {
   // ───────── Pedidos ─────────
   app.get('/api/hermes/orders', guard(), async (req) => {
     const q = parse(
-      z.object({ status: z.enum(STATUSES).optional(), attention: z.enum(['1']).optional(), operator: z.uuid().or(z.literal('ninguno')).optional(), q: z.string().trim().max(80).optional(), limit: z.coerce.number().int().min(1).max(300).default(150) }),
+      z.object({ status: z.enum(STATUSES).optional(), attention: z.enum(['1']).optional(), operator: z.uuid().or(z.literal('ninguno')).optional(), store: z.string().trim().max(80).optional(), carrier: z.string().trim().max(40).optional(), q: z.string().trim().max(80).optional(), limit: z.coerce.number().int().min(1).max(300).default(150) }),
       req.query,
     );
     if (req.ctx.role === 'seller') {
@@ -289,6 +295,15 @@ export function hermesRoutes(app: FastifyInstance): void {
       params.push(q.operator);
       where += ` AND o.operator_id = $${params.length}`;
     }
+    // Línea y transportadora de la hoja importada: para ver y elegir cada grupo por aparte.
+    if (q.store) {
+      params.push(q.store);
+      where += ` AND o.store_name = $${params.length}`;
+    }
+    if (q.carrier) {
+      params.push(q.carrier);
+      where += ` AND o.wanted_carrier = $${params.length}`;
+    }
     if (q.q) {
       params.push(`%${q.q.toLowerCase()}%`);
       where += ` AND (lower(o.customer_name) LIKE $${params.length} OR o.phone LIKE $${params.length} OR lower(o.code) LIKE $${params.length} OR o.tracking_number LIKE $${params.length})`;
@@ -305,7 +320,15 @@ export function hermesRoutes(app: FastifyInstance): void {
       `SELECT o.status, count(*)::int AS n, (count(*) FILTER (WHERE o.attention))::int AS attention FROM hermes_orders o WHERE o.company_id = $1 ${scope} GROUP BY o.status`,
       countParams,
     );
-    return { orders: rows, counts: counts.rows };
+    // Líneas y transportadoras que hay en los pedidos sin despachar: son las opciones de los filtros.
+    const groups = await db.query<{ store_name: string; wanted_carrier: string }>(
+      `SELECT DISTINCT o.store_name, o.wanted_carrier FROM hermes_orders o WHERE o.company_id = $1 ${scope}
+          AND o.status IN ('por_confirmar', 'confirmado') AND (o.store_name <> '' OR o.wanted_carrier <> '') LIMIT 200`,
+      countParams,
+    );
+    const stores = [...new Set(groups.rows.map((g) => g.store_name).filter(Boolean))].sort();
+    const carriers = [...new Set(groups.rows.map((g) => g.wanted_carrier).filter(Boolean))].sort().map((c) => ({ value: c, label: CARRIER_NAMES[c] ?? c }));
+    return { orders: rows, counts: counts.rows, filters: { stores, carriers } };
   });
 
   /**
@@ -510,7 +533,7 @@ export function hermesRoutes(app: FastifyInstance): void {
         if (seen.has(phone)) r.warnings.push(`El teléfono se repite en la fila ${seen.get(phone)! + 1} de este archivo.`);
         else seen.set(phone, index);
       }
-      out.push({ index, ok: r.errors.length === 0, errors: r.errors, warnings: r.warnings, order: r.order, pre: r.pre, document: r.document, operatorId: r.operatorId, store: r.store, operatorName: operators.find((op) => op.id === r.operatorId)?.name ?? '', storeName: r.store, customerName: row.customerName, phone, city: r.pre?.addressCheck.city?.name ?? row.city, address: r.pre?.fullAddress ?? row.address });
+      out.push({ index, ok: r.errors.length === 0, errors: r.errors, warnings: r.warnings, order: r.order, pre: r.pre, document: r.document, operatorId: r.operatorId, store: r.store, carrier: r.carrier, carrierName: CARRIER_NAMES[r.carrier] ?? r.carrier, operatorName: operators.find((op) => op.id === r.operatorId)?.name ?? '', storeName: r.store, customerName: row.customerName, phone, city: r.pre?.addressCheck.city?.name ?? row.city, address: r.pre?.fullAddress ?? row.address });
     }
     return out;
   }
@@ -528,7 +551,7 @@ export function hermesRoutes(app: FastifyInstance): void {
   app.post('/api/hermes/import/preview', guard('admin', 'supervisor'), async (req) => {
     const b = parse(importBody, req.body);
     const rows = await inspectRows(req.ctx, b.rows);
-    return { total: rows.length, valid: rows.filter((r) => r.ok).length, rows: rows.map(({ order: _o, pre: _p, document: _d, operatorId: _op, store: _s, ...r }) => r) };
+    return { total: rows.length, valid: rows.filter((r) => r.ok).length, rows: rows.map(({ order: _o, pre: _p, document: _d, operatorId: _op, store: _s, carrier: _c, ...r }) => r) };
   });
 
   /** Crea los pedidos válidos del lote. Las filas con errores se omiten y se devuelven para corregirlas. */
@@ -549,7 +572,7 @@ export function hermesRoutes(app: FastifyInstance): void {
         continue;
       }
       const res = await createOrder(req.ctx, r.order, pre, 'importacion');
-      if (r.document || r.operatorId || r.store) await db.query(`UPDATE hermes_orders SET customer_document = $2, operator_id = $3, store_name = $4 WHERE id = $1`, [res.id, r.document, r.operatorId, r.store]);
+      if (r.document || r.operatorId || r.store || r.carrier) await db.query(`UPDATE hermes_orders SET customer_document = $2, operator_id = $3, store_name = $4, wanted_carrier = $5 WHERE id = $1`, [res.id, r.document, r.operatorId, r.store, r.carrier]);
       created.push({ index: r.index, code: res.code });
     }
     await auditBy(req.ctx, { action: 'hermes.importacion', entityType: 'empresa', entityId: req.ctx.companyId, summary: `Importó ${created.length} pedidos (${skipped.length} omitidos)`, metadata: { creados: created.length, omitidos: skipped.length } });

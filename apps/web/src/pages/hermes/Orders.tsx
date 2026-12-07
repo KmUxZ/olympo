@@ -6,11 +6,12 @@ import { Badge, Empty, ErrorNote, Field, FormModal, Freshness, Loading, PageHero
 import { itemsLabel, money, OrderDetailModal, ORDER_STATUS, ValidationBox } from './shared';
 import type { Validation } from './shared';
 import { ImportModal } from './Import';
+import { carrierLabel } from './sheet';
 import { MyOrders } from './MyOrders';
 import { LogighoGuidesModal } from './Operators';
 import type { OperatorList } from './Operators';
 
-interface Order { id: string; code: string; customerName: string; phone: string; city: string; items: { name: string; qty: number; free?: boolean }[]; total: number; payment: string; status: string; attention: boolean; attentionReason: string; addressCheck: { level: string } | null; customerRisk: string; sellerName: string | null; carrier: string; trackingNumber: string; operatorId: string | null; operatorName: string | null; createdAt: string; address: string; customerDocument?: string; guideState?: string; storeName?: string }
+interface Order { id: string; code: string; customerName: string; phone: string; city: string; items: { name: string; qty: number; free?: boolean }[]; total: number; payment: string; status: string; attention: boolean; attentionReason: string; addressCheck: { level: string } | null; customerRisk: string; sellerName: string | null; carrier: string; trackingNumber: string; operatorId: string | null; operatorName: string | null; createdAt: string; address: string; customerDocument?: string; guideState?: string; storeName?: string; wantedCarrier?: string }
 
 const TABS: [string, string][] = [['', 'Todos'], ['atencion', 'Por atender'], ['por_confirmar', 'Por confirmar'], ['confirmado', 'Por despachar'], ['despachado', 'Despachados'], ['en_reparto', 'En reparto'], ['novedad', 'Con novedad'], ['entregado', 'Entregados'], ['devuelto', 'Devueltos'], ['cancelado', 'Cancelados']];
 
@@ -29,6 +30,8 @@ function ManageOrders() {
   const [importing, setImporting] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [operator, setOperator] = useState('');
+  const [line, setLine] = useState('');
+  const [carrier, setCarrier] = useState('');
   const [chosen, setChosen] = useState<string[]>([]);
   const [target, setTarget] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -40,9 +43,16 @@ function ManageOrders() {
     else if (tab) q.set('status', tab);
     if (search.trim()) q.set('q', search.trim());
     if (operator) q.set('operator', operator);
+    if (line) q.set('store', line);
+    if (carrier) q.set('carrier', carrier);
     return `/api/hermes/orders?${q}`;
-  }, [tab, search, operator]);
-  const list = useApi<{ orders: Order[]; counts: { status: string; n: number; attention: number }[] }>(path, 15_000);
+  }, [tab, search, operator, line, carrier]);
+  const list = useApi<{ orders: Order[]; counts: { status: string; n: number; attention: number }[]; filters?: { stores: string[]; carriers: { value: string; label: string }[] } }>(path, 15_000);
+  // Opciones de los botones: las que hay en pedidos sin despachar, y la elegida aunque ya no quede ninguno.
+  const carrierOptions = [...(list.data?.filters?.carriers ?? [])];
+  if (carrier && !carrierOptions.some((c) => c.value === carrier)) carrierOptions.push({ value: carrier, label: carrierLabel(carrier) });
+  const lineOptions = [...(list.data?.filters?.stores ?? [])];
+  if (line && !lineOptions.includes(line)) lineOptions.push(line);
   const count = (...statuses: string[]) => (list.data?.counts ?? []).filter((c) => statuses.includes(c.status)).reduce((n, c) => n + c.n, 0);
   const attention = (list.data?.counts ?? []).reduce((n, c) => n + c.attention, 0);
   // El operador solo se puede cambiar mientras el pedido no ha salido.
@@ -107,6 +117,26 @@ function ManageOrders() {
           </select>
         )}
       </div>
+      {(carrierOptions.length > 0 || lineOptions.length > 0) && (
+        <div className="row" style={{ flexWrap: 'wrap', gap: 16 }}>
+          {carrierOptions.length > 0 && (
+            <div className="row" style={{ gap: 8 }}>
+              <span className="small muted">Transportadora</span>
+              <div className="tabs" role="tablist" aria-label="Separar por transportadora">
+                {[{ value: '', label: 'Todas' }, ...carrierOptions].map((c) => <button key={c.value || 'todas'} role="tab" aria-selected={carrier === c.value} onClick={() => { setCarrier(c.value); setChosen([]); }}>{c.label}</button>)}
+              </div>
+            </div>
+          )}
+          {lineOptions.length > 0 && (
+            <div className="row" style={{ gap: 8 }}>
+              <span className="small muted">Línea</span>
+              <div className="tabs" role="tablist" aria-label="Separar por línea" style={{ flexWrap: 'wrap' }}>
+                {['', ...lineOptions].map((l) => <button key={l || 'todas'} role="tab" aria-selected={line === l} onClick={() => { setLine(l); setChosen([]); }}>{l || 'Todas'}</button>)}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {operators.length > 0 && picked.length > 0 && (
         <div className="card card-pad row" role="group" aria-label="Asignar operador">
@@ -143,7 +173,7 @@ function ManageOrders() {
                       <Badge tone={ORDER_STATUS[o.status]?.tone}>{ORDER_STATUS[o.status]?.label ?? o.status}</Badge>
                       {o.attention && <span className="sub" style={{ color: 'var(--color-danger)' }}>Necesita atención: {o.attentionReason}</span>}
                     </td>
-                    <td>{o.trackingNumber ? <><span className="mono">{o.trackingNumber}</span><span className="sub">{[o.carrier, o.operatorName, o.storeName].filter(Boolean).join(' · ')}</span></> : o.operatorName || o.storeName ? <span className="sub">{[o.operatorName && `Sale por ${o.operatorName}`, o.storeName].filter(Boolean).join(' · ')}</span> : '—'}</td>
+                    <td>{o.trackingNumber ? <><span className="mono">{o.trackingNumber}</span><span className="sub">{[o.carrier, o.operatorName, o.storeName].filter(Boolean).join(' · ')}</span></> : o.operatorName || o.storeName || o.wantedCarrier ? <span className="sub">{[o.operatorName && `Sale por ${o.operatorName}`, carrierLabel(o.wantedCarrier), o.storeName].filter(Boolean).join(' · ')}</span> : '—'}</td>
                     <td>{o.sellerName ?? <span className="muted">—</span>}</td>
                     <td className="nowrap">{canGuide(o) && <><button className="btn primary sm" onClick={() => setGuiding([o])}>Guía LogiGho</button>{' '}</>}<button className="btn sm" onClick={() => setOpen(o.id)}>Abrir</button></td>
                   </tr>

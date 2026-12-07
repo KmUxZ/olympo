@@ -6,7 +6,7 @@ import { api, useApi } from '../../lib/api';
 import { ago, downloadCsv, fmtDateTime } from '../../lib/format';
 import { sheetFileText } from '../../lib/xlsx';
 import { Badge, Empty, ErrorNote, Field, FormModal, Loading, Modal } from '../../components/ui';
-import { parseColumns, storeForLine } from './sheet';
+import { CARRIER_LABEL as CARRIER_NAME, carrierLabel, parseColumns, storeForLine } from './sheet';
 
 export interface Operator { logigho?: LogighoConfig | null; accountStore?: string | null; accountError?: string | null; accountErrorAt?: string | null; id: string; name: string; carrier: string; driver: string; active: boolean; toDispatch: number; onTheWay: number; webhookUrl: string | null; lastEventAt: string | null; unmatched: number; hasAccount: boolean; accountEmail: string }
 interface OperatorEvent { id: string; at: string; externalRef: string; guideNumber: string; stateName: string; phone: string; result: string; code: string | null }
@@ -343,7 +343,7 @@ function LogighoCard({ operator, onChanged }: { operator: Operator; onChanged: (
   );
 }
 
-export interface GuideOrder { id: string; code: string; customerName: string; city: string; address: string; total: number; payment: string; customerDocument?: string; storeName?: string }
+export interface GuideOrder { id: string; code: string; customerName: string; city: string; address: string; total: number; payment: string; customerDocument?: string; storeName?: string; wantedCarrier?: string }
 type GuideOutcome = { ok: boolean; text: string };
 
 /** Genera en LogiGho las guías de varios pedidos confirmados, una por una, y muestra cómo quedó cada una. */
@@ -412,7 +412,7 @@ export function LogighoGuidesModal({ orders, operators, onClose, onDone }: { ord
                 const r = results[o.id];
                 return (
                   <tr key={o.id}>
-                    <td className="nowrap"><strong>{o.code}</strong>{o.storeName && <span className="sub" style={storeForLine(operator?.logigho, o.storeName) ? undefined : { color: 'var(--color-danger)' }}>{o.storeName}</span>}</td>
+                    <td className="nowrap"><strong>{o.code}</strong>{o.storeName && <span className="sub" style={storeForLine(operator?.logigho, o.storeName) ? undefined : { color: 'var(--color-danger)' }}>{o.storeName}</span>}{o.wantedCarrier && <span className="sub" style={CARRIER_NAME[o.wantedCarrier] ? undefined : { color: 'var(--color-danger)' }}>{carrierLabel(o.wantedCarrier)}</span>}</td>
                     <td style={{ maxWidth: 300 }}>{o.customerName}<span className="sub">{o.address} · {o.city}</span></td>
                     <td className="nowrap">{o.payment === 'pagado' ? 'Ya pagado' : cash(o.total)}</td>
                     <td><input aria-label={`Cédula del pedido ${o.code}`} inputMode="numeric" maxLength={20} style={{ width: 140 }} disabled={busy || r?.ok} value={docs[o.id] ?? ''} placeholder={fallback ? 'La del operador' : 'Su celular'} onChange={(e) => setDocs({ ...docs, [o.id]: e.target.value })} /></td>

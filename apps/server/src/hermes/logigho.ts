@@ -26,7 +26,7 @@ export interface LogighoConfig {
 }
 
 interface OperatorRow { id: string; company_id: string; name: string; carrier: string; driver: string; active: boolean; api_email: string | null; api_password: string | null; api_key: string | null; api_config: LogighoConfig | null }
-type OrderRow = bot.Order & { store_name: string; department: string; operator_id: string | null; operator_ref: string; customer_document: string; guide_state: string; guide_error: string; guide_attempt: number; dispatched_at: Date | null };
+type OrderRow = bot.Order & { store_name: string; wanted_carrier: string; department: string; operator_id: string | null; operator_ref: string; customer_document: string; guide_state: string; guide_error: string; guide_attempt: number; dispatched_at: Date | null };
 
 /** Fallo que se le explica tal cual a quien pidió la guía. */
 export class GuideError extends Error {
@@ -60,7 +60,17 @@ async function operatorById(id: string): Promise<OperatorRow | null> {
   return (await db.query<OperatorRow>(`SELECT id, company_id, name, carrier, driver, active, api_email, api_password, api_key, api_config FROM hermes_operators WHERE id = $1`, [id])).rows[0] ?? null;
 }
 
-const CARRIER_NAMES: Record<string, string> = { INTERRAPIDISIMO: 'Interrapidísimo', ENVIA: 'Envía', TCC: 'TCC', SERVIENTREGA: 'Servientrega' };
+export const CARRIER_NAMES: Record<string, string> = { INTERRAPIDISIMO: 'Interrapidísimo', ENVIA: 'Envía', TCC: 'TCC', SERVIENTREGA: 'Servientrega' };
+/** «Interrapidísimo», «INTER», «envia»… → código de LogiGho. '' si no es una de las suyas. */
+export function carrierCode(name: string): api.Carrier | '' {
+  const k = name.toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu, '').replace(/[^a-z]/g, '');
+  if (!k) return '';
+  if (k.startsWith('inter')) return 'INTERRAPIDISIMO';
+  if (k.startsWith('envia')) return 'ENVIA';
+  if (k === 'tcc') return 'TCC';
+  if (k.startsWith('servientrega')) return 'SERVIENTREGA';
+  return '';
+}
 const carrierName = (op: OperatorRow) => op.carrier || CARRIER_NAMES[op.api_config?.carrier ?? ''] || op.name;
 /** Máximos de texto por transportadora: LogiGho rechaza lo que se pase, no recorta. */
 const LIMITS: Record<string, { address: number; content: number; notes: number; name: number }> = {
@@ -162,7 +172,7 @@ async function apply(op: OperatorRow, orderId: string, s: Shipment, actor: strin
     if (!first.rows.length) return 'creada';
     const now = await bot.getOrder(o.company_id, o.id);
     if (now && ['confirmado', 'por_confirmar'].includes(now.status)) {
-      await bot.dispatch(now, { carrier: carrierName(op), trackingNumber: s.guide, trackingUrl: '' }, actor);
+      await bot.dispatch(now, { carrier: CARRIER_NAMES[s.carrier] || CARRIER_NAMES[o.wanted_carrier] || carrierName(op), trackingNumber: s.guide, trackingUrl: '' }, actor);
     } else if (now && !now.tracking_number) {
       // El pedido cambió mientras se creaba la guía (por ejemplo, lo cancelaron): la guía existe y alguien debe decidir.
       await bot.setAttention(now, `${op.name} creó la guía ${s.guide} pero el pedido ya estaba en «${now.status}»: anúlala o despáchalo a mano`);
@@ -196,7 +206,7 @@ export interface GuideResult { state: string; guide: string; message: string }
  * Crea en LogiGho la guía de un pedido confirmado. Si la guía queda lista, el pedido se despacha y el cliente la recibe.
  * `document`: cédula del cliente, si quien pide la guía la escribió en ese momento.
  */
-export async function createGuide(companyId: string, orderId: string, actor: string, opts: { operatorId?: string; document?: string; storeId?: number } = {}): Promise<GuideResult> {
+export async function createGuide(companyId: string, orderId: string, actor: string, opts: { operatorId?: string; document?: string; storeId?: number; carrier?: api.Carrier } = {}): Promise<GuideResult> {
   let o = (await db.query<OrderRow>(`SELECT * FROM hermes_orders WHERE id = $1 AND company_id = $2`, [orderId, companyId])).rows[0];
   if (!o) throw new GuideError('no_existe', 'Pedido no encontrado.');
   if (o.status !== 'confirmado') throw new GuideError('estado', o.tracking_number ? `El pedido ya tiene la guía ${o.tracking_number}.` : 'Solo se genera la guía de un pedido confirmado.');
@@ -236,6 +246,13 @@ export async function createGuide(companyId: string, orderId: string, actor: str
     }
     cfg = { ...cfg, storeId: own.id };
     storeName = own.name;
+  }
+  if (opts.carrier) cfg = { ...cfg, carrier: opts.carrier };
+  else if (o.wanted_carrier) {
+    // El pedido dice por cuál transportadora sale (Inter, Envía…): esa manda sobre la del operador.
+    const code = carrierCode(o.wanted_carrier);
+    if (!code) throw new GuideError('datos', `La transportadora del pedido («${o.wanted_carrier}») no es una de LogiGho (Interrapidísimo, Envía, TCC o Servientrega). Elígela a mano al generar la guía.`);
+    cfg = { ...cfg, carrier: code };
   }
 
   const typed = digits(opts.document ?? '');

@@ -5,7 +5,7 @@ import { useAuth } from '../../auth';
 import { api, useApi } from '../../lib/api';
 import { fmtDateTime, fmtTime } from '../../lib/format';
 import { Badge, ErrorNote, Field, Loading, Modal } from '../../components/ui';
-import { storeForLine } from './sheet';
+import { CARRIER_LABEL, carrierLabel, storeForLine } from './sheet';
 
 export const ORDER_STATUS: Record<string, { label: string; tone: string }> = {
   por_confirmar: { label: 'Por confirmar', tone: 'warn' },
@@ -58,7 +58,7 @@ export function OrderDetailModal({ orderId, onClose, onChanged }: { orderId: str
   const [note, setNote] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [guide, setGuide] = useState({ operatorId: '', document: '', storeId: '' });
+  const [guide, setGuide] = useState({ operatorId: '', document: '', storeId: '', carrier: '' });
   const [notice, setNotice] = useState<string | null>(null);
 
   async function run(fn: () => Promise<unknown>) {
@@ -107,7 +107,8 @@ export function OrderDetailModal({ orderId, onClose, onChanged }: { orderId: str
             <strong style={{ fontSize: 'var(--text-lg)' }}>{o.customerName}</strong>
             <div className="small muted">{o.phone} · {o.address}, {o.city}{o.notes ? ` · ${o.notes}` : ''}</div>
             <div className="small muted">{itemsLabel(o.items)} · <strong>{money(o.total)}</strong> {o.payment === 'pagado' ? '(ya pagado)' : 'contraentrega'}{o.sellerName ? ` · Venta de ${o.sellerName}` : ''}</div>
-            {o.storeName && <div className="small">Línea <strong>{o.storeName}</strong></div>}
+            {(o.storeName || o.wantedCarrier) && !o.trackingNumber && <div className="small">{o.storeName && <>Línea <strong>{o.storeName}</strong></>}{o.storeName && o.wantedCarrier && ' · '}{o.wantedCarrier && <>Sale por <strong>{carrierLabel(o.wantedCarrier)}</strong></>}</div>}
+            {o.storeName && o.trackingNumber && <div className="small">Línea <strong>{o.storeName}</strong></div>}
             {o.operatorName && !o.trackingNumber && <div className="small">Sale por <strong>{o.operatorName}</strong></div>}
             {o.trackingNumber && <div className="small">Guía <span className="mono">{o.trackingNumber}</span> · {o.carrier}{o.operatorName ? ` · por ${o.operatorName}` : ''}{/^https?:\/\//i.test(o.trackingUrl ?? '') && <> · <a href={o.trackingUrl} target="_blank" rel="noopener noreferrer">Rastrear</a></>}</div>}
           </div>
@@ -197,7 +198,7 @@ export function OrderDetailModal({ orderId, onClose, onChanged }: { orderId: str
                 {panel === null && (
                   <div className="actions">
                     {is('por_confirmar') && <button className="btn primary sm" disabled={busy} onClick={() => void act({ action: 'confirmar' })}>Confirmar manualmente</button>}
-                    {is('confirmado') && logighoOps.length > 0 && !guideBusy && <button className="btn primary sm" onClick={() => { setGuide({ operatorId: guideOp?.id ?? '', document: o.customerDocument ?? '', storeId: '' }); setPanel('logigho'); }}>Generar guía en LogiGho</button>}
+                    {is('confirmado') && logighoOps.length > 0 && !guideBusy && <button className="btn primary sm" onClick={() => { setGuide({ operatorId: guideOp?.id ?? '', document: o.customerDocument ?? '', storeId: '', carrier: '' }); setPanel('logigho'); }}>Generar guía en LogiGho</button>}
                     {is('confirmado') && <button className={`btn sm${logighoOps.length > 0 ? '' : ' primary'}`} onClick={() => setPanel('despachar')}>{logighoOps.length > 0 ? (hasHoko ? 'Poner a mano una guía de Hoko u otra' : 'Poner a mano una guía que ya tengo') : 'Despachar y enviar guía'}</button>}
                     {is('despachado') && o.operatorDriver === 'logigho' && o.guideState === 'creada' && <button className="btn sm danger" disabled={busy} onClick={() => { const why = window.prompt(`¿Anular la guía ${o.trackingNumber} en LogiGho? El cliente ya la recibió. Escribe el motivo (opcional):`, ''); if (why !== null) void cancelGuide(why.trim().slice(0, 250)); }}>Anular guía</button>}
                     {is('despachado', 'novedad') && <button className="btn primary sm" disabled={busy} onClick={() => void act({ action: 'en_reparto' })}>{is('novedad') ? 'Sale de nuevo a reparto' : 'Sale a reparto'}</button>}
@@ -212,7 +213,7 @@ export function OrderDetailModal({ orderId, onClose, onChanged }: { orderId: str
                 {panel === null && is('confirmado') && o.guideState === 'incierta' && <div className="alert warn" role="status">La transportadora no respondió y LogiGho está revisando si la guía quedó creada. No generes otra hasta que se aclare.</div>}
                 {panel === null && is('confirmado') && o.guideState === 'fallida' && o.guideError && <div className="alert danger" role="alert"><strong>La última guía no se pudo crear.</strong> {o.guideError}</div>}
                 {panel === 'logigho' && (
-                  <form className="stack" onSubmit={(e: FormEvent) => { e.preventDefault(); void makeGuide({ operatorId: guideOp?.id, document: guide.document.trim() || undefined, storeId: guide.storeId ? Number(guide.storeId) : undefined }); }}>
+                  <form className="stack" onSubmit={(e: FormEvent) => { e.preventDefault(); void makeGuide({ operatorId: guideOp?.id, document: guide.document.trim() || undefined, storeId: guide.storeId ? Number(guide.storeId) : undefined, carrier: guide.carrier || undefined }); }}>
                     {logighoOps.length > 1 && (
                       <Field label="Operador">
                         <select required value={guide.operatorId} onChange={(e) => setGuide({ ...guide, operatorId: e.target.value, storeId: '' })}>
@@ -225,6 +226,13 @@ export function OrderDetailModal({ orderId, onClose, onChanged }: { orderId: str
                       <Field label="Tienda de LogiGho" hint={o.storeName ? (storeForLine(guideOp!.logigho, o.storeName) ? `Va la tienda de su línea (${o.storeName}). Cámbiala solo si sale por otra.` : `Su línea (${o.storeName}) no coincide con ninguna tienda: elige por cuál sale.`) : 'Por cuál de tus tiendas sale esta guía.'}>
                         <select value={guide.storeId || String(storeForLine(guideOp!.logigho, o.storeName) ?? guideOp!.logigho!.storeId ?? '')} onChange={(e) => setGuide({ ...guide, storeId: e.target.value })}>
                           {guideOp!.logigho!.stores!.map((s) => <option key={s.id} value={s.id}>{s.name || `n.º ${s.id}`}{s.id === guideOp!.logigho!.storeId ? ' (la de siempre)' : ''}</option>)}
+                        </select>
+                      </Field>
+                    )}
+                    {guideOp?.logigho && (
+                      <Field label="Transportadora" hint={o.wantedCarrier ? (CARRIER_LABEL[o.wantedCarrier] ? `Va la del pedido (${carrierLabel(o.wantedCarrier)}). Cámbiala solo si sale por otra.` : `La del pedido («${o.wantedCarrier}») no es de LogiGho: elige por cuál sale.`) : 'La del operador, salvo que elijas otra.'}>
+                        <select value={guide.carrier || (CARRIER_LABEL[o.wantedCarrier ?? ''] ? o.wantedCarrier : guideOp.logigho.carrier ?? '')} onChange={(e) => setGuide({ ...guide, carrier: e.target.value })}>
+                          {Object.entries(CARRIER_LABEL).map(([v, label]) => <option key={v} value={v}>{label}{v === guideOp.logigho!.carrier ? ' (la del operador)' : ''}</option>)}
                         </select>
                       </Field>
                     )}

@@ -95,7 +95,7 @@ export function logighoRoutes(app: FastifyInstance): void {
   /** Genera en LogiGho la guía de un pedido confirmado. Es un envío real: cada llamada que sale bien cuesta. */
   app.post('/api/hermes/orders/:id/guide', guard('admin', 'supervisor'), async (req) => {
     const { id } = parse(idParam, req.params);
-    const b = parse(z.object({ operatorId: z.uuid().optional(), document: z.string().trim().max(20).optional(), storeId: z.number().int().min(1).optional() }), req.body ?? {});
+    const b = parse(z.object({ operatorId: z.uuid().optional(), document: z.string().trim().max(20).optional(), storeId: z.number().int().min(1).optional(), carrier: z.enum(['INTERRAPIDISIMO', 'ENVIA', 'TCC', 'SERVIENTREGA']).optional() }), req.body ?? {});
     try {
       const res = await createGuide(req.ctx.companyId, id, req.ctx.name, b);
       await auditBy(req.ctx, { action: 'hermes.guia_generada', entityType: 'pedido', entityId: id, summary: res.guide ? `Generó la guía ${res.guide} en LogiGho` : 'Pidió una guía a LogiGho' });

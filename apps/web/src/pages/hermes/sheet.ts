@@ -20,6 +20,7 @@ export const COLUMNS: Record<string, string[]> = {
   document: ['cedula', 'documento', 'identificacion', 'identificacion (opcional)', 'numero de documento', 'cc', 'cedula del cliente'],
   operator: ['operador', 'operador logistico', 'plataforma', 'sale por'],
   store: ['linea', 'tienda', 'linea de venta', 'tienda logigho'],
+  carrier: ['transportadora mayor efectividad', 'transportadora', 'transportadora sugerida'],
   _unitPrice: ['precio', 'precio unitario', 'precio por unidad', 'valor unitario'],
   _qty: ['cantidad', 'unidades'],
   _addressExtra: ['complementos', 'complemento', 'complemento direccion', 'complemento de direccion'],
@@ -138,6 +139,10 @@ export function parseSheet(text: string): { rows: Row[]; usedHeader: boolean; pl
   const out = withHokoTotals(records, rows).map(withHelpers).map((r) => (platform && !r.operator ? { ...r, platform } : r));
   return { rows: out, usedHeader, platform };
 }
+
+/** Nombre para mostrar de la transportadora guardada en el pedido (código de LogiGho o el texto de la hoja). */
+export const CARRIER_LABEL: Record<string, string> = { INTERRAPIDISIMO: 'Interrapidísimo', ENVIA: 'Envía', TCC: 'TCC', SERVIENTREGA: 'Servientrega' };
+export const carrierLabel = (c: string | null | undefined) => (c ? CARRIER_LABEL[c] ?? c : '');
 
 const storeKey = (s: string) => plain(s).replace(/[^a-z0-9]+/g, ' ').trim();
 /** La tienda de LogiGho que se llama como la línea del pedido (la misma regla del servidor). */

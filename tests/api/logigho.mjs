@@ -243,6 +243,30 @@ check('si la línea no coincide con ninguna tienda, no se adivina: no sale nada 
 r = await guide(o14.id, { storeId: 502 });
 check('eligiendo la tienda a mano, la guía sale', r.status === 200 && sent.at(-1).body.tiendaId === 502, sent.at(-1)?.body?.tiendaId);
 
+// ───────── Transportadora de la hoja: Inter y Envía en el mismo lote ─────────
+const conT = (name, phone, carrier) => fila(name, phone, { platform: 'logigho', store: 'TIENDA UNO', carrier });
+const rowsT = [conT('Elsa Quince', '3005552015', 'Envía'), conT('Raúl Dieciséis', '3005552016', 'Interrapidísimo'), conT('Mía Diecisiete', '3005552017', 'Pepito Express')];
+r = await call('POST', '/api/hermes/import/preview', sup, { rows: rowsT });
+check('la revisión muestra la transportadora de cada fila y avisa la que no es de LogiGho', r.json.rows[0].carrierName === 'Envía' && r.json.rows[1].carrierName === 'Interrapidísimo' && r.json.rows[2].warnings.some((w) => /transportadora/.test(w)) && !r.json.rows[0].warnings.some((w) => /transportadora/.test(w)), r.json.rows);
+r = await call('POST', '/api/hermes/import', sup, { rows: rowsT });
+const [o15, o16, o17] = await Promise.all(r.json.created.map((c) => byCode(c.code)));
+check('importar: cada pedido queda con su transportadora', o15.wantedCarrier === 'ENVIA' && o16.wantedCarrier === 'INTERRAPIDISIMO' && o17.wantedCarrier === 'Pepito Express', [o15.wantedCarrier, o16.wantedCarrier, o17.wantedCarrier]);
+r = await call('GET', '/api/hermes/orders?carrier=ENVIA', sup);
+check('separar por transportadora: solo salen los de Envía, y los botones traen Inter y Envía', r.json.orders.length === 1 && r.json.orders[0].id === o15.id && ['ENVIA', 'INTERRAPIDISIMO'].every((c) => r.json.filters.carriers.some((x) => x.value === c)) && r.json.filters.carriers.find((x) => x.value === 'ENVIA').label === 'Envía', r.json.filters);
+r = await call('GET', `/api/hermes/orders?store=${encodeURIComponent('TIENDA UNO')}`, sup);
+check('separar por línea: solo salen los de esa línea', r.json.orders.length > 0 && r.json.orders.every((x) => x.storeName === 'TIENDA UNO') && r.json.filters.stores.includes('TIENDA UNO'), r.json.orders.map((x) => x.storeName));
+for (const o of [o15, o16, o17]) await confirm(o.id);
+r = await guide(o15.id);
+check('la guía sale por la transportadora del pedido (Envía), no por la del operador', r.status === 200 && sent.at(-1).body.transportadora === 'ENVIA', sent.at(-1)?.body?.transportadora);
+check('el pedido queda despachado con Envía', await until(async () => (await get(o15.id)).order.carrier === 'Envía'), (await get(o15.id)).order.carrier);
+r = await guide(o16.id);
+check('y la de Inter, por Inter', r.status === 200 && sent.at(-1).body.transportadora === 'INTERRAPIDISIMO', sent.at(-1)?.body?.transportadora);
+const sentT = sent.length;
+r = await guide(o17.id);
+check('una transportadora que no es de LogiGho no se adivina: no sale nada y lo explica', r.status === 400 && /no es una de LogiGho/.test(r.json.error?.message ?? '') && sent.length === sentT, r.json);
+r = await guide(o17.id, { carrier: 'ENVIA' });
+check('eligiéndola a mano, la guía sale', r.status === 200 && sent.at(-1).body.transportadora === 'ENVIA', sent.at(-1)?.body?.transportadora);
+
 // ───────── Desconectar ─────────
 r = await call('DELETE', `/api/hermes/operators/${L}/logigho`, adm);
 r = await call('GET', '/api/hermes/operators', adm);

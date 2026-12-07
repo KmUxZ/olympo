@@ -21,6 +21,7 @@ check('el otro teléfono queda en las indicaciones', b.notes.includes('Portería
 check('si no hay otro teléfono, las indicaciones quedan igual', a.notes === 'Llamar antes', a.notes);
 check('unas comillas dentro del texto (32") no dañan la fila', c.products === 'TV 32" negro' && c.total === '450000' && c.phone === '3015556677', c);
 check('la hoja se reconoce como de LogiGho: cada fila sale por LogiGho con su línea', p.platform === 'logigho' && a.platform === 'logigho' && a.store === 'TIENDA UNO' && b.store === 'TIENDA DOS', [p.platform, a.platform, a.store, b.store]);
+check('la transportadora de cada fila se lee', a.carrier === 'Interrapidísimo' && b.carrier === 'Envía', [a.carrier, b.carrier]);
 check('no se envían los campos de apoyo', !Object.keys(a).some((k) => k.startsWith('_')), Object.keys(a));
 
 // Si la fila ya dice por cuál operador sale, eso manda.

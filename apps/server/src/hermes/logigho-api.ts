@@ -129,6 +129,8 @@ export interface Shipment {
   reason: string;
   labelUrl: string;
   labelReady: boolean;
+  /** Transportadora con que salió (INTERRAPIDISIMO, ENVIA…), si LogiGho la devuelve. */
+  carrier: string;
 }
 
 const shipment = (d: any): Shipment => ({
@@ -138,6 +140,7 @@ const shipment = (d: any): Shipment => ({
   reason: typeof d?.motivo === 'string' ? d.motivo.slice(0, 300) : '',
   labelUrl: typeof d?.urlGuia === 'string' ? d.urlGuia : '',
   labelReady: d?.etiquetaLista === true,
+  carrier: typeof d?.transportadora === 'string' ? d.transportadora.toUpperCase() : '',
 });
 
 /** Comprueba las llaves y devuelve las transportadoras habilitadas en la cuenta. */
