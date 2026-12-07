@@ -6,7 +6,7 @@ import { Badge, ErrorNote, Modal } from '../../components/ui';
 import { parseSheet, type Row } from './sheet';
 export { parseColumns, parseSheet } from './sheet';
 
-interface PreviewRow { index: number; ok: boolean; errors: string[]; warnings: string[]; customerName: string; phone: string; city: string; address: string; operatorName?: string }
+interface PreviewRow { index: number; ok: boolean; errors: string[]; warnings: string[]; customerName: string; phone: string; city: string; address: string; operatorName?: string; storeName?: string }
 interface ImportResult { created: { index: number; code: string }[]; skipped: { index: number; customerName: string; errors: string[] }[] }
 
 // El servidor recibe hasta 300 filas por llamada; los archivos grandes se mandan por partes.
@@ -147,7 +147,7 @@ export function ImportModal({ onClose, onImported }: { onClose: () => void; onIm
                     <tr key={r.index}>
                       <td>{r.index + 1}</td>
                       <td>{r.customerName || '—'}<span className="sub">{r.phone}</span></td>
-                      <td style={{ maxWidth: 260 }}>{r.address || '—'}<span className="sub">{r.city}{r.operatorName ? ` · sale por ${r.operatorName}` : ''}</span></td>
+                      <td style={{ maxWidth: 260 }}>{r.address || '—'}<span className="sub">{r.city}{r.operatorName ? ` · sale por ${r.operatorName}` : ''}{r.storeName ? ` · ${r.storeName}` : ''}</span></td>
                       <td>{r.ok ? (r.warnings.length ? <Badge tone="warn">Lista, con avisos</Badge> : <Badge tone="ok">Lista</Badge>) : <Badge tone="danger">No se puede crear</Badge>}</td>
                       <td style={{ maxWidth: 380 }}>
                         {r.errors.map((e, i) => <div key={`e${i}`} style={{ color: 'var(--color-danger)' }}>{e}</div>)}

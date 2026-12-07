@@ -1,5 +1,5 @@
 // Lectura de hojas en la importación de pedidos (apps/web/src/pages/hermes/sheet.ts). Datos ficticios.
-const { parseSheet } = await import('../../apps/web/src/pages/hermes/sheet.ts');
+const { parseSheet, storeForLine } = await import('../../apps/web/src/pages/hermes/sheet.ts');
 let f = 0; const check = (n: string, c: boolean, x: unknown = '') => { console.log(`${c ? 'OK  ' : 'FAIL'} ${n} ${c ? '' : JSON.stringify(x).slice(0, 400)}`); if (!c) f++; };
 const T = '\t';
 
@@ -20,11 +20,18 @@ check('los complementos se pegan a la dirección', a.address === 'KR 10 # 20 - 3
 check('el otro teléfono queda en las indicaciones', b.notes.includes('Portería azul segundo piso') && b.notes.includes('3207778899'), b.notes);
 check('si no hay otro teléfono, las indicaciones quedan igual', a.notes === 'Llamar antes', a.notes);
 check('unas comillas dentro del texto (32") no dañan la fila', c.products === 'TV 32" negro' && c.total === '450000' && c.phone === '3015556677', c);
+check('la hoja se reconoce como de LogiGho: cada fila sale por LogiGho con su línea', p.platform === 'logigho' && a.platform === 'logigho' && a.store === 'TIENDA UNO' && b.store === 'TIENDA DOS', [p.platform, a.platform, a.store, b.store]);
 check('no se envían los campos de apoyo', !Object.keys(a).some((k) => k.startsWith('_')), Object.keys(a));
 
+// Si la fila ya dice por cuál operador sale, eso manda.
+p = parseSheet([head + `${T}Operador`, r1 + `${T}Hoko`].join('\n'));
+check('si la fila dice su operador, no se cambia por la plataforma', p.rows[0].operator === 'Hoko' && !p.rows[0].platform, p.rows[0]);
+// La tienda de LogiGho de una línea, sin importar mayúsculas, tildes ni signos.
+const cfg = { storeId: 1, storeName: 'TU COMPRA SEGURA', stores: [{ id: 1, name: 'TU COMPRA SEGURA' }, { id: 2, name: 'MEGA OFERTAS 24-7' }] };
+check('la línea encuentra su tienda', storeForLine(cfg, 'mega ofertas 24 7') === 2 && storeForLine(cfg, 'Tu Compra Segura') === 1 && storeForLine(cfg, 'OTRA') === null && storeForLine(cfg, '') === null);
 // La plantilla de Hermes sigue igual.
 p = parseSheet(['Nombre\tTeléfono\tDirección\tBarrio\tCiudad\tProductos\tValor', 'Laura Gómez\t3001234567\tCalle 10 # 5-20\tCentro\tCali\t2 fajas talla M\t120000'].join('\n'));
-check('la plantilla de Hermes se lee igual', p.rows.length === 1 && p.rows[0].total === '120000' && p.rows[0].phone === '3001234567', p.rows);
+check('la plantilla de Hermes se lee igual', p.rows.length === 1 && !p.platform && p.rows[0].total === '120000' && p.rows[0].phone === '3001234567', p.rows);
 // Sin títulos, en el orden de siempre.
 p = parseSheet('Laura Gómez\t3001234567\tCalle 10 # 5-20\tCentro\tCali\t2 fajas talla M\t120000');
 check('sin títulos se lee en el orden de siempre', !p.usedHeader && p.rows[0].customerName === 'Laura Gómez' && p.rows[0].total === '120000', p);
@@ -33,7 +40,7 @@ p = parseSheet('Nombre;Celular;Dirección;Barrio;Ciudad;Producto;Valor\nLuis;300
 check('CSV con punto y coma y comillas', p.rows[0].address === 'Calle 1 # 2-3; casa' && p.rows[0].total === '80000', p.rows);
 // Hoko: cantidad × precio por unidad.
 p = parseSheet(['NOMBRE\tTELEFONO\tDIRECCION\tCIUDAD\tID STOCK 1\tCANTIDAD STOCK 1\tPRECIO POR UNIDAD STOCK 1', 'Ana\t3001112233\tCalle 1 # 2-3\tCali\t55\t2\t40000'].join('\n'));
-check('la plantilla de Hoko sigue sumando cantidad × precio', p.rows[0].total === '80000', p.rows);
+check('la plantilla de Hoko sigue sumando cantidad × precio, y sus pedidos salen por Hoko', p.rows[0].total === '80000' && p.platform === 'hoko' && p.rows[0].platform === 'hoko', p.rows);
 
 console.log(f ? `\n${f} FALLARON` : '\nTODO OK');
 process.exit(f ? 1 : 0);

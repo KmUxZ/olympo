@@ -5,6 +5,7 @@ import { useAuth } from '../../auth';
 import { api, useApi } from '../../lib/api';
 import { fmtDateTime, fmtTime } from '../../lib/format';
 import { Badge, ErrorNote, Field, Loading, Modal } from '../../components/ui';
+import { storeForLine } from './sheet';
 
 export const ORDER_STATUS: Record<string, { label: string; tone: string }> = {
   por_confirmar: { label: 'Por confirmar', tone: 'warn' },
@@ -106,6 +107,7 @@ export function OrderDetailModal({ orderId, onClose, onChanged }: { orderId: str
             <strong style={{ fontSize: 'var(--text-lg)' }}>{o.customerName}</strong>
             <div className="small muted">{o.phone} · {o.address}, {o.city}{o.notes ? ` · ${o.notes}` : ''}</div>
             <div className="small muted">{itemsLabel(o.items)} · <strong>{money(o.total)}</strong> {o.payment === 'pagado' ? '(ya pagado)' : 'contraentrega'}{o.sellerName ? ` · Venta de ${o.sellerName}` : ''}</div>
+            {o.storeName && <div className="small">Línea <strong>{o.storeName}</strong></div>}
             {o.operatorName && !o.trackingNumber && <div className="small">Sale por <strong>{o.operatorName}</strong></div>}
             {o.trackingNumber && <div className="small">Guía <span className="mono">{o.trackingNumber}</span> · {o.carrier}{o.operatorName ? ` · por ${o.operatorName}` : ''}{/^https?:\/\//i.test(o.trackingUrl ?? '') && <> · <a href={o.trackingUrl} target="_blank" rel="noopener noreferrer">Rastrear</a></>}</div>}
           </div>
@@ -220,8 +222,8 @@ export function OrderDetailModal({ orderId, onClose, onChanged }: { orderId: str
                       </Field>
                     )}
                     {(guideOp?.logigho?.stores?.length ?? 0) > 1 && (
-                      <Field label="Tienda de LogiGho" hint="Por cuál de tus tiendas sale esta guía.">
-                        <select value={guide.storeId || String(guideOp!.logigho!.storeId ?? '')} onChange={(e) => setGuide({ ...guide, storeId: e.target.value })}>
+                      <Field label="Tienda de LogiGho" hint={o.storeName ? (storeForLine(guideOp!.logigho, o.storeName) ? `Va la tienda de su línea (${o.storeName}). Cámbiala solo si sale por otra.` : `Su línea (${o.storeName}) no coincide con ninguna tienda: elige por cuál sale.`) : 'Por cuál de tus tiendas sale esta guía.'}>
+                        <select value={guide.storeId || String(storeForLine(guideOp!.logigho, o.storeName) ?? guideOp!.logigho!.storeId ?? '')} onChange={(e) => setGuide({ ...guide, storeId: e.target.value })}>
                           {guideOp!.logigho!.stores!.map((s) => <option key={s.id} value={s.id}>{s.name || `n.º ${s.id}`}{s.id === guideOp!.logigho!.storeId ? ' (la de siempre)' : ''}</option>)}
                         </select>
                       </Field>

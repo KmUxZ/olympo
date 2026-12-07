@@ -26,7 +26,7 @@ export interface LogighoConfig {
 }
 
 interface OperatorRow { id: string; company_id: string; name: string; carrier: string; driver: string; active: boolean; api_email: string | null; api_password: string | null; api_key: string | null; api_config: LogighoConfig | null }
-type OrderRow = bot.Order & { department: string; operator_id: string | null; operator_ref: string; customer_document: string; guide_state: string; guide_error: string; guide_attempt: number; dispatched_at: Date | null };
+type OrderRow = bot.Order & { store_name: string; department: string; operator_id: string | null; operator_ref: string; customer_document: string; guide_state: string; guide_error: string; guide_attempt: number; dispatched_at: Date | null };
 
 /** Fallo que se le explica tal cual a quien pidió la guía. */
 export class GuideError extends Error {
@@ -35,6 +35,20 @@ export class GuideError extends Error {
     super(message);
     this.code = code;
   }
+}
+
+const storeKey = (s: string) => s.toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu, '').replace(/[^a-z0-9]+/g, ' ').trim();
+
+/** Todas las tiendas de la cuenta: la de siempre y las demás. */
+export function storesOf(cfg: Pick<LogighoConfig, 'storeId' | 'storeName' | 'stores'>): { id: number; name: string }[] {
+  const all = [{ id: cfg.storeId, name: cfg.storeName }, ...(cfg.stores ?? [])];
+  return all.filter((s, i) => s.id && all.findIndex((x) => x.id === s.id) === i);
+}
+
+/** La tienda de LogiGho que se llama como la línea del pedido (sin importar mayúsculas, tildes ni signos). */
+export function storeByName(cfg: Pick<LogighoConfig, 'storeId' | 'storeName' | 'stores'>, name: string): { id: number; name: string } | null {
+  const key = storeKey(name);
+  return key ? storesOf(cfg).find((s) => storeKey(s.name) === key) ?? null : null;
 }
 
 function credentialsOf(op: OperatorRow): Credentials {
@@ -205,11 +219,23 @@ export async function createGuide(companyId: string, orderId: string, actor: str
   const creds = credentialsOf(op);
   let cfg = op.api_config!;
   let storeName = cfg.storeName;
-  if (opts.storeId && opts.storeId !== cfg.storeId) {
-    const other = (cfg.stores ?? []).find((s) => s.id === opts.storeId);
-    if (!other) throw new GuideError('datos', 'Esa tienda no está entre las de la cuenta de LogiGho de este operador.');
-    cfg = { ...cfg, storeId: other.id };
-    storeName = other.name;
+  if (opts.storeId) {
+    // Quien genera la guía eligió la tienda a mano: esa manda.
+    if (opts.storeId !== cfg.storeId) {
+      const other = (cfg.stores ?? []).find((s) => s.id === opts.storeId);
+      if (!other) throw new GuideError('datos', 'Esa tienda no está entre las de la cuenta de LogiGho de este operador.');
+      cfg = { ...cfg, storeId: other.id };
+      storeName = other.name;
+    }
+  } else if (o.store_name) {
+    // El pedido trae su línea: sale por la tienda que se llama igual. Si no hay ninguna, no se adivina.
+    const own = storeByName(cfg, o.store_name);
+    if (!own) {
+      const names = storesOf(cfg).map((s) => s.name).filter(Boolean);
+      throw new GuideError('datos', `La línea del pedido («${o.store_name}») no coincide con ninguna tienda de LogiGho${names.length ? ` (${names.join(', ')})` : ''}. Elige la tienda a mano al generar la guía.`);
+    }
+    cfg = { ...cfg, storeId: own.id };
+    storeName = own.name;
   }
 
   const typed = digits(opts.document ?? '');

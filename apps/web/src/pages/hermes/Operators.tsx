@@ -6,7 +6,7 @@ import { api, useApi } from '../../lib/api';
 import { ago, downloadCsv, fmtDateTime } from '../../lib/format';
 import { sheetFileText } from '../../lib/xlsx';
 import { Badge, Empty, ErrorNote, Field, FormModal, Loading, Modal } from '../../components/ui';
-import { parseColumns } from './Import';
+import { parseColumns, storeForLine } from './sheet';
 
 export interface Operator { logigho?: LogighoConfig | null; accountStore?: string | null; accountError?: string | null; accountErrorAt?: string | null; id: string; name: string; carrier: string; driver: string; active: boolean; toDispatch: number; onTheWay: number; webhookUrl: string | null; lastEventAt: string | null; unmatched: number; hasAccount: boolean; accountEmail: string }
 interface OperatorEvent { id: string; at: string; externalRef: string; guideNumber: string; stateName: string; phone: string; result: string; code: string | null }
@@ -343,7 +343,7 @@ function LogighoCard({ operator, onChanged }: { operator: Operator; onChanged: (
   );
 }
 
-export interface GuideOrder { id: string; code: string; customerName: string; city: string; address: string; total: number; payment: string; customerDocument?: string }
+export interface GuideOrder { id: string; code: string; customerName: string; city: string; address: string; total: number; payment: string; customerDocument?: string; storeName?: string }
 type GuideOutcome = { ok: boolean; text: string };
 
 /** Genera en LogiGho las guías de varios pedidos confirmados, una por una, y muestra cómo quedó cada una. */
@@ -359,6 +359,7 @@ export function LogighoGuidesModal({ orders, operators, onClose, onDone }: { ord
   const [current, setCurrent] = useState<string | null>(null);
   const pending = orders.filter((o) => !results[o.id]?.ok);
   const ready = pending;
+  const withLine = orders.some((o) => storeForLine(operator?.logigho, o.storeName));
   const cash = (n: number) => `$${Number(n ?? 0).toLocaleString('es-CO')}`;
 
   async function run() {
@@ -366,7 +367,7 @@ export function LogighoGuidesModal({ orders, operators, onClose, onDone }: { ord
     for (const o of ready) {
       setCurrent(o.id);
       try {
-        const res = await api<{ state: string; guide: string; message: string }>('POST', `/api/hermes/orders/${o.id}/guide`, { operatorId, document: docs[o.id]?.trim() || undefined, storeId: storeId ? Number(storeId) : undefined });
+        const res = await api<{ state: string; guide: string; message: string }>('POST', `/api/hermes/orders/${o.id}/guide`, { operatorId, document: docs[o.id]?.trim() || undefined, storeId: storeId && !storeForLine(operator?.logigho, o.storeName) ? Number(storeId) : undefined });
         setResults((r) => ({ ...r, [o.id]: { ok: true, text: res.guide ? `Guía ${res.guide}` : res.message } }));
       } catch (err) {
         setResults((r) => ({ ...r, [o.id]: { ok: false, text: (err as Error).message } }));
@@ -395,7 +396,7 @@ export function LogighoGuidesModal({ orders, operators, onClose, onDone }: { ord
           )}
           {stores.length > 1 && (
             <div className="grow">
-              <Field label="Tienda de LogiGho" hint="Todas las guías de este lote salen por esta tienda.">
+              <Field label={withLine ? 'Tienda para los pedidos sin línea' : 'Tienda de LogiGho'} hint={withLine ? 'Los pedidos que traen su línea salen por la tienda de esa línea.' : 'Todas las guías de este lote salen por esta tienda.'}>
                 <select value={storeId || String(operator!.logigho!.storeId)} disabled={busy} onChange={(e) => setStoreId(e.target.value)}>
                   {stores.map((s) => <option key={s.id} value={s.id}>{s.name || `n.º ${s.id}`}{s.id === operator!.logigho!.storeId ? ' (la de siempre)' : ''}</option>)}
                 </select>
@@ -411,7 +412,7 @@ export function LogighoGuidesModal({ orders, operators, onClose, onDone }: { ord
                 const r = results[o.id];
                 return (
                   <tr key={o.id}>
-                    <td className="nowrap"><strong>{o.code}</strong></td>
+                    <td className="nowrap"><strong>{o.code}</strong>{o.storeName && <span className="sub" style={storeForLine(operator?.logigho, o.storeName) ? undefined : { color: 'var(--color-danger)' }}>{o.storeName}</span>}</td>
                     <td style={{ maxWidth: 300 }}>{o.customerName}<span className="sub">{o.address} · {o.city}</span></td>
                     <td className="nowrap">{o.payment === 'pagado' ? 'Ya pagado' : cash(o.total)}</td>
                     <td><input aria-label={`Cédula del pedido ${o.code}`} inputMode="numeric" maxLength={20} style={{ width: 140 }} disabled={busy || r?.ok} value={docs[o.id] ?? ''} placeholder={fallback ? 'La del operador' : 'Su celular'} onChange={(e) => setDocs({ ...docs, [o.id]: e.target.value })} /></td>

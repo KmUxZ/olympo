@@ -222,6 +222,27 @@ await confirm(o11.id);
 r = await guide(o11.id);
 check('sin cédula: la guía sale con el celular del cliente como identificación', r.status === 200 && r.json.state === 'creada' && sent.at(-1).body.destinatario.numeroDocumento === '3005552011', [r.json, sent.at(-1)?.body?.destinatario]);
 
+// ───────── Hoja de LogiGho con varias líneas: cada pedido sale por la tienda de su línea ─────────
+// Lo que la web manda al leer esa hoja: platform 'logigho' (por sus columnas) y la línea de cada fila.
+const linea = (name, phone, store) => fila(name, phone, { platform: 'logigho', store });
+const rowsL = [linea('Rosa Doce', '3005552012', 'tienda dos'), linea('Pedro Trece', '3005552013', 'TIENDA UNO'), linea('Sara Catorce', '3005552014', 'Tienda Que No Existe')];
+r = await call('POST', '/api/hermes/import/preview', sup, { rows: rowsL });
+check('hoja de LogiGho: sale por el operador de LogiGho sin escribirlo y muestra la línea', r.status === 200 && r.json.rows.every((x) => x.ok && x.operatorName === 'LogiGho') && r.json.rows[0].storeName === 'tienda dos', r.json.rows);
+check('una línea que no es tienda de LogiGho se avisa antes de importar', r.json.rows[2].warnings.some((w) => /no coincide con ninguna tienda/.test(w)) && !r.json.rows[0].warnings.some((w) => /tienda/.test(w)), r.json.rows.map((x) => x.warnings));
+r = await call('POST', '/api/hermes/import', sup, { rows: rowsL });
+const [o12, o13, o14] = await Promise.all(r.json.created.map((c) => byCode(c.code)));
+check('importar: el pedido queda con su línea y su operador', o12.storeName === 'tienda dos' && o12.operatorName === 'LogiGho' && o13.storeName === 'TIENDA UNO', [o12, o13]);
+for (const o of [o12, o13, o14]) await confirm(o.id);
+r = await guide(o12.id);
+check('la guía sale por la tienda de su línea, sin elegirla', r.status === 200 && sent.at(-1).body.tiendaId === 502, sent.at(-1)?.body?.tiendaId);
+r = await guide(o13.id);
+check('otra línea, otra tienda', r.status === 200 && sent.at(-1).body.tiendaId === 501, sent.at(-1)?.body?.tiendaId);
+const sentBefore = sent.length;
+r = await guide(o14.id);
+check('si la línea no coincide con ninguna tienda, no se adivina: no sale nada y dice cuáles hay', r.status === 400 && /no coincide/.test(r.json.error?.message ?? '') && /TIENDA DOS/.test(r.json.error?.message ?? '') && sent.length === sentBefore, r.json);
+r = await guide(o14.id, { storeId: 502 });
+check('eligiendo la tienda a mano, la guía sale', r.status === 200 && sent.at(-1).body.tiendaId === 502, sent.at(-1)?.body?.tiendaId);
+
 // ───────── Desconectar ─────────
 r = await call('DELETE', `/api/hermes/operators/${L}/logigho`, adm);
 r = await call('GET', '/api/hermes/operators', adm);

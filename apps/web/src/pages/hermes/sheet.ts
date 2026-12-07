@@ -19,6 +19,7 @@ export const COLUMNS: Record<string, string[]> = {
   externalRef: ['referencia', 'ref', 'id', 'numero de pedido'],
   document: ['cedula', 'documento', 'identificacion', 'identificacion (opcional)', 'numero de documento', 'cc', 'cedula del cliente'],
   operator: ['operador', 'operador logistico', 'plataforma', 'sale por'],
+  store: ['linea', 'tienda', 'linea de venta', 'tienda logigho'],
   _unitPrice: ['precio', 'precio unitario', 'precio por unidad', 'valor unitario'],
   _qty: ['cantidad', 'unidades'],
   _addressExtra: ['complementos', 'complemento', 'complemento direccion', 'complemento de direccion'],
@@ -118,9 +119,31 @@ function withHelpers(row: Row): Row {
   return out;
 }
 
+/**
+ * De qué plataforma es la hoja, por sus columnas. La de LogiGho trae «Línea» (la tienda) y «Tipo envío»;
+ * la carga masiva de Hoko trae «ID STOCK n» y «CANTIDAD STOCK n». Así cada pedido sale por su operador.
+ */
+export function sheetPlatform(header: string[]): 'hoko' | 'logigho' | '' {
+  const h = header.map(plain);
+  if (h.some((c) => /^(id|cantidad) stock \d+$/.test(c))) return 'hoko';
+  if (h.includes('linea') && h.some((c) => ['tipo envio', 'tipo de envio', 'transportadora mayor efectividad', 'direccion oficina'].includes(c))) return 'logigho';
+  return '';
+}
+
 /** Convierte lo pegado (Excel usa tabulaciones; un CSV, comas o punto y coma) en filas con campos del pedido. */
-export function parseSheet(text: string): { rows: Row[]; usedHeader: boolean } {
+export function parseSheet(text: string): { rows: Row[]; usedHeader: boolean; platform: 'hoko' | 'logigho' | '' } {
   const { rows, usedHeader, records } = parseColumns(text, COLUMNS, DEFAULT_ORDER, 3);
-  if (!usedHeader) return { rows, usedHeader };
-  return { rows: withHokoTotals(records, rows).map(withHelpers), usedHeader };
+  if (!usedHeader) return { rows, usedHeader, platform: '' };
+  const platform = sheetPlatform(records[0]);
+  const out = withHokoTotals(records, rows).map(withHelpers).map((r) => (platform && !r.operator ? { ...r, platform } : r));
+  return { rows: out, usedHeader, platform };
+}
+
+const storeKey = (s: string) => plain(s).replace(/[^a-z0-9]+/g, ' ').trim();
+/** La tienda de LogiGho que se llama como la línea del pedido (la misma regla del servidor). */
+export function storeForLine(cfg: { storeId?: number; storeName?: string; stores?: { id: number; name: string }[] } | null | undefined, line: string | null | undefined): number | null {
+  const key = storeKey(line ?? '');
+  if (!cfg || !key) return null;
+  const all = [{ id: cfg.storeId ?? 0, name: cfg.storeName ?? '' }, ...(cfg.stores ?? [])];
+  return all.find((s) => s.id && storeKey(s.name) === key)?.id ?? null;
 }

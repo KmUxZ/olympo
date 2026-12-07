@@ -10,7 +10,7 @@ import { MyOrders } from './MyOrders';
 import { LogighoGuidesModal } from './Operators';
 import type { OperatorList } from './Operators';
 
-interface Order { id: string; code: string; customerName: string; phone: string; city: string; items: { name: string; qty: number; free?: boolean }[]; total: number; payment: string; status: string; attention: boolean; attentionReason: string; addressCheck: { level: string } | null; customerRisk: string; sellerName: string | null; carrier: string; trackingNumber: string; operatorId: string | null; operatorName: string | null; createdAt: string; address: string; customerDocument?: string; guideState?: string }
+interface Order { id: string; code: string; customerName: string; phone: string; city: string; items: { name: string; qty: number; free?: boolean }[]; total: number; payment: string; status: string; attention: boolean; attentionReason: string; addressCheck: { level: string } | null; customerRisk: string; sellerName: string | null; carrier: string; trackingNumber: string; operatorId: string | null; operatorName: string | null; createdAt: string; address: string; customerDocument?: string; guideState?: string; storeName?: string }
 
 const TABS: [string, string][] = [['', 'Todos'], ['atencion', 'Por atender'], ['por_confirmar', 'Por confirmar'], ['confirmado', 'Por despachar'], ['despachado', 'Despachados'], ['en_reparto', 'En reparto'], ['novedad', 'Con novedad'], ['entregado', 'Entregados'], ['devuelto', 'Devueltos'], ['cancelado', 'Cancelados']];
 
@@ -143,7 +143,7 @@ function ManageOrders() {
                       <Badge tone={ORDER_STATUS[o.status]?.tone}>{ORDER_STATUS[o.status]?.label ?? o.status}</Badge>
                       {o.attention && <span className="sub" style={{ color: 'var(--color-danger)' }}>Necesita atención: {o.attentionReason}</span>}
                     </td>
-                    <td>{o.trackingNumber ? <><span className="mono">{o.trackingNumber}</span><span className="sub">{[o.carrier, o.operatorName].filter(Boolean).join(' · ')}</span></> : o.operatorName ? <span className="sub">Sale por {o.operatorName}</span> : '—'}</td>
+                    <td>{o.trackingNumber ? <><span className="mono">{o.trackingNumber}</span><span className="sub">{[o.carrier, o.operatorName, o.storeName].filter(Boolean).join(' · ')}</span></> : o.operatorName || o.storeName ? <span className="sub">{[o.operatorName && `Sale por ${o.operatorName}`, o.storeName].filter(Boolean).join(' · ')}</span> : '—'}</td>
                     <td>{o.sellerName ?? <span className="muted">—</span>}</td>
                     <td className="nowrap">{canGuide(o) && <><button className="btn primary sm" onClick={() => setGuiding([o])}>Guía LogiGho</button>{' '}</>}<button className="btn sm" onClick={() => setOpen(o.id)}>Abrir</button></td>
                   </tr>
