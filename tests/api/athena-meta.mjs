@@ -24,6 +24,8 @@ const creatives = {
   222: [
     { id: 'c3', body: 'Reloj inteligente resistente al agua a solo $79.900. 2 por $139.900', effective_object_story_id: 'P3_1154741510778127' },
     { id: 'c5', body: 'Reloj inteligente: el más vendido, $79.900', effective_object_story_id: 'P3_1154741510778999' },
+    // Anuncio de video con varios textos: el texto no viene en «body» y el enlace lleva el número del video.
+    { id: 'c6', body: '', effective_object_story_id: 'P3_1167486115858509', object_story_spec: { page_id: 'P3', video_data: { video_id: '1148361861446988' } }, asset_feed_spec: { bodies: [{ text: 'Reloj inteligente sumergible, $79.900' }, { text: 'Otro texto' }], videos: [{ video_id: '1625567469091796' }] } },
   ],
 };
 const pagesOf = { 111: [{ id: 'P1', name: 'King Boxer Oficial' }, { id: 'P2', name: 'Verdolaga Sport' }], 222: [{ id: 'P3', name: 'Gadgets Store' }] };
@@ -53,7 +55,9 @@ const SHORT = {
   reloj1: 'https://www.facebook.com/61500000000003/posts/1154741510778127/',
   reloj2: 'https://www.facebook.com/story.php?story_fbid=1154741510778999&id=61500000000003',
   perdido1: 'https://www.facebook.com/story.php?story_fbid=pfbid0abcdef&id=61599999999999',
-  boxer2: 'https://www.facebook.com/story.php?story_fbid=122150900001477746&id=61594332388056',
+  reloj3: 'https://www.facebook.com/reel/1625567469091796/',
+  reloj4: 'https://www.facebook.com/story.php?story_fbid=1148361861446988&id=61500000000003',
+  boxer2:'https://www.facebook.com/story.php?story_fbid=122150900001477746&id=61594332388056',
 };
 createServer((req, res) => {
   const code = req.url.slice(1);
@@ -135,13 +139,15 @@ await call('PUT', '/api/athena/settings', adm, { enabled: false, assistantName: 
 const boxerId = (await call('POST', '/api/athena/products', sup, { name: 'Combo de bóxers', price: 99900, offers: '12 bóxers + 12 medias', formPage: 'King Boxer' })).json.id;
 const poloId = (await call('POST', '/api/athena/products', sup, { name: 'Polo Nacional', price: 69900, formPage: 'Verdolaga' })).json.id;
 await call('POST', '/api/athena/products', sup, { name: 'Camiseta Nacional', price: 99900, formPage: 'Verdolaga' });
+const long = await call('POST', '/api/athena/products', sup, { name: 'Producto con descripción larga', price: 1000, active: false, description: 'Detalle. '.repeat(440) });
+check('la descripción de un producto acepta hasta 4.000 letras', long.status < 300 && Boolean(long.json.id), long);
 const line = (await call('POST', '/api/athena/lines', adm, { name: 'Tienda', pageId: PG, token: TOKEN, adsOnly: true })).json;
 check('la línea queda leyendo anuncios', line.adsOnly === true, line);
 await wait(1100);
-const chats = { boxer1: '573001000001', polo1: '573001000002', reloj1: '573001000003', reloj2: '573001000004', perdido1: '573001000005' };
+const chats = { boxer1: '573001000001', polo1: '573001000002', reloj1: '573001000003', reloj2: '573001000004', perdido1: '573001000005', reloj3: '573001000006', reloj4: '573001000007' };
 for (const [code, phone] of Object.entries(chats)) write(`${PG}_${phone}`, 'Hola, quiero información', code);
 await poll();
-check('sin Meta conectado, los anuncios quedan sin asignar y sin leer', (await ads()).length === 5 && (await ads()).every((a) => !a.productId && !a.info), await ads());
+check('sin Meta conectado, los anuncios quedan sin asignar y sin leer', (await ads()).length === 7 &&(await ads()).every((a) => !a.productId && !a.info), await ads());
 
 // ── Conectar Meta ──
 let m = await meta();
@@ -153,7 +159,7 @@ r = await call('PUT', '/api/athena/meta', adm, { token: GOOD });
 check('con un permiso bueno queda conectado, con sus cuentas y la fecha en que vence, sin devolver el permiso', r.status === 200 && r.json.meta.connected && r.json.meta.accounts === 2 && r.json.meta.userName === 'Dueño Prueba' && r.json.meta.expiresAt && !JSON.stringify(r.json).includes(GOOD), r.json);
 check('al conectar, revisa de una vez los anuncios que estaban sin producto', await until(async () => { const x = await meta(); return !x.reviewing && /Revisados/.test(x.status); }), await meta());
 m = await meta();
-check('lee los anuncios de todas las cuentas, pasando de página', m.ads === 5, m);
+check('lee los anuncios de todas las cuentas, pasando de página', m.ads === 6, m);
 check('el permiso va en la cabecera, nunca en la dirección', leaked.length === 0, leaked);
 
 // ── Lo que decidió con cada anuncio ──
@@ -164,9 +170,13 @@ a = await adOf('polo1');
 check('si duda, no lo asigna: deja la sugerencia', !a.productId && a.info.decision === 'sugerido' && a.info.product?.id === poloId && a.info.product.confidence === 'media' && a.info.pageName === 'Verdolaga Sport', a);
 const products = (await call('GET', '/api/athena/products', sup)).json.products;
 const drafts = products.filter((p) => p.name === 'Reloj inteligente');
-check('un anuncio de algo que no está en el catálogo crea un borrador apagado, con precio, ofertas y el texto del anuncio', drafts.length === 1 && !drafts[0].active && drafts[0].origin === 'anuncio' && drafts[0].price === 79900 && drafts[0].offers === '2 por $139.900' && drafts[0].description.includes('resistente al agua'), drafts);
+check('un anuncio de algo que no está en el catálogo crea un borrador apagado, con precio, ofertas y el texto del anuncio', drafts.length === 1 && !drafts[0].active && drafts[0].origin === 'anuncio' && drafts[0].price === 79900 && drafts[0].offers === '2 por $139.900' && drafts[0].description.includes('Reloj inteligente'), drafts);
 check('dos anuncios del mismo producto nuevo usan el mismo borrador', drafts[0]?.adLinks.includes('fb.me/reloj1') && drafts[0]?.adLinks.includes('fb.me/reloj2'), drafts[0]?.adLinks);
 check('el borrador se le muestra a quien revisa', (await adOf('reloj1')).info.decision === 'nuevo' && (await adOf('reloj1')).productId === drafts[0]?.id);
+for (const code of ['reloj3', 'reloj4']) {
+  a = await adOf(code);
+  check(`un anuncio de video con varios textos se encuentra por el número del video (${code}) y se lee su texto`, a.productId === drafts[0]?.id && a.info.text.includes('sumergible') && a.info.pageName === 'Gadgets Store', a);
+}
 a = await adOf('perdido1');
 check('un anuncio que no aparece en Meta no se asigna solo', !a.productId && a.info && a.info.decision !== 'auto', a);
 

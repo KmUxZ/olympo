@@ -133,11 +133,18 @@ async function isConnected(companyId: string): Promise<boolean> {
 
 // ───────── Lectura de los anuncios ─────────
 
-interface Creative { id: string; body?: string; title?: string; effective_object_story_id?: string; object_story_id?: string; object_story_spec?: { page_id?: string; link_data?: { message?: string; name?: string }; video_data?: { message?: string; title?: string }; photo_data?: { caption?: string } } }
+interface Creative {
+  id: string; body?: string; title?: string; video_id?: string; effective_object_story_id?: string; object_story_id?: string;
+  object_story_spec?: { page_id?: string; link_data?: { message?: string; name?: string }; video_data?: { message?: string; title?: string; video_id?: string }; photo_data?: { caption?: string } };
+  /** Anuncios con varios textos o videos, que Meta va rotando. */
+  asset_feed_spec?: { bodies?: { text?: string }[]; titles?: { text?: string }[]; videos?: { video_id?: string }[] };
+}
 
-/** El texto de un anuncio: el principal y, si no tiene, el de la publicación. */
-const textOf = (c: Creative) => (c.body || c.object_story_spec?.link_data?.message || c.object_story_spec?.video_data?.message || c.object_story_spec?.photo_data?.caption || '').trim();
-const titleOf = (c: Creative) => (c.title || c.object_story_spec?.link_data?.name || c.object_story_spec?.video_data?.title || '').trim();
+/** El texto de un anuncio: el principal y, si no tiene, el de la publicación o el primero de los que Meta rota. */
+const textOf = (c: Creative) => (c.body || c.object_story_spec?.link_data?.message || c.object_story_spec?.video_data?.message || c.object_story_spec?.photo_data?.caption || c.asset_feed_spec?.bodies?.find((b) => b.text?.trim())?.text || '').trim();
+const titleOf = (c: Creative) => (c.title || c.object_story_spec?.link_data?.name || c.object_story_spec?.video_data?.title || c.asset_feed_spec?.titles?.find((t) => t.text?.trim())?.text || '').trim();
+/** Los videos del anuncio: el enlace corto de un anuncio de video suele llevar el número del video. */
+const videosOf = (c: Creative) => [...new Set([c.video_id, c.object_story_spec?.video_data?.video_id, ...(c.asset_feed_spec?.videos ?? []).map((v) => v.video_id)].filter((v): v is string => Boolean(v && /^\d+$/.test(v))))].slice(0, 50);
 
 const syncing = new Map<string, Promise<number>>();
 /**
@@ -161,17 +168,18 @@ export function syncCreatives(companyId: string, quick = false): Promise<number>
       const worker = async () => {
         for (let id = queue.shift(); id; id = queue.shift()) {
           // Los más recientes salen primero: en una lectura normal se para al llegar a los que ya se conocían.
-          const list = await every<Creative>(token, `/act_${id}/adcreatives`, { fields: 'id,body,title,effective_object_story_id,object_story_id,object_story_spec', limit: '100' }, quick ? 1 : first ? 40 : 10, (batch) => !first && batch.every((c) => known.has(c.id)));
+          const list = await every<Creative>(token, `/act_${id}/adcreatives`, { fields: 'id,body,title,video_id,effective_object_story_id,object_story_id,object_story_spec,asset_feed_spec', limit: '100' }, quick ? 1 : first ? 40 : 10, (batch) => !first && batch.every((c) => known.has(c.id)));
           for (const c of list) {
             const story = c.effective_object_story_id || c.object_story_id || '';
             const [pageId, storyId] = story.includes('_') ? [story.slice(0, story.indexOf('_')), story.slice(story.indexOf('_') + 1)] : [c.object_story_spec?.page_id ?? '', story];
-            if (!storyId) continue;
+            const videos = videosOf(c);
+            if (!storyId && !videos.length) continue;
             if (!known.has(c.id)) added++;
             known.add(c.id);
             await db.query(
-              `INSERT INTO athena_meta_creatives (company_id, creative_id, account_id, page_id, story_id, body, title) VALUES ($1, $2, $3, $4, $5, $6, $7)
-               ON CONFLICT (company_id, creative_id) DO UPDATE SET page_id = $4, story_id = $5, body = $6, title = $7, seen_at = now()`,
-              [companyId, c.id, id, pageId, storyId, textOf(c).slice(0, 4000), titleOf(c).slice(0, 300)],
+              `INSERT INTO athena_meta_creatives (company_id, creative_id, account_id, page_id, story_id, body, title, video_ids) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+               ON CONFLICT (company_id, creative_id) DO UPDATE SET page_id = $4, story_id = $5, body = $6, title = $7, video_ids = $8, seen_at = now()`,
+              [companyId, c.id, id, pageId || (c.object_story_spec?.page_id ?? ''), storyId, textOf(c).slice(0, 4000), titleOf(c).slice(0, 300), videos],
             );
           }
           if (quick) continue;
@@ -205,6 +213,9 @@ export function storyFromUrl(raw: string): { pageId: string; storyId: string } |
   if (story && id) return { pageId: id, storyId: story };
   const m = /^\/([^/]+)\/(?:posts|videos|photos)\/(?:[^/]+\/)?([^/?#]+)/.exec(u.pathname);
   if (m) return { pageId: m[1], storyId: m[2] };
+  // Reels y videos sueltos: solo traen el número del video, sin la página.
+  const reel = /^\/(?:reel|reels|videos)\/(\d+)/.exec(u.pathname) ?? (/^\/watch\/?$/.test(u.pathname) && /^\d+$/.test(q.get('v') ?? '') ? [, q.get('v')!] : null);
+  if (reel) return { pageId: '', storyId: reel[1]! };
   return null;
 }
 
@@ -247,11 +258,14 @@ export function closestStory<T extends { story_id: string }>(storyId: string, li
 interface Found { status: 'leido' | 'sin_texto' | 'no_encontrado'; pageName: string; body: string }
 
 async function lookup(companyId: string, story: { pageId: string; storyId: string }): Promise<{ page_id: string; body: string; title: string } | null> {
-  const rows = (await db.query<{ page_id: string; story_id: string; body: string; title: string }>(
-    `SELECT page_id, story_id, body, title FROM athena_meta_creatives WHERE company_id = $1 AND (story_id = $2 OR right(story_id, 6) = right($2, 6))`,
+  const rows = (await db.query<{ page_id: string; story_id: string; body: string; title: string; video: boolean }>(
+    `SELECT page_id, story_id, body, title, $2 = ANY(video_ids) AS video FROM athena_meta_creatives
+      WHERE company_id = $1 AND (story_id = $2 OR right(story_id, 6) = right($2, 6) OR video_ids @> ARRAY[$2]::text[])
+      ORDER BY seen_at DESC`,
     [companyId, story.storyId],
   )).rows;
-  return closestStory(story.storyId, rows);
+  // El número exacto de la publicación primero; luego el del video (anuncios de video y reels); luego el más cercano.
+  return rows.find((r) => r.story_id === story.storyId) ?? rows.find((r) => r.video) ?? closestStory(story.storyId, rows);
 }
 
 /** Qué dice un anuncio y desde qué página se publica. */
@@ -267,11 +281,11 @@ async function readAd(companyId: string, link: string): Promise<Found> {
   const pageName = async (id: string) => (await db.query<{ name: string }>(`SELECT name FROM athena_meta_pages WHERE company_id = $1 AND (page_id = $2 OR alias_id = $2) AND name <> '' LIMIT 1`, [companyId, id])).rows[0]?.name ?? '';
   if (found) {
     // La página aparece con un número en el enlace y con otro en el anuncio: se recuerda que son la misma.
-    if (found.page_id && found.page_id !== story.pageId) await db.query(`INSERT INTO athena_meta_pages (company_id, page_id, alias_id) VALUES ($1, $2, $3) ON CONFLICT (company_id, page_id) DO UPDATE SET alias_id = $3`, [companyId, found.page_id, story.pageId]);
+    if (found.page_id && story.pageId && found.page_id !== story.pageId) await db.query(`INSERT INTO athena_meta_pages (company_id, page_id, alias_id) VALUES ($1, $2, $3) ON CONFLICT (company_id, page_id) DO UPDATE SET alias_id = $3`, [companyId, found.page_id, story.pageId]);
     const body = [found.title && !/^chatea con nosotros$/i.test(found.title) ? found.title : '', found.body].filter(Boolean).join('\n');
     return { status: body ? 'leido' : 'sin_texto', pageName: await pageName(found.page_id), body };
   }
-  const name = await pageName(story.pageId);
+  const name = story.pageId ? await pageName(story.pageId) : '';
   return { status: name ? 'sin_texto' : 'no_encontrado', pageName: name, body: '' };
 }
 

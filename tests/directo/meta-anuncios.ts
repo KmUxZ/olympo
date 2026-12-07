@@ -13,6 +13,10 @@ s = storyFromUrl('https://www.facebook.com/61594332388056/posts/pfbid028ao95iAp1
 check('/página/posts/…, también con pfbid', s?.pageId === '61594332388056' && s.storyId.startsWith('pfbid028'), s);
 s = storyFromUrl('https://www.facebook.com/61594332388056/videos/1878059510025607/');
 check('/página/videos/…', s?.storyId === '1878059510025607', s);
+s = storyFromUrl('https://www.facebook.com/reel/1625567469091796/');
+check('un reel: solo el número del video, sin página', s?.pageId === '' && s.storyId === '1625567469091796', s);
+s = storyFromUrl('https://www.facebook.com/watch/?v=1154741510778127');
+check('un video suelto (watch?v=)', s?.pageId === '' && s.storyId === '1154741510778127', s);
 check('una dirección que no es de una publicación no se toma', storyFromUrl('https://www.facebook.com/login/') === null && storyFromUrl('no es una dirección') === null);
 
 // ── El anuncio que le corresponde ──

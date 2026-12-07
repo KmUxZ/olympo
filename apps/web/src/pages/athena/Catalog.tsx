@@ -349,7 +349,7 @@ function ProductModal({ product, onClose, onSaved, onChanged }: { product: Produ
         <div className="grow"><Field label="Precio"><input required type="number" min={0} value={f.price} onChange={(e) => setF({ ...f, price: e.target.value })} /></Field></div>
       </div>
       <Field label="Descripción" hint="Para qué sirve, tallas, colores, qué incluye. Athena lo usa tal cual para responder.">
-        <textarea maxLength={1000} rows={4} value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} />
+        <textarea maxLength={4000} rows={6} value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} />
       </Field>
       <Field label="Mensaje de bienvenida de este producto (opcional)" hint="Lo primero que Athena le manda al cliente cuando le presenta este producto, tal cual está aquí (con emojis y saltos de línea), junto con las fotos. Si lo dejas vacío, usa el mensaje general de los ajustes.">
         <textarea maxLength={1500} rows={6} value={f.welcomeMessage} onChange={(e) => setF({ ...f, welcomeMessage: e.target.value })} placeholder={'Hola, bienvenido 😊\nTenemos disponible una excelente promoción:\n…\n¿En qué ciudad te ubicas?'} />

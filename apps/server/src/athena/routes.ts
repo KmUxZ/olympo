@@ -25,7 +25,7 @@ const MODELS = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'] as c
 
 const productBody = z.object({
   name: z.string().trim().min(2).max(120),
-  description: z.string().trim().max(1000).default(''),
+  description: z.string().trim().max(4000).default(''),
   price: z.number().int().min(0).max(100_000_000),
   offers: z.string().trim().max(600).default(''),
   /** Categoría del formulario de ventas a la que pertenece. */
