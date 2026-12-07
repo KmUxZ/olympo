@@ -1,0 +1,39 @@
+// Lectura de hojas en la importación de pedidos (apps/web/src/pages/hermes/sheet.ts). Datos ficticios.
+const { parseSheet } = await import('../../apps/web/src/pages/hermes/sheet.ts');
+let f = 0; const check = (n: string, c: boolean, x: unknown = '') => { console.log(`${c ? 'OK  ' : 'FAIL'} ${n} ${c ? '' : JSON.stringify(x).slice(0, 400)}`); if (!c) f++; };
+const T = '\t';
+
+// Hoja con las columnas de otra plataforma: «Celular WhatsApp», «Precio» y «Cantidad», «Complementos», «Teléfono llamadas».
+const head = ['Línea', 'Celular WhatsApp', 'Teléfono llamadas', 'Nombre', 'Documento', 'Ciudad', 'Tipo envío', 'Dirección', 'Barrio', 'Complementos', 'Vivienda', 'Dirección oficina', 'Fecha entrega', 'Producto', 'Cantidad', 'Precio', 'Observaciones', 'TRANSPORTADORA MAYOR EFECTIVIDAD'].join(T);
+const r1 = ['TIENDA UNO', '3001112233', '', 'Ana Prueba Uno', '', 'MEDELLIN/ANTIOQUIA', 'DIRECCIÓN', 'KR 10 # 20 - 30', 'Centro', 'apto 201', 'Apartamento', '', '2026-12-10', '2 CJN blanca XS', '1', '97800', 'Llamar antes', 'Interrapidísimo'].join(T);
+const r2 = ['TIENDA DOS', '573004445566', '3207778899', 'Beto Prueba Dos', '', 'CALI/VALLE', 'DIRECCIÓN', 'Calle 5 # 6 - 7', 'San Fernando', '', '', '', '2026-12-10', 'Bóxer gris', '3', '25.000', '"Portería azul\nsegundo piso"', 'Envía'].join(T);
+const r3 = ['TIENDA UNO', '3015556677', '', 'Carla Prueba Tres', '', 'BOGOTA/BOGOTA D.C.', 'DIRECCIÓN', 'Cra 7 # 45 - 10', 'Chapinero', '', '', '', '2026-12-11', 'TV 32" negro', '1', '450000', '', 'Coordinadora'].join(T);
+let p = parseSheet([head, r1, r2, r3, `${T}${T}${T}`].join('\r\n'));
+check('reconoce los títulos de la hoja', p.usedHeader, p);
+check('una celda con salto de línea no parte la fila, y las filas vacías no cuentan', p.rows.length === 3, p.rows.length);
+const [a, b, c] = p.rows;
+check('«Celular WhatsApp» es el teléfono', a.phone === '3001112233' && b.phone === '573004445566', [a.phone, b.phone]);
+check('nombre, ciudad, barrio y producto', a.customerName === 'Ana Prueba Uno' && a.city === 'MEDELLIN/ANTIOQUIA' && a.neighborhood === 'Centro' && a.products === '2 CJN blanca XS', a);
+check('«Precio» con cantidad 1 es el valor a cobrar', a.total === '97800', a.total);
+check('precio × cantidad, y la cantidad va con el producto', b.total === '75000' && b.products === '3 × Bóxer gris', [b.total, b.products]);
+check('los complementos se pegan a la dirección', a.address === 'KR 10 # 20 - 30 apto 201', a.address);
+check('el otro teléfono queda en las indicaciones', b.notes.includes('Portería azul segundo piso') && b.notes.includes('3207778899'), b.notes);
+check('si no hay otro teléfono, las indicaciones quedan igual', a.notes === 'Llamar antes', a.notes);
+check('unas comillas dentro del texto (32") no dañan la fila', c.products === 'TV 32" negro' && c.total === '450000' && c.phone === '3015556677', c);
+check('no se envían los campos de apoyo', !Object.keys(a).some((k) => k.startsWith('_')), Object.keys(a));
+
+// La plantilla de Hermes sigue igual.
+p = parseSheet(['Nombre\tTeléfono\tDirección\tBarrio\tCiudad\tProductos\tValor', 'Laura Gómez\t3001234567\tCalle 10 # 5-20\tCentro\tCali\t2 fajas talla M\t120000'].join('\n'));
+check('la plantilla de Hermes se lee igual', p.rows.length === 1 && p.rows[0].total === '120000' && p.rows[0].phone === '3001234567', p.rows);
+// Sin títulos, en el orden de siempre.
+p = parseSheet('Laura Gómez\t3001234567\tCalle 10 # 5-20\tCentro\tCali\t2 fajas talla M\t120000');
+check('sin títulos se lee en el orden de siempre', !p.usedHeader && p.rows[0].customerName === 'Laura Gómez' && p.rows[0].total === '120000', p);
+// CSV con punto y coma.
+p = parseSheet('Nombre;Celular;Dirección;Barrio;Ciudad;Producto;Valor\nLuis;3009990000;"Calle 1 # 2-3; casa";Centro;Pasto;Faja;80000');
+check('CSV con punto y coma y comillas', p.rows[0].address === 'Calle 1 # 2-3; casa' && p.rows[0].total === '80000', p.rows);
+// Hoko: cantidad × precio por unidad.
+p = parseSheet(['NOMBRE\tTELEFONO\tDIRECCION\tCIUDAD\tID STOCK 1\tCANTIDAD STOCK 1\tPRECIO POR UNIDAD STOCK 1', 'Ana\t3001112233\tCalle 1 # 2-3\tCali\t55\t2\t40000'].join('\n'));
+check('la plantilla de Hoko sigue sumando cantidad × precio', p.rows[0].total === '80000', p.rows);
+
+console.log(f ? `\n${f} FALLARON` : '\nTODO OK');
+process.exit(f ? 1 : 0);

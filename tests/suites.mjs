@@ -22,6 +22,7 @@ export const SUITES = [
   { name: 'vendedora', kind: 'api', file: 'seller.mjs', what: 'Lo que puede hacer una vendedora con sus pedidos' },
   { name: 'validar', kind: 'api', file: 'validate.mjs', what: 'Validación de dirección, teléfono y duplicados al crear' },
   { name: 'importar', kind: 'api', file: 'import.mjs', what: 'Importación de pedidos en lote' },
+  { name: 'importar-hoja', kind: 'directo', file: 'import-hoja.ts', what: 'Lectura de hojas de otras plataformas: títulos, comillas y saltos de línea' },
   { name: 'chats', kind: 'api', file: 'chats.mjs', what: 'Bandeja de conversaciones de Hermes' },
   { name: 'etapas-hoko', kind: 'api', file: 'etapas.mjs', what: 'Filtro de Chats por la etapa de la guía en Hoko' },
   { name: 'modo-confirmacion', kind: 'api', file: 'modo.mjs', what: 'Confirmación obligatoria, informativa o sin mensaje' },
