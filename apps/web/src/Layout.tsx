@@ -205,7 +205,7 @@ export function Layout() {
   const groups = [...(NAV[product] ?? []), ACCOUNT];
   // Pendientes del otro producto, para avisar en el selector.
   const pendingIn = (p: string) => (!counts ? 0 : p === 'hermes' ? counts.hermesAttention : p === 'athena' ? counts.athenaAttention + (counts.athenaWarnings ?? 0) : p === 'zeus' ? counts.zeusAttention : counts.openAlerts + counts.unreadMessages);
-  const others = owned.filter((p) => p !== product);
+  const others = owned.filter((p) => p !== product && !(PRODUCT_INFO[p]?.staffOnly && role === 'seller'));
   const otherPending = others.reduce((n, p) => n + pendingIn(p), 0);
 
   return (
@@ -230,12 +230,14 @@ export function Layout() {
             <div className="switcher-menu" role="menu">
               <div className="switcher-title"><OlympoMark size={16} /> Productos de OLYMPO</div>
               {Object.entries(PRODUCT_INFO).filter(([key, p]) => !p.internal || owned.includes(key)).map(([key, p]) => {
-                const has = owned.includes(key);
+                // Athena no tiene pantallas para las vendedoras: se muestra, pero sin llevar a ningún lado.
+                const staffOnly = Boolean(p.staffOnly) && role === 'seller';
+                const has = owned.includes(key) && !staffOnly;
                 const body = (
                   <>
                     <p.Mark size={26} />
                     <span className="switcher-name"><strong>{p.name}</strong><span>{p.tagline}</span></span>
-                    {key === product ? <span className="badge ok plain">Aquí</span> : has ? pendingIn(key) > 0 && <em className="count">{pendingIn(key)}</em> : <span className="badge plain">{p.available ? 'No contratado' : 'Próximamente'}</span>}
+                    {key === product ? <span className="badge ok plain">Aquí</span> : has ? pendingIn(key) > 0 && <em className="count">{pendingIn(key)}</em> : <span className="badge plain">{staffOnly && owned.includes(key) ? 'Solo supervisión' : p.available ? 'No contratado' : 'Próximamente'}</span>}
                   </>
                 );
                 return has ? (
