@@ -285,7 +285,7 @@ function LogighoCard({ operator, onChanged }: { operator: Operator; onChanged: (
         <>
           <p className="small" style={{ margin: 0 }}>
             Tienda <strong>{saved.storeName || `n.º ${saved.storeId}`}</strong> · <strong>{CARRIER_LABEL[saved.carrier] ?? saved.carrier}</strong> · {saved.weight} kg, {saved.length}×{saved.width}×{saved.height} cm
-            {(saved.stores?.length ?? 0) > 1 ? <> · al generar cada guía se puede elegir otra de las {saved.stores!.length} tiendas</> : null}{saved.productId ? <> · producto n.º {saved.productId}</> : null} · {saved.document ? 'con documento por defecto' : 'pide la cédula del cliente en cada guía'}
+            {(saved.stores?.length ?? 0) > 1 ? <> · al generar cada guía se puede elegir otra de las {saved.stores!.length} tiendas</> : null}{saved.productId ? <> · producto n.º {saved.productId}</> : null} · {saved.document ? 'con documento por defecto' : 'identificación: el celular del cliente'}
           </p>
           <p className="xs muted" style={{ margin: 0 }}>En cada pedido confirmado aparece «Generar guía en LogiGho». LogiGho no avisa reparto ni novedades: Hermes solo trae de allí la entrega y la devolución, unas horas después de que pasan.</p>
           <div className="actions">
@@ -329,7 +329,7 @@ function LogighoCard({ operator, onChanged }: { operator: Operator; onChanged: (
               <div className="row">{num('weight', 'Peso (kg)')}{num('length', 'Largo (cm)')}{num('width', 'Ancho (cm)')}{num('height', 'Alto (cm)')}</div>
               <div className="row">
                 <div className="grow"><Field label="Producto de LogiGho (número)" hint="El producto del catálogo con el que sale cada guía. Las tiendas de dropshipping lo exigen."><input type="number" min={1} value={cfg.productId} onChange={(e) => setCfg({ ...cfg, productId: e.target.value })} /></Field></div>
-                <div className="grow"><Field label="Documento por defecto (opcional)" hint="Se usa cuando el pedido no trae la cédula del cliente. Vacío: sin cédula no se crea la guía."><input inputMode="numeric" maxLength={15} value={cfg.document} onChange={(e) => setCfg({ ...cfg, document: e.target.value })} /></Field></div>
+                <div className="grow"><Field label="Documento por defecto (opcional)" hint="Se usa cuando el pedido no trae la cédula del cliente. Vacío: va el celular del cliente como identificación."><input inputMode="numeric" maxLength={15} value={cfg.document} onChange={(e) => setCfg({ ...cfg, document: e.target.value })} /></Field></div>
               </div>
             </>
           )}
@@ -358,7 +358,7 @@ export function LogighoGuidesModal({ orders, operators, onClose, onDone }: { ord
   const [busy, setBusy] = useState(false);
   const [current, setCurrent] = useState<string | null>(null);
   const pending = orders.filter((o) => !results[o.id]?.ok);
-  const ready = pending.filter((o) => fallback || (docs[o.id] ?? '').replace(/\D/g, '').length >= 5);
+  const ready = pending;
   const cash = (n: number) => `$${Number(n ?? 0).toLocaleString('es-CO')}`;
 
   async function run() {
@@ -405,7 +405,7 @@ export function LogighoGuidesModal({ orders, operators, onClose, onDone }: { ord
         </div>
         <div className="table-wrap" style={{ maxHeight: '50vh', overflowY: 'auto' }}>
           <table>
-            <thead><tr><th>Pedido</th><th>Cliente y dirección</th><th>Cobra</th><th>Cédula</th><th>Resultado</th></tr></thead>
+            <thead><tr><th>Pedido</th><th>Cliente y dirección</th><th>Cobra</th><th>Cédula (opcional)</th><th>Resultado</th></tr></thead>
             <tbody>
               {orders.map((o) => {
                 const r = results[o.id];
@@ -414,15 +414,15 @@ export function LogighoGuidesModal({ orders, operators, onClose, onDone }: { ord
                     <td className="nowrap"><strong>{o.code}</strong></td>
                     <td style={{ maxWidth: 300 }}>{o.customerName}<span className="sub">{o.address} · {o.city}</span></td>
                     <td className="nowrap">{o.payment === 'pagado' ? 'Ya pagado' : cash(o.total)}</td>
-                    <td><input aria-label={`Cédula del pedido ${o.code}`} inputMode="numeric" maxLength={20} style={{ width: 140 }} disabled={busy || r?.ok} value={docs[o.id] ?? ''} placeholder={fallback ? 'La del operador' : 'Solo números'} onChange={(e) => setDocs({ ...docs, [o.id]: e.target.value })} /></td>
-                    <td style={{ maxWidth: 320 }}>{current === o.id ? <span className="muted">Creando…</span> : r ? (r.ok ? <Badge tone="ok">{r.text}</Badge> : <><Badge tone="danger">No se creó</Badge><div className="small muted">{r.text}</div></>) : !fallback && (docs[o.id] ?? '').replace(/\D/g, '').length < 5 ? <span className="small muted">Falta la cédula</span> : '—'}</td>
+                    <td><input aria-label={`Cédula del pedido ${o.code}`} inputMode="numeric" maxLength={20} style={{ width: 140 }} disabled={busy || r?.ok} value={docs[o.id] ?? ''} placeholder={fallback ? 'La del operador' : 'Su celular'} onChange={(e) => setDocs({ ...docs, [o.id]: e.target.value })} /></td>
+                    <td style={{ maxWidth: 320 }}>{current === o.id ? <span className="muted">Creando…</span> : r ? (r.ok ? <Badge tone="ok">{r.text}</Badge> : <><Badge tone="danger">No se creó</Badge><div className="small muted">{r.text}</div></>) : '—'}</td>
                   </tr>
                 );
               })}
             </tbody>
           </table>
         </div>
-        <p className="small muted" style={{ margin: 0 }}>Cada guía es un envío real y cuesta. Revisa direcciones y valores antes de generar. {fallback ? 'Los pedidos sin cédula salen con el documento por defecto del operador.' : 'Los pedidos sin cédula se saltan.'}</p>
+        <p className="small muted" style={{ margin: 0 }}>Cada guía es un envío real y cuesta. Revisa direcciones y valores antes de generar. {fallback ? 'Los pedidos sin cédula salen con el documento por defecto del operador.' : 'Los pedidos sin cédula salen con el celular del cliente como identificación.'}</p>
         <div className="actions">
           <button className="btn" disabled={busy} onClick={onClose}>{done > 0 ? 'Listo' : 'Cancelar'}</button>
           <button className="btn primary" disabled={busy || !operatorId || ready.length === 0} onClick={() => void run()}>{busy ? 'Generando…' : `Generar ${ready.length} guía(s)`}</button>

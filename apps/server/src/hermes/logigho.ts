@@ -21,7 +21,7 @@ export interface LogighoConfig {
   length: number;
   width: number;
   height: number;
-  /** Documento que se usa cuando el pedido no trae el del cliente. Vacío = sin el del cliente no se crea la guía. */
+  /** Documento que se usa cuando el pedido no trae el del cliente. Vacío = va el celular del cliente, que es lo que la empresa pone a mano en LogiGho. */
   document: string;
 }
 
@@ -75,7 +75,7 @@ export function buildShipment(o: OrderRow, cfg: LogighoConfig, document: string)
   const { first, last } = splitName(o.customer_name);
   if (!first || !last) issues.push('Falta el nombre completo del cliente (nombre y apellido).');
   else if (`${first} ${last}`.length > lim.name) issues.push(`El nombre del cliente pasa de ${lim.name} letras, que es lo que acepta ${CARRIER_NAMES[cfg.carrier]}.`);
-  if (!validDocument(document)) issues.push('Falta la cédula del cliente.');
+  if (!validDocument(document)) issues.push('Falta la identificación del cliente: no trae cédula y su celular no sirve para ponerlo en su lugar.');
   const phone = digits(o.phone).slice(-10);
   if (!/^3\d{9}$/.test(phone)) issues.push('El celular del cliente no es un celular colombiano de 10 dígitos.');
   const address = clean(o.address);
@@ -218,7 +218,8 @@ export async function createGuide(companyId: string, orderId: string, actor: str
     await db.query(`UPDATE hermes_orders SET customer_document = $2 WHERE id = $1`, [o.id, typed]);
     o = { ...o, customer_document: typed };
   }
-  const { body, issues } = buildShipment(o, cfg, o.customer_document || cfg.document);
+  // Sin cédula ni documento por defecto, la identificación es el celular del cliente (10 dígitos).
+  const { body, issues } = buildShipment(o, cfg, o.customer_document || cfg.document || digits(o.phone).slice(-10));
   if (issues.length) throw new GuideError('datos', issues.join(' '));
 
   // La clave del intento: el mismo pedido con los mismos datos nunca crea dos guías, aunque se pida dos veces.

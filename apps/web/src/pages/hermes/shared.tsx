@@ -226,8 +226,8 @@ export function OrderDetailModal({ orderId, onClose, onChanged }: { orderId: str
                         </select>
                       </Field>
                     )}
-                    <Field label="Cédula del cliente" hint={guideOp?.logigho?.document ? 'Si la dejas vacía, la guía sale con el documento por defecto del operador.' : 'La transportadora la exige para crear la guía.'}>
-                      <input inputMode="numeric" maxLength={20} required={!guideOp?.logigho?.document} value={guide.document} onChange={(e) => setGuide({ ...guide, document: e.target.value })} placeholder="Solo números" />
+                    <Field label="Cédula del cliente (opcional)" hint={guideOp?.logigho?.document ? 'Si la dejas vacía, la guía sale con el documento por defecto del operador.' : 'Si la dejas vacía, la guía sale con el celular del cliente como identificación.'}>
+                      <input inputMode="numeric" maxLength={20} value={guide.document} onChange={(e) => setGuide({ ...guide, document: e.target.value })} placeholder="Solo números" />
                     </Field>
                     <p className="small muted" style={{ margin: 0 }}>Se crea un envío real a nombre de <strong>{o.customerName}</strong> en <strong>{o.city}</strong>, {o.payment === 'pagado' ? 'sin cobro al entregar' : <>cobrando <strong>{money(o.total)}</strong> al entregar</>}. Revisa la dirección antes: una guía creada cuesta.</p>
                     <div className="actions"><button type="button" className="btn sm" onClick={() => setPanel(null)}>Volver</button><button className="btn primary sm" disabled={busy || (logighoOps.length > 1 && !guide.operatorId)}>{busy ? 'Creando la guía…' : 'Generar guía y avisar al cliente'}</button></div>

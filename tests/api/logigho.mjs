@@ -99,8 +99,6 @@ const o1 = await order('Ana María Uno Pérez', '3005552001');
 r = await guide(o1.id, { document: '1020304050' });
 check('sin confirmar no se genera', r.status === 400 && sent.length === 0, r.json);
 await confirm(o1.id);
-r = await guide(o1.id);
-check('sin cédula no se genera y no sale nada a LogiGho', r.status === 400 && /c[eé]dula/i.test(r.json.error?.message ?? '') && sent.length === 0, r.json);
 r = await guide(o1.id, { document: '12' });
 check('cédula mal escrita: se rechaza', r.status === 400 && sent.length === 0, r.json);
 r = await guide(o1.id, { document: '1.020.304.050' });
@@ -219,6 +217,10 @@ check('importar: el pedido queda con su cédula y su operador', o9.customerDocum
 await confirm(o9.id);
 r = await guide(o9.id);
 check('importado con cédula: la guía sale sin pedir nada más', r.status === 200 && r.json.state === 'creada' && sent.at(-1).body.destinatario.numeroDocumento === '1088123456' && sent.at(-1).body.destinatario.ciudad === '66001000', [r.json, sent.at(-1)?.body]);
+const o11 = await order('Luis Once Mora', '3005552011');
+await confirm(o11.id);
+r = await guide(o11.id);
+check('sin cédula: la guía sale con el celular del cliente como identificación', r.status === 200 && r.json.state === 'creada' && sent.at(-1).body.destinatario.numeroDocumento === '3005552011', [r.json, sent.at(-1)?.body?.destinatario]);
 
 // ───────── Desconectar ─────────
 r = await call('DELETE', `/api/hermes/operators/${L}/logigho`, adm);
