@@ -140,10 +140,11 @@ if (!AI) {
   const n = seen.length;
   await call('POST', '/api/athena/inbound', adm, { phone: '3005551234', text: 'sí' });
   check('no crea un segundo pedido en la misma conversación', (await call('GET', '/api/hermes/orders', sup)).json.orders.length === 1 && seen.length > n);
-  // Dirección incompleta: la herramienta le dice al modelo qué falta
+  // Dirección incompleta: la venta no se frena. La herramienta guarda, dice qué queda por revisar
+  // y le pide al modelo no preguntárselo al cliente: el equipo lo revisa.
   s = await call('POST', '/api/athena/inbound', adm, { phone: '3005559999', text: 'direccion incompleta' });
   const tr2 = seen.at(-1).body.messages.at(-1).content[0].content;
-  check('con dirección incompleta la herramienta explica qué falta', tr2.includes('Falta o hay que corregir') && /v[ií]a|barrio/i.test(tr2), tr2);
+  check('con dirección incompleta la venta sigue y el equipo revisa lo que falta', tr2.includes('Guardado') && tr2.includes('Queda por revisar') && /v[ií]a|barrio/i.test(tr2) && /no se lo preguntes/i.test(tr2), tr2);
   // La IA escribió lo mismo antes y después de usar la herramienta: al cliente le llega una sola vez.
   check('si la IA repite su respuesta tras usar una herramienta, llega una sola vez', (JSON.stringify((await conv(s.json.conversationId)).messages).match(/falta un dato/g) ?? []).length === 1, (await conv(s.json.conversationId)).messages);
   // Pasar a una persona
