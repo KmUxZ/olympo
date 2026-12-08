@@ -230,13 +230,15 @@ export function athenaRoutes(app: FastifyInstance): void {
   interface AdProduct { id: string; name: string; ad_links: string[]; form_page: string; extra_pages: { page: string; links: string[] }[] }
   // Los anuncios desde los que han llegado clientes, para decirle a Athena de qué producto es cada uno.
   app.get('/api/athena/ads', guard('admin', 'supervisor'), async (req) => {
+    // Con `links` se traen esos anuncios aunque no estén entre los 300 más recientes (lo que encontró la búsqueda por enlace de Facebook).
+    const { links } = parse(z.object({ links: z.string().max(4000).optional().transform((v) => (v ? v.split(',').map((x) => x.trim()).filter(Boolean).slice(0, 50) : [])) }), req.query);
     const [seen, products, perLine, infos] = await Promise.all([
       db.query<{ link: string; chats: number; sales: number; lastAt: Date; lineName: string | null }>(
         `SELECT a.link, count(DISTINCT a.chat_key)::int AS chats, max(a.seen_at) AS "lastAt", max(l.name) AS "lineName",
                 (SELECT count(*)::int FROM athena_conversations c WHERE c.company_id = $1 AND c.ad_link = a.link AND c.order_code <> '' AND NOT c.is_shadow AND NOT c.is_test) AS sales
            FROM athena_ad_sightings a LEFT JOIN athena_lines l ON l.id = a.line_id
-          WHERE a.company_id = $1 GROUP BY a.link ORDER BY max(a.seen_at) DESC LIMIT 300`,
-        [req.ctx.companyId],
+          WHERE a.company_id = $1 ${links.length ? 'AND a.link = ANY($2::text[])' : ''} GROUP BY a.link ORDER BY max(a.seen_at) DESC LIMIT 300`,
+        links.length ? [req.ctx.companyId, links] : [req.ctx.companyId],
       ),
       db.query<AdProduct>(`SELECT id, name, ad_links, form_page, extra_pages FROM athena_products WHERE company_id = $1 ORDER BY created_at`, [req.ctx.companyId]),
       // Un mismo anuncio puede traer chats a más de un WhatsApp: se cuenta por línea, sin quedarse con una sola.
@@ -264,6 +266,11 @@ export function athenaRoutes(app: FastifyInstance): void {
     for (const p of products.rows) for (const link of p.ad_links ?? []) if (!owner.has(link)) owner.set(link, { id: p.id, name: p.name, page: (p.extra_pages ?? []).find((x) => x.links.includes(link))?.page ?? p.form_page });
     // «lineName» es la línea por la que más chats han entrado; «lines», todas, con su cuenta.
     return { ads: seen.rows.map((a) => ({ ...a, lineName: linesOf.get(a.link)?.[0]?.name ?? null, lines: linesOf.get(a.link) ?? [], productId: owner.get(a.link)?.id ?? null, productName: owner.get(a.link)?.name ?? null, page: owner.get(a.link)?.page ?? '', info: infoOf.get(a.link) ?? null })) };
+  });
+  /** Encuentra el anuncio de un enlace de Facebook que no es el del clic (compartir un video, el reel, la publicación). */
+  app.get('/api/athena/ads/find', guard('admin', 'supervisor'), async (req) => {
+    const { url } = parse(z.object({ url: z.string().trim().min(8).max(600) }), req.query);
+    return metaAds.findAdLinks(req.ctx.companyId, url);
   });
   /** Asigna un anuncio a un producto (o lo deja sin asignar). Un anuncio es de un solo producto y, si el producto se vende desde varias páginas, de una sola de ellas. */
   app.put('/api/athena/ads', guard('admin', 'supervisor'), async (req) => {
@@ -465,12 +472,13 @@ export function athenaRoutes(app: FastifyInstance): void {
 
   // ───────── Líneas de WhatsApp ─────────
   // Cada línea es una página de Pancake con su conexión, su modo (sombra o en vivo) y lo que vende.
+  // «Hoy» es el día de la empresa (Colombia), no el del servidor: el tope de chats se reinicia a medianoche local.
   const LINE_STATE = `SELECT l.id, l.name, l.pancake_page_id AS "pageId", (l.pancake_token IS NOT NULL) AS "hasToken", l.shadow_enabled AS enabled, l.shadow_since AS since, l.shadow_checked_at AS "checkedAt",
               l.shadow_status AS status, l.shadow_daily_limit AS "dailyLimit", l.live_enabled AS "liveEnabled", l.live_over_staff AS "liveOverStaff", l.live_since AS "liveSince", l.live_from AS "liveFrom", l.live_to AS "liveTo",
               l.welcome_message AS "welcomeMessage", l.form_page AS "formPage", l.form_pages AS "formPages", l.skip_hermes AS "skipHermes", l.quiet_tag AS "quietTag", l.sweep_times AS "sweepTimes", l.sweep_status AS "sweepStatus", l.live_products AS "onlyProducts", l.ads_only AS "adsOnly", (SELECT count(DISTINCT a.chat_key)::int FROM athena_ad_sightings a WHERE a.line_id = l.id) AS "adChats", l.webhook_key AS "webhookKey", l.webhook_at AS "webhookAt",
-              (SELECT count(*)::int FROM athena_conversations c WHERE c.line_id = l.id AND c.is_live AND c.created_at >= date_trunc('day', now())) AS "liveToday",
+              (SELECT count(*)::int FROM athena_conversations c WHERE c.line_id = l.id AND c.is_live AND c.created_at >= ${shadow.todayStartSql('l.company_id')}) AS "liveToday",
               (SELECT count(*)::int FROM athena_conversations c WHERE c.line_id = l.id AND c.is_live) AS "liveTotal",
-              (SELECT count(*)::int FROM athena_conversations c WHERE c.line_id = l.id AND c.is_shadow AND c.created_at >= date_trunc('day', now())) AS today,
+              (SELECT count(*)::int FROM athena_conversations c WHERE c.line_id = l.id AND c.is_shadow AND c.created_at >= ${shadow.todayStartSql('l.company_id')}) AS today,
               (SELECT count(*)::int FROM athena_conversations c WHERE c.line_id = l.id AND c.is_shadow) AS total
          FROM athena_lines l`;
   const EMPTY_LINE = { id: null, name: '', pageId: '', hasToken: false, enabled: false, since: null, checkedAt: null, status: '', dailyLimit: 50, today: 0, total: 0, liveEnabled: false, liveOverStaff: false, liveSince: null, liveFrom: '', liveTo: '', liveToday: 0, liveTotal: 0, welcomeMessage: '', formPage: '', formPages: [], skipHermes: false, quietTag: '', sweepTimes: [], sweepStatus: '', onlyProducts: [], adsOnly: false, adChats: 0 };

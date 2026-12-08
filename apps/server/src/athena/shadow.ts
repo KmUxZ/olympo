@@ -8,7 +8,7 @@ import * as pancake from '../hermes/pancake.ts';
 import { aiReady } from './brain.ts';
 import * as engine from './engine.ts';
 import * as metaAds from './meta-ads.ts';
-import { localParts, localToUtc } from '../core/time.ts';
+import { localParts, localToUtc, startOfLocalDay } from '../core/time.ts';
 import { alertConfig } from './alerts.ts';
 import { spendOf } from './health.ts';
 
@@ -42,6 +42,21 @@ export function inLiveWindow(from: string, to: string, timezone: string, at = ne
 const LINE_SELECT = `SELECT l.id, l.name, l.company_id, l.pancake_page_id, l.pancake_token, l.shadow_since, l.shadow_cursor, l.shadow_daily_limit, l.live_enabled, l.live_since, l.live_from, l.live_to, l.live_over_staff, l.skip_hermes, l.webhook_at, l.quiet_tag, l.sweep_times, l.sweep_done_at, c.plan_limits->>'athenaChats' AS chats, l.live_products AS only_products, (l.ads_only AND NOT l.shadow_enabled) AS collect_only, c.timezone
        FROM athena_lines l JOIN core_companies c ON c.id = l.company_id
       WHERE (l.shadow_enabled OR l.ads_only) AND l.shadow_since IS NOT NULL AND l.pancake_token IS NOT NULL AND l.pancake_page_id <> '' AND c.status = 'active' AND c.products ? 'athena'`;
+
+/**
+ * SQL del inicio de «hoy» en la hora de la empresa (medianoche de Colombia), no en la del servidor.
+ * `company` es la expresión con el identificador de la empresa (un parámetro o una columna).
+ */
+export const todayStartSql = (company: string) =>
+  `(SELECT date_trunc('day', now() AT TIME ZONE z.tz) AT TIME ZONE z.tz FROM (SELECT coalesce(nullif(co.timezone, ''), 'America/Bogota') AS tz FROM core_companies co WHERE co.id = ${company}) z)`;
+
+/** Cuántos chats nuevos tomó hoy una línea (en vivo o en sombra): es lo que se compara con su tope diario. Hoy = día local de la empresa. */
+export async function countToday(s: { company_id: string; id: string; timezone: string }, live: boolean): Promise<number> {
+  return (await db.query<{ n: number }>(
+    `SELECT count(*)::int AS n FROM athena_conversations WHERE company_id = $1 AND line_id = $2 AND ${live ? 'is_live' : 'is_shadow'} AND created_at >= $3`,
+    [s.company_id, s.id, startOfLocalDay(s.timezone || 'America/Bogota')],
+  )).rows[0].n;
+}
 
 /** Las líneas de una empresa que Athena está leyendo (conectadas y encendidas). */
 async function linesOf(companyId: string): Promise<ShadowRow[]> {
@@ -521,7 +536,7 @@ async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string, ado
   }
   if (!quiet && picked && conv?.is_shadow && live && untouched) {
     // Estaba en sombra esperando respuesta: pasa a en vivo. Lo que Athena «habría dicho» nunca se envió, así que se quita.
-    const today = (await db.query(`SELECT count(*)::int AS n FROM athena_conversations WHERE company_id = $1 AND line_id = $2 AND is_live AND created_at >= date_trunc('day', now())`, [s.company_id, s.id])).rows[0].n;
+    const today = await countToday(s, true);
     if (today < s.shadow_daily_limit) {
       await db.query(`DELETE FROM athena_messages WHERE conversation_id = $1 AND ((role = 'athena' AND meta->>'shadow' = 'true') OR (role = 'sistema' AND body LIKE 'En sombra%'))`, [conv.id]);
       conv = (await db.query<engine.Conversation>(`UPDATE athena_conversations SET is_shadow = false, is_live = true, status = 'bot', draft = '{}'::jsonb, order_code = '', live_from = $2 WHERE id = $1 RETURNING *`, [conv.id, new Date(first!.getTime() - 1000)])).rows[0];
@@ -542,7 +557,7 @@ async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string, ado
       skipped.add(`${s.company_id}|${externalId}`);
       return null;
     }
-    const today = (await db.query(`SELECT count(*)::int AS n FROM athena_conversations WHERE company_id = $1 AND line_id = $2 AND ${live ? 'is_live' : 'is_shadow'} AND created_at >= date_trunc('day', now())`, [s.company_id, s.id])).rows[0].n;
+    const today = await countToday(s, live);
     if (today >= s.shadow_daily_limit) return null; // se reintenta mañana si sigue con actividad
     conv = (await db.query<engine.Conversation>(
       `INSERT INTO athena_conversations (company_id, phone, customer_name, is_shadow, is_live, external_id, status, live_from, line_id) VALUES ($1, $2, '', $4, $5, $3, 'bot', $6, $7)
@@ -790,7 +805,7 @@ async function sweepChat(s: ShadowRow, ch: pancake.Channel, externalId: string, 
     if (!(await pickedAd(s, ad))) return 'nada';
   }
   if (!conv?.is_live) {
-    const today = (await db.query(`SELECT count(*)::int AS n FROM athena_conversations WHERE company_id = $1 AND line_id = $2 AND is_live AND created_at >= date_trunc('day', now())`, [s.company_id, s.id])).rows[0].n;
+    const today = await countToday(s, true);
     if (today >= s.shadow_daily_limit) return 'limite';
   }
   const taken = conv?.is_live && conv.status === 'bot' ? conv : await makeLive(s.company_id, externalId, conv, s.id);
