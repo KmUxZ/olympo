@@ -8,8 +8,9 @@ import * as pancake from '../hermes/pancake.ts';
 import { aiReady } from './brain.ts';
 import * as engine from './engine.ts';
 import * as metaAds from './meta-ads.ts';
-import { localParts } from '../core/time.ts';
+import { localParts, localToUtc } from '../core/time.ts';
 import { alertConfig } from './alerts.ts';
+import { spendOf } from './health.ts';
 
 const MAX_CONVERSATIONS_PER_RUN = 120;
 /** Al encender Athena en vivo también toma los chats de este rato hacia atrás que nadie del equipo ha respondido. */
@@ -18,8 +19,15 @@ export const LIVE_BACKLOG_MS = 2 * 60 * 60_000;
 export const NEW_SESSION_MS = 24 * 60 * 60_000;
 /** En una sola pasada se preparan como mucho estas respuestas por conversación (la primera lectura puede traer varios turnos). */
 const MAX_TURNS_PER_RUN = 3;
+/**
+ * Hasta dónde mira atrás el barrido por turnos y un chat que se le pasa a Athena a mano. Menos de 24 horas: pasado ese tiempo
+ * desde el último mensaje del cliente, WhatsApp ya no deja escribirle libremente.
+ */
+export const SWEEP_LOOKBACK_MS = 23 * 60 * 60_000;
+/** El barrido solo toma chats en los que el cliente lleva al menos este rato esperando: si escribió hace nada, la vendedora aún puede responder. */
+const sweepMinWaitMs = () => Math.max(0, Number(process.env.ATHENA_SWEEP_MIN_WAIT_MS ?? 30 * 60_000) || 0);
 
-interface ShadowRow { /** Productos que Athena atiende en esta línea; vacío = todos. */ only_products?: string[]; /** Identificador de la línea. */ id: string; name: string; company_id: string; pancake_page_id: string; pancake_token: string; shadow_since: Date; shadow_cursor: Date | null; shadow_daily_limit: number; live_enabled: boolean; live_since: Date | null; live_from: string; live_to: string; timezone: string; /** Atiende también los chats que ya respondió alguien del equipo desde Pancake. */ live_over_staff: boolean; /** Línea de despachos: no se atiende a quien tiene un pedido en curso en Hermes. */ skip_hermes: boolean; /** Cuándo llegó el último aviso de Pancake para esta línea. */ webhook_at: Date | null; /** La línea solo se lee para anotar anuncios: sin IA y sin guardar conversaciones. */ collect_only: boolean; /** Etiqueta de Pancake con la que Athena no responde («venta»). Vacío = apagado. */ quiet_tag: string; /** Chats en paralelo que fijó la plataforma para la empresa. Vacío = el valor por defecto. */ chats?: string | null }
+interface ShadowRow { /** Horas locales (HH:MM) en que Athena barre los chats sin responder. */ sweep_times?: string[]; /** Último barrido hecho. */ sweep_done_at?: Date | null; /** Productos que Athena atiende en esta línea; vacío = todos. */ only_products?: string[]; /** Identificador de la línea. */ id: string; name: string; company_id: string; pancake_page_id: string; pancake_token: string; shadow_since: Date; shadow_cursor: Date | null; shadow_daily_limit: number; live_enabled: boolean; live_since: Date | null; live_from: string; live_to: string; timezone: string; /** Atiende también los chats que ya respondió alguien del equipo desde Pancake. */ live_over_staff: boolean; /** Línea de despachos: no se atiende a quien tiene un pedido en curso en Hermes. */ skip_hermes: boolean; /** Cuándo llegó el último aviso de Pancake para esta línea. */ webhook_at: Date | null; /** La línea solo se lee para anotar anuncios: sin IA y sin guardar conversaciones. */ collect_only: boolean; /** Etiqueta de Pancake con la que Athena no responde («venta»). Vacío = apagado. */ quiet_tag: string; /** Chats en paralelo que fijó la plataforma para la empresa. Vacío = el valor por defecto. */ chats?: string | null }
 
 /** ¿Está la hora local dentro del horario en que Athena toma conversaciones nuevas? Vacío = todo el día; «22:00 a 06:00» cruza la medianoche. */
 export function inLiveWindow(from: string, to: string, timezone: string, at = new Date()): boolean {
@@ -31,7 +39,7 @@ export function inLiveWindow(from: string, to: string, timezone: string, at = ne
   return a < b ? now >= a && now < b : now >= a || now < b;
 }
 
-const LINE_SELECT = `SELECT l.id, l.name, l.company_id, l.pancake_page_id, l.pancake_token, l.shadow_since, l.shadow_cursor, l.shadow_daily_limit, l.live_enabled, l.live_since, l.live_from, l.live_to, l.live_over_staff, l.skip_hermes, l.webhook_at, l.quiet_tag, c.plan_limits->>'athenaChats' AS chats, l.live_products AS only_products, (l.ads_only AND NOT l.shadow_enabled) AS collect_only, c.timezone
+const LINE_SELECT = `SELECT l.id, l.name, l.company_id, l.pancake_page_id, l.pancake_token, l.shadow_since, l.shadow_cursor, l.shadow_daily_limit, l.live_enabled, l.live_since, l.live_from, l.live_to, l.live_over_staff, l.skip_hermes, l.webhook_at, l.quiet_tag, l.sweep_times, l.sweep_done_at, c.plan_limits->>'athenaChats' AS chats, l.live_products AS only_products, (l.ads_only AND NOT l.shadow_enabled) AS collect_only, c.timezone
        FROM athena_lines l JOIN core_companies c ON c.id = l.company_id
       WHERE (l.shadow_enabled OR l.ads_only) AND l.shadow_since IS NOT NULL AND l.pancake_token IS NOT NULL AND l.pancake_page_id <> '' AND c.status = 'active' AND c.products ? 'athena'`;
 
@@ -446,13 +454,11 @@ async function pickedAd(s: ShadowRow, adLink: string): Promise<boolean> {
   return (await db.query(`SELECT 1 FROM athena_products p WHERE p.company_id = $1 AND p.active AND p.ad_links ? $2 AND p.id::text = ANY($3::text[]) LIMIT 1`, [s.company_id, adLink, s.only_products])).rows.length > 0;
 }
 
-async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string, adopting = false, knownTags?: string[]): Promise<number | null> {
-  if (s.collect_only && !adopting) return collectAds(s, ch, externalId);
-  if (!adopting && (await isTeamPhone(s.company_id, externalId))) return null;
-  const messages = await pancake.listMessages(ch, externalId);
-  if (!messages?.length) return null;
-  // Pancake entrega primero lo más reciente; al ordenar por hora, los mensajes del mismo instante (una ráfaga de fotos)
-  // quedarían al revés. Se devuelven a su orden y más abajo se les da una hora siempre creciente.
+/**
+ * Los mensajes con hora, del más viejo al más nuevo. Pancake entrega primero lo más reciente; al ordenar por hora, los mensajes
+ * del mismo instante (una ráfaga de fotos) quedarían al revés: se devuelven a su orden.
+ */
+function inOrder(messages: pancake.RemoteMessage[]): pancake.RemoteMessage[] {
   const dated = messages.filter((m) => m.at);
   for (let i = 0; i < dated.length; ) {
     let j = i + 1;
@@ -460,16 +466,30 @@ async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string, ado
     if (j - i > 1) dated.splice(i, j - i, ...dated.slice(i, j).reverse());
     i = j;
   }
+  return dated;
+}
+
+/** La conversación de ahora: si hubo un silencio de más de un día, empieza después de él. */
+function currentSession(dated: pancake.RemoteMessage[]): pancake.RemoteMessage[] {
+  for (let i = dated.length - 1; i > 0; i--) {
+    if (dated[i].at!.getTime() - dated[i - 1].at!.getTime() > NEW_SESSION_MS) return dated.slice(i);
+  }
+  return dated;
+}
+
+async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string, adopting = false, knownTags?: string[]): Promise<number | null> {
+  if (s.collect_only && !adopting) return collectAds(s, ch, externalId);
+  if (!adopting && (await isTeamPhone(s.company_id, externalId))) return null;
+  const messages = await pancake.listMessages(ch, externalId);
+  if (!messages?.length) return null;
+  const dated = inOrder(messages);
   // Llegó por un anuncio que aún no tiene producto: con Meta conectado, se averigua cuál es antes de decidir y responder.
   const lastAd = [...dated].reverse().find((m) => m.sender === 'cliente' && m.adLink)?.adLink;
   if (lastAd) await metaAds.ensureAd(s.company_id, lastAd);
   let conv = (await db.query<engine.Conversation>(`SELECT * FROM athena_conversations WHERE company_id = $1 AND external_id = $2`, [s.company_id, externalId])).rows[0];
   const oldest = dated[0]?.at;
   // Lo que cuenta es la conversación de ahora: si hubo un silencio de más de un día, empieza de nuevo después de él.
-  let session = dated;
-  for (let i = dated.length - 1; i > 0; i--) {
-    if (dated[i].at!.getTime() - dated[i - 1].at!.getTime() > NEW_SESSION_MS) { session = dated.slice(i); break; }
-  }
+  const session = currentSession(dated);
   const returning = session.length < dated.length;
   const first = session[0]?.at;
   // Línea que solo atiende ciertos productos: Athena toma el chat si llegó por el anuncio de uno de ellos. Los demás son del vendedor.
@@ -655,7 +675,8 @@ async function ingestLive(s: ShadowRow, conv: engine.Conversation, dated: pancak
   }
   // Solo se responde si el cliente fue el último en escribir, hace poco, y el modo en vivo sigue encendido.
   if (quiet || !s.live_enabled || conv.status !== 'bot' || lastRole !== 'cliente' || !lastCustomerAt) return 0;
-  if (Date.now() - lastCustomerAt.getTime() > LIVE_BACKLOG_MS + 30 * 60_000) return 0;
+  // Un chat que se le pasó a Athena (a mano o en el barrido por turnos) se responde aunque el cliente lleve horas esperando.
+  if (Date.now() - lastCustomerAt.getTime() > (adopting ? SWEEP_LOOKBACK_MS : LIVE_BACKLOG_MS + 30 * 60_000)) return 0;
   // Si el cliente está escogiendo, se espera a que termine de mandar antes de responder.
   if (!adopting && (await holdFor(conv.id, lastCustomerAt))) return 0;
   return (await engine.liveReply(s.company_id, conv.id, lastCustomerAt)) ? 1 : 0;
@@ -713,6 +734,136 @@ export async function adopt(companyId: string, chat: string, by: string, lineId?
   skipped.delete(`${companyId}|${externalId}`);
   const replied = (await ingest(s, ch, externalId, true)) ?? 0;
   return { ok: true, conversationId: conv.id, replied: replied > 0 };
+}
+
+// ───────── Barrido por turnos ─────────
+// A las horas que se pongan en la línea (inicio, mitad y cierre de cada turno), Athena revisa los chats de las últimas horas
+// en los que el cliente fue el último en escribir y nadie le contestó, y los retoma. Respeta lo mismo que el resto:
+// la etiqueta de venta, los clientes de Hermes, los productos de la línea, los chats que Athena dejó para una persona y el tope del día.
+
+/** La hora de barrido más reciente que ya pasó (de hoy o de ayer, en la hora local de la empresa). null = la línea no tiene barridos. */
+export function lastSweepSlot(times: string[], timezone: string, now = new Date()): Date | null {
+  const tz = timezone || 'America/Bogota';
+  const days = [localParts(tz, now), localParts(tz, new Date(now.getTime() - 24 * 60 * 60_000))];
+  let best: Date | null = null;
+  for (const t of times) {
+    const m = /^(\d{1,2}):(\d{2})$/.exec(t.trim());
+    if (!m) continue;
+    for (const d of days) {
+      const at = localToUtc(tz, d.year, d.month, d.day, Number(m[1]), Number(m[2]));
+      if (at.getTime() <= now.getTime() && (!best || at.getTime() > best.getTime())) best = at;
+    }
+  }
+  return best;
+}
+
+type SweepOutcome = 'tomado' | 'persona' | 'limite' | 'nada';
+const hhmmOf = (tz: string, at: Date) => { const p = localParts(tz || 'America/Bogota', at); return `${String(p.hour).padStart(2, '0')}:${String(p.minute).padStart(2, '0')}`; };
+const waitedText = (ms: number) => (ms >= 90 * 60_000 ? `${Math.round(ms / 3_600_000)} h` : `${Math.max(1, Math.round(ms / 60_000))} min`);
+
+/** Un chat del barrido: si el cliente quedó esperando y Athena puede atenderlo, lo toma y le responde. */
+async function sweepChat(s: ShadowRow, ch: pancake.Channel, externalId: string, label: string, tags: string[] | undefined): Promise<SweepOutcome> {
+  if (await isTeamPhone(s.company_id, externalId)) return 'nada';
+  const dated = inOrder((await pancake.listMessages(ch, externalId)) ?? []);
+  const last = dated.at(-1);
+  if (!last || last.sender !== 'cliente') return 'nada';
+  const waited = Date.now() - last.at!.getTime();
+  if (waited < sweepMinWaitMs() || waited > SWEEP_LOOKBACK_MS) return 'nada';
+  // Chat con la etiqueta de venta: ese cliente ya compró y lo atiende el equipo.
+  const want = plainTag(s.quiet_tag ?? '');
+  if (want) {
+    const known = tags ?? (await pancake.conversationTags(ch, externalId, last.at!)) ?? [];
+    if (known.some((t) => ` ${plainTag(t)} `.includes(` ${want} `))) return 'nada';
+  }
+  const conv = (await db.query<engine.Conversation & { reply_lock: Date | null; handoff_reason: string }>(`SELECT * FROM athena_conversations WHERE company_id = $1 AND external_id = $2`, [s.company_id, externalId])).rows[0];
+  if (conv?.quiet_at) return 'nada';
+  // Athena ya lo está respondiendo ahora mismo.
+  if (conv?.reply_lock && new Date(conv.reply_lock).getTime() > Date.now()) return 'nada';
+  // Athena lo dejó para una persona por un motivo (pidió un asesor, un reclamo, un fallo): no lo retoma sola.
+  if (conv?.status === 'humano' && conv.handoff_reason) return 'persona';
+  if (await hermesOwns(s, externalId)) return 'nada';
+  if (s.only_products?.length) {
+    // Línea que solo atiende ciertos productos: el chat tiene que haber llegado por el anuncio de uno de ellos.
+    const session = currentSession(dated);
+    const ad = [...session].reverse().find((m) => m.sender === 'cliente' && m.adLink)?.adLink ?? (session.length === dated.length ? (conv?.ad_link ?? '') : '');
+    if (ad) await metaAds.ensureAd(s.company_id, ad);
+    if (!(await pickedAd(s, ad))) return 'nada';
+  }
+  if (!conv?.is_live) {
+    const today = (await db.query(`SELECT count(*)::int AS n FROM athena_conversations WHERE company_id = $1 AND line_id = $2 AND is_live AND created_at >= date_trunc('day', now())`, [s.company_id, s.id])).rows[0].n;
+    if (today >= s.shadow_daily_limit) return 'limite';
+  }
+  const taken = conv?.is_live && conv.status === 'bot' ? conv : await makeLive(s.company_id, externalId, conv, s.id);
+  await engine.addMessage(taken, 'sistema', `${label}: el cliente llevaba ${waitedText(waited)} esperando respuesta. Athena retoma el chat.`);
+  skipped.delete(`${s.company_id}|${externalId}`);
+  await ingest(s, ch, externalId, true);
+  return 'tomado';
+}
+
+/** Barre una línea: revisa los chats con actividad en las últimas horas y retoma los que quedaron esperando. */
+async function sweepLine(s: ShadowRow, label: string): Promise<{ taken: number; forPerson: number; limit: boolean; status: string }> {
+  const done = (status: string, taken = 0, forPerson = 0, limit = false) => ({ taken, forPerson, limit, status });
+  if (!aiReady()) return done(`${label}: la IA no está conectada.`);
+  if ((await spendOf(s.company_id)).overBudget) return done(`${label}: no se hizo, ya se alcanzó el límite de gasto de la IA de hoy.`);
+  const ch: pancake.Channel = { pageId: s.pancake_page_id, token: decryptSecret(s.pancake_token) };
+  const list = await pancake.listUpdatedConversations(ch, new Date(Date.now() - SWEEP_LOOKBACK_MS), new Date(), 20);
+  if (!list) return done(`${label}: Pancake no entregó la lista de chats.`);
+  let taken = 0, forPerson = 0, limit = false, next = 0;
+  const worker = async () => {
+    while (next < list.length && !limit) {
+      const item = list[next++];
+      const key = `${s.id}|${item.id}`;
+      if (pushed.has(key)) continue; // ya lo está leyendo otra pasada o un aviso
+      pushed.set(key, { timer: null, busy: true, again: false });
+      try {
+        const r = await sweepChat(s, ch, item.id, label, item.tags);
+        if (r === 'tomado') taken++;
+        else if (r === 'persona') forPerson++;
+        else if (r === 'limite') limit = true;
+      } catch {
+        // un chat que falla no frena el barrido
+      } finally {
+        const state = pushed.get(key);
+        if (state?.again) { state.again = false; state.busy = false; void runPush(s.id, item.id, key); }
+        else pushed.delete(key);
+      }
+    }
+  };
+  // Pocos a la vez: el barrido no debe quitarles cupo a los clientes que están escribiendo en este momento.
+  await Promise.all(Array.from({ length: Math.min(3, Math.max(1, list.length)) }, worker));
+  const parts = [taken ? `retomó ${taken} chat${taken === 1 ? '' : 's'} que esperaban respuesta` : 'no había chats esperando respuesta'];
+  if (forPerson) parts.push(`${forPerson} esperan a una persona (Athena los había pasado al equipo)`);
+  if (limit) parts.push('se alcanzó el tope de chats nuevos del día');
+  return done(`${label}: ${parts.join('; ')}.`, taken, forPerson, limit);
+}
+
+async function runSweep(s: ShadowRow, label: string) {
+  const r = await sweepLine(s, label).catch((err: Error) => ({ taken: 0, forPerson: 0, limit: false, status: `${label}: falló (${err.message.slice(0, 120)}).` }));
+  await db.query(`UPDATE athena_lines SET sweep_status = $2 WHERE id = $1`, [s.id, r.status.slice(0, 300)]).catch(() => undefined);
+  return r;
+}
+
+/** Barre ya una línea, sin esperar a la hora: el botón «Barrer ahora». */
+export async function sweepNow(companyId: string, lineId: string): Promise<{ ok: boolean; error?: string; taken?: number; status?: string }> {
+  const s = (await linesOf(companyId)).find((l) => l.id === lineId);
+  if (!s) return { ok: false, error: 'Línea no encontrada.' };
+  if (!s.live_enabled || s.collect_only) return { ok: false, error: 'Athena en vivo está apagada en esa línea: enciéndela para que pueda retomar chats.' };
+  const r = await runSweep(s, `Barrido manual de las ${hhmmOf(s.timezone, new Date())}`);
+  return { ok: true, taken: r.taken, status: r.status };
+}
+
+/** Tarea de cada minuto: las líneas a las que les llegó la hora de un barrido lo hacen, una sola vez aunque haya varios servidores. */
+export async function shiftSweep(): Promise<void> {
+  if (!aiReady()) return;
+  const { rows } = await db.query<ShadowRow>(`${LINE_SELECT} AND l.live_enabled AND l.shadow_enabled AND cardinality(l.sweep_times) > 0`);
+  for (const s of rows) {
+    const slot = lastSweepSlot(s.sweep_times ?? [], s.timezone);
+    if (!slot || (s.sweep_done_at && new Date(s.sweep_done_at).getTime() >= slot.getTime())) continue;
+    const claim = await db.query(`UPDATE athena_lines SET sweep_done_at = now() WHERE id = $1 AND (sweep_done_at IS NULL OR sweep_done_at < $2) RETURNING id`, [s.id, slot]);
+    // Si el servidor estuvo apagado a esa hora, ese barrido se da por perdido: el siguiente lo cubre.
+    if (!claim.rows.length || Date.now() - slot.getTime() > 60 * 60_000) continue;
+    void runSweep(s, `Barrido de las ${hhmmOf(s.timezone, slot)}`);
+  }
 }
 
 /** Tarea frecuente: las empresas con Athena en vivo se leen más seguido, para que el cliente no espere. */

@@ -267,11 +267,11 @@ export async function conversationTags(ch: Channel, conversation: string, around
  * Conversaciones de la bandeja con actividad desde `since`. `null` si Pancake no respondió como se espera
  * (entonces quien llama consulta pedido a pedido).
  */
-export async function listUpdatedConversations(ch: Channel, since: Date, until: Date): Promise<{ id: string; updatedAt: Date | null; /** Nombres de sus etiquetas, si Pancake las entregó. */ tags?: string[] }[] | null> {
+export async function listUpdatedConversations(ch: Channel, since: Date, until: Date, maxPages = 6): Promise<{ id: string; updatedAt: Date | null; /** Nombres de sus etiquetas, si Pancake las entregó. */ tags?: string[] }[] | null> {
   try {
     const out: { id: string; updatedAt: Date | null; tags?: string[] }[] = [];
     let last = '';
-    for (let page = 0; page < 6; page++) {
+    for (let page = 0; page < maxPages; page++) {
       const query = `/conversations?type=INBOX&order_by=updated_at&since=${Math.floor(since.getTime() / 1000)}&until=${Math.ceil(until.getTime() / 1000)}${last ? `&last_conversation_id=${encodeURIComponent(last)}` : ''}`;
       const { status, json } = await request(ch, 'GET', query, undefined, baseV2());
       if (status !== 200 || !Array.isArray(json?.conversations)) return null;

@@ -597,6 +597,10 @@ const LIVE_PHOTOS = 35;
 /** Cuántas fotos van en cada mensaje de WhatsApp. Con 1 se mandan de a una, como antes. */
 const photosPerMessage = () => Math.min(30, Math.max(1, Math.floor(Number(process.env.ATHENA_PHOTOS_PER_MESSAGE ?? 10)) || 1));
 
+/** Desde cuánto tiempo de espera la respuesta de Athena empieza disculpándose por la demora. */
+const LATE_REPLY_MS = 20 * 60_000;
+const waitedFor = (ms: number) => (ms >= 90 * 60_000 ? `unas ${Math.round(ms / 3_600_000)} horas` : `${Math.round(ms / 60_000)} minutos`);
+
 /**
  * En vivo: responde el turno del cliente que terminó en `at` y le envía la respuesta por WhatsApp (a través de Pancake).
  * Un turno se responde una sola vez aunque haya dos servidores a la vez.
@@ -626,7 +630,9 @@ export function liveReply(companyId: string, conversationId: string, at: Date): 
       const { k, model, boost, hermes, form } = await knowledgeOf(companyId, c.line_id);
       const tools = toolsFor(c, hermes, k.canCreateOrders, priceFloor(k.products), form, k.categories, k.shippingCost, k.assistantName, k.shippingCostBogota ?? null);
       const history = (await db.query(`SELECT role, body, meta->'photos' AS photos FROM athena_messages WHERE conversation_id = $1 AND role <> 'sistema' AND created_at >= coalesce($2::timestamptz, '-infinity'::timestamptz) ORDER BY created_at, id`, [c.id, c.live_from])).rows as Turn[];
-      const state = `Teléfono del cliente: ${c.phone || 'no disponible'}\nDatos guardados: ${JSON.stringify(c.draft)}\n${c.order_code ? `Pedido ya registrado: ${c.order_code}` : 'Aún no hay pedido creado.'}${await adState(c)}`;
+      // Si el cliente lleva un rato esperando (el barrido por turnos, un chat que se le pasó a Athena), que lo note y se disculpe.
+      const late = began - at.getTime() >= LATE_REPLY_MS ? `\nEl cliente escribió hace ${waitedFor(began - at.getTime())} y nadie le había respondido: empieza con una disculpa breve por la demora y sigue con lo que preguntó.` : '';
+      const state = `Teléfono del cliente: ${c.phone || 'no disponible'}\nDatos guardados: ${JSON.stringify(c.draft)}\n${c.order_code ? `Pedido ya registrado: ${c.order_code}` : 'Aún no hay pedido creado.'}${await adState(c)}${late}`;
       let reply = '';
       try {
         const asked = Date.now();

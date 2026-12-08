@@ -6,7 +6,7 @@ import { evaluateAlarms } from './alarms.ts';
 import { deliverQueued, runReminders } from '../hermes/bot.ts';
 import { dispatchLinkedGuides } from '../hermes/hoko.ts';
 import { logighoTick } from '../hermes/logigho.ts';
-import { LIVE_BACKLOG_MS, pollLive, pollShadow } from '../athena/shadow.ts';
+import { LIVE_BACKLOG_MS, pollLive, pollShadow, shiftSweep } from '../athena/shadow.ts';
 import { sweep as sweepFollowups } from '../athena/followups.ts';
 import { sendAlerts } from '../athena/alerts.ts';
 import { tick as metaAdsTick } from '../athena/meta-ads.ts';
@@ -88,6 +88,7 @@ export function startJobs(log: { error: (o: unknown, msg?: string) => void }): (
     setInterval(safe('avisos de Athena', sendAlerts), 60_000),
     setInterval(safe('anuncios de Meta', metaAdsTick), Math.max(5000, Number(process.env.ATHENA_META_TICK_MS) || 120_000)),
     setInterval(safe('retomas de Athena', sweepFollowups), 60_000),
+    setInterval(safe('barrido por turnos de Athena', shiftSweep), 60_000),
     setInterval(safe('cola de envíos de Hermes', deliverQueued), 5_000),
     setInterval(safe('consulta de mensajes de Hermes', pollInbound), 60_000),
   ];

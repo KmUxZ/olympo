@@ -201,7 +201,7 @@ export function AthenaSettings() {
 }
 
 interface Health { spendTodayUsd: number; budgetUsd: number; overBudget: boolean; lines: { id: string; name: string; problem: string }[]; warnings: string[] }
-interface Line { id: string; name: string; pageId: string; hasToken: boolean; enabled: boolean; since: string | null; checkedAt: string | null; status: string; dailyLimit: number; today: number; total: number; liveEnabled: boolean; liveOverStaff: boolean; liveSince: string | null; liveFrom: string; liveTo: string; liveToday: number; liveTotal: number; welcomeMessage: string; formPage: string; formPages: string[]; skipHermes: boolean; quietTag: string; onlyProducts: string[]; adsOnly: boolean; adChats: number; webhookUrl: string | null; webhookAt: string | null }
+interface Line { id: string; name: string; pageId: string; hasToken: boolean; enabled: boolean; since: string | null; checkedAt: string | null; status: string; dailyLimit: number; today: number; total: number; liveEnabled: boolean; liveOverStaff: boolean; liveSince: string | null; liveFrom: string; liveTo: string; liveToday: number; liveTotal: number; welcomeMessage: string; formPage: string; formPages: string[]; skipHermes: boolean; quietTag: string; sweepTimes: string[]; sweepStatus: string; onlyProducts: string[]; adsOnly: boolean; adChats: number; webhookUrl: string | null; webhookAt: string | null }
 
 /** Las líneas de WhatsApp que atiende Athena: cada una con su conexión, su modo y su mensaje de bienvenida. */
 function LinesSection({ canEdit, pages }: { canEdit: boolean; pages: string[] }) {
@@ -234,6 +234,7 @@ function LineCard({ line, problem, canEdit, pages, products, open, onChanged, on
   const [f, setF] = useState({
     name: line?.name ?? '', pageId: line?.pageId ?? '', token: '', dailyLimit: line?.dailyLimit ?? 50, enabled: line?.enabled ?? true, liveEnabled: line?.liveEnabled ?? false,
     from: line?.liveFrom ?? '', to: line?.liveTo ?? '', overStaff: line?.liveOverStaff ?? false, formPages: line?.formPages ?? [] as string[], skipHermes: line?.skipHermes ?? false, quietTag: line?.quietTag ?? '', adsOnly: line?.adsOnly ?? false, onlyProducts: line?.onlyProducts ?? [] as string[],
+    sweep: (line?.sweepTimes ?? []).join(', '),
   });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -256,9 +257,20 @@ function LineCard({ line, problem, canEdit, pages, products, open, onChanged, on
       setBusy(false);
     }
   }
+  /** Las horas del barrido escritas a mano («6, 10:00, 14»), en formato 06:00. null = alguna no se entiende. */
+  const sweepTimes = (() => {
+    const out: string[] = [];
+    for (const raw of f.sweep.split(/[,;\s]+/).map((x) => x.trim()).filter(Boolean)) {
+      const m = /^(\d{1,2})(?::(\d{2}))?$/.exec(raw);
+      if (!m || Number(m[1]) > 23 || Number(m[2] ?? 0) > 59) return null;
+      out.push(`${m[1].padStart(2, '0')}:${m[2] ?? '00'}`);
+    }
+    return out;
+  })();
   function save() {
+    if (!sweepTimes) { setError('Escribe las horas del barrido así: 06:00, 10:00, 14:00'); return; }
     if (f.liveEnabled && !line?.liveEnabled && !window.confirm(`Athena va a responderles de verdad a los clientes de «${f.name || f.pageId}» por WhatsApp y a registrar las ventas. Toma los chats nuevos desde ahora y los de las últimas 2 horas que nadie ha respondido. ¿La enciendes?`)) return;
-    const body = { name: f.name.trim(), pageId: f.pageId.trim(), ...(f.token.trim() ? { token: f.token.trim() } : {}), dailyLimit: f.dailyLimit, enabled: f.enabled || f.liveEnabled, liveEnabled: f.liveEnabled, from: f.from, to: f.to, overStaff: f.overStaff, formPages: f.formPages, skipHermes: f.skipHermes, quietTag: f.quietTag.trim(), adsOnly: f.adsOnly, onlyProducts: f.onlyProducts };
+    const body = { name: f.name.trim(), pageId: f.pageId.trim(), ...(f.token.trim() ? { token: f.token.trim() } : {}), dailyLimit: f.dailyLimit, enabled: f.enabled || f.liveEnabled, liveEnabled: f.liveEnabled, from: f.from, to: f.to, overStaff: f.overStaff, formPages: f.formPages, skipHermes: f.skipHermes, quietTag: f.quietTag.trim(), adsOnly: f.adsOnly, onlyProducts: f.onlyProducts, sweepTimes };
     void run(() => (line ? api('PUT', `/api/athena/lines/${line.id}`, body) : api('POST', '/api/athena/lines', body)), line ? 'Cambios guardados.' : 'Línea conectada.');
   }
   function remove() {
@@ -312,6 +324,9 @@ function LineCard({ line, problem, canEdit, pages, products, open, onChanged, on
             <Field label="Hasta" hint="Vacío = todo el día."><input type="time" value={f.to} onChange={(e) => set('to', e.target.value)} /></Field>
             <Field label="No responder a chats con la etiqueta" hint="Opcional. Ej.: venta. Athena no les escribe; si es un reclamo, lo deja en «Te toca».">
               <input value={f.quietTag} maxLength={60} placeholder="Etiqueta de Pancake" style={{ width: 200 }} onChange={(e) => set('quietTag', e.target.value)} />
+            </Field>
+            <Field label="Barrido de chats sin responder" hint="Horas en que Athena retoma los chats donde el cliente lleva más de 30 minutos esperando y nadie le contestó (hasta 23 horas atrás). Ej.: 06:00, 10:00, 14:00, 18:00, 22:00. Vacío = sin barrido.">
+              <input value={f.sweep} maxLength={120} placeholder="06:00, 10:00, 14:00" style={{ width: 260 }} onChange={(e) => set('sweep', e.target.value)} />
             </Field>
             <Field label="Chats nuevos por día" hint="Tope para controlar el gasto."><input type="number" min={1} max={500} style={{ width: 120 }} value={f.dailyLimit} onChange={(e) => set('dailyLimit', Math.max(1, Math.min(500, Math.round(Number(e.target.value) || 1))))} /></Field>
           </div>
@@ -370,10 +385,12 @@ function LineCard({ line, problem, canEdit, pages, products, open, onChanged, on
         )}
         {line?.adsOnly && !line.enabled && <p className="small" style={{ margin: 0 }}>Recolectando anuncios: <strong>{line.adChats}</strong> chat{line.adChats === 1 ? '' : 's'} llegaron por anuncio. Se asignan en Catálogo y respuestas → Anuncios. {line.status}</p>}
         {line && (line.enabled || line.liveEnabled) && <p className="small" style={{ margin: 0 }}>{line.liveEnabled ? <>En vivo hoy: <strong>{line.liveToday}</strong> de {line.dailyLimit} · {line.liveTotal} en total. </> : <>En sombra hoy: <strong>{line.today}</strong> de {line.dailyLimit} · {line.total} en total. </>}{line.status}</p>}
+        {line?.liveEnabled && line.sweepStatus && <p className="small" style={{ margin: 0 }}>Último barrido · {line.sweepStatus}</p>}
         {canEdit ? (
           <div className="actions">
             <button type="button" className="btn primary" disabled={busy || !f.pageId.trim() || (!f.token.trim() && !line?.hasToken)} onClick={save}>{line ? 'Guardar cambios' : 'Conectar línea'}</button>
             {(line?.enabled || line?.adsOnly) && <button type="button" className="btn" disabled={busy} onClick={() => void run(() => api('POST', '/api/athena/shadow/poll', { lineId: line.id }), 'Línea consultada.')}>Consultar ahora</button>}
+            {line?.liveEnabled && <button type="button" className="btn" disabled={busy} title="Athena retoma ya los chats de esta línea donde el cliente quedó esperando respuesta." onClick={() => void run(() => api('POST', `/api/athena/lines/${line.id}/sweep`), 'Barrido hecho: mira abajo qué retomó.')}>Barrer ahora</button>}
             {line && <button type="button" className="btn danger" disabled={busy} onClick={remove}>Quitar línea</button>}
             {!line && onCancel && <button type="button" className="btn" disabled={busy} onClick={onCancel}>Cancelar</button>}
           </div>
