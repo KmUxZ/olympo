@@ -55,6 +55,7 @@ export const SUITES = [
   { name: 'tope-diario', kind: 'directo', file: 'tope-diario.ts', what: 'Athena: el tope de chats por día cuenta desde la medianoche de Colombia' },
   { name: 'barrido-horas', kind: 'directo', file: 'barrido-horas.ts', what: 'Barrido por turnos: a qué hora le toca a cada línea' },
   { name: 'pedido-no-se-pasa', kind: 'directo', file: 'pedido-no-se-pasa.ts', what: 'Athena registra el pedido listo en vez de pasarlo a una persona' },
+  { name: 'producto-vendido', kind: 'directo', file: 'producto-vendido.ts', what: 'La venta se registra con el producto que pidió el cliente, no con uno parecido' },
   { name: 'meta-anuncios', kind: 'directo', file: 'meta-anuncios.ts', what: 'Anuncios de Meta: enlace corto, cruce con el anuncio y respuesta de la IA' },
   { name: 'catalogo', kind: 'api', file: 'products.mjs', what: 'Productos contratados por empresa', platform: true },
   { name: 'ciudades', kind: 'directo', file: 'ciudades.ts', what: 'Ciudad del cliente → opción exacta del Excel de ventas' },

@@ -309,12 +309,15 @@ async function lineProducts(c: Conversation): Promise<LineProduct[]> {
   return rows;
 }
 /** El producto que corresponde a un nombre: el que se llama igual; por parecido solo si no hay duda (uno solo se parece). */
-function matchProduct(rows: LineProduct[], text: string): LineProduct | undefined {
+export function matchProduct<T extends { name: string }>(rows: T[], text: string): T | undefined {
   const wanted = plainName(text);
   if (!wanted) return undefined;
   const exact = rows.find((p) => plainName(p.name) === wanted);
   if (exact) return exact;
-  const near = rows.filter((p) => plainName(p.name).includes(wanted) || wanted.includes(plainName(p.name)));
+  // Una palabra suelta («polo», «camiseta») no dice cuál es: «polo» no puede volverse «Polo Millonarios» solo porque
+  // es el único polo de la línea, si el cliente pidió el de otro equipo. Así, la herramienta le pide el nombre exacto.
+  const generic = !wanted.includes(' ');
+  const near = rows.filter((p) => (!generic && plainName(p.name).includes(wanted)) || wanted.includes(plainName(p.name)));
   return near.length === 1 ? near[0] : undefined;
 }
 
