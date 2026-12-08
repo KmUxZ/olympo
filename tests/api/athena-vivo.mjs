@@ -208,6 +208,20 @@ write(C1, 'y cuánto demora?', null);
 await poll();
 d = await conv(c1.id);
 check('y no se aparta aunque la vendedora vuelva a escribir', d.conversation.status === 'bot' && sentTo(C1).at(-1).message === 'RESPUESTA a: y cuánto demora?' && seen.at(-1).messages.some((m) => m.role === 'assistant' && m.content === 'Listo, quedo atenta'), [d.conversation.status, sentTo(C1).at(-1)]);
+// Un chat que Athena retoma tras más de un día de silencio no se reinicia con el siguiente mensaje del cliente:
+// si se reiniciara, se borraría la venta que ya registró y la registraría otra vez.
+const CD = `${PAGE}_573001117700`;
+write(CD, 'Hola, info del polo', null, new Date(Date.now() - 3 * 86400_000));
+write(CD, 'Hola, vale $59.900', 'Karol', new Date(Date.now() - 3 * 86400_000 + 60_000));
+write(CD, 'Sigo interesado', null);
+await poll();
+for (let i = 0; i < 40 && !sentTo(CD).length; i++) await wait(250);
+write(CD, 'y cuánto demora?', null);
+await poll();
+for (let i = 0; i < 40 && sentTo(CD).length < 2; i++) await wait(250);
+const cd = await byPhone('3001117700', 'bot');
+d = await conv(cd?.id);
+check('un chat retomado tras más de un día no se reinicia con el siguiente mensaje (no repite la venta)', sentTo(CD).length === 2 && !d.messages.some((m) => m.role === 'sistema' && /más de un día/.test(m.body)) && d.messages.some((m) => m.body === 'RESPUESTA a: Sigo interesado'), [sentTo(CD).map((s) => s.message), d.messages.map((m) => [m.role, m.body.slice(0, 80)])]);
 r = await call('PUT', '/api/athena/live', adm, { enabled: true, overStaff: false });
 write(C1, 'Te confirmo en un momento', 'Carolina');
 await wait(20);

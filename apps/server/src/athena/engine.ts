@@ -97,6 +97,19 @@ export const isBogota = (city: string) => /\bbogota\b/.test(city.toLowerCase().n
 
 /** Veces seguidas que guardar_datos devolvió que algo falta o está mal, por conversación. Se olvida al reiniciar. */
 const dataTrouble = new Map<string, number>();
+/** Veces que Athena quiso pasar a una persona un pedido que ella misma puede registrar, por conversación. */
+const orderHandoffs = new Map<string, number>();
+
+/**
+ * El motivo de pasar_a_humano es solo «el pedido está listo»: eso no es razón para pasarla si Athena puede registrarlo.
+ * Si trae una razón de verdad (pago por adelantado, pedido programado, reclamo, pide una persona, algo que verificar…), sí se pasa.
+ */
+export function onlyOrderReady(reason: string): boolean {
+  const t = reason.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
+  const ready = /\b(pedido|venta|compra|orden)\b/.test(t) && /(complet|listo|lista|confirm|registr|crear|cread|subir|cerrad|datos|\btotal\b|\$\s?\d)/.test(t);
+  const real = /(adelant|anticip|transfer|nequi|daviplata|bancolombia|consign|tarjeta|\bpse\b|link de pago|enlace de pago|program|quincena|cuando le paguen|fecha|reclam|queja|molest|garantia|devoluc|cambi|ya registrad|comprobante|bloquead|mayor|(pide|quiere|solicita|exige)\w* (hablar|una persona|un asesor|asesor|humano)|verific|disponib|no (esta|aparece|existe) en (el )?catalogo|no se pudo|error|fallo|precio distinto|descuento|lista de envios|no llega|cobertura)/.test(t);
+  return ready && !real;
+}
 
 /** El modelo con el que se responde este turno. Sube al más capaz solo si la empresa lo encendió, el turno es difícil y no se pasó el tope del día. */
 async function modelFor(c: Conversation, base: string, boost: { enabled: boolean; limit: number }, history: Turn[]): Promise<{ model: string; meta: Record<string, unknown> }> {
@@ -401,6 +414,18 @@ function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: n
           : ` El total que quedó registrado es ${cop(products)}: en el resumen pon exactamente esa cifra como total a pagar.`;
       };
       if (c.order_id || c.order_code) return `Esta conversación ya tiene su pedido registrado (${c.order_code}). No se crea otro.`;
+      // Si en este chat ya se registró una venta hace poco, no se registra otra: una venta repetida en la hoja es un envío doble.
+      if (!c.is_test && !c.is_shadow) {
+        const recent = (await db.query<{ body: string }>(
+          `SELECT body FROM athena_messages WHERE conversation_id = $1 AND role = 'sistema' AND (body LIKE 'Athena registró la venta%' OR body LIKE 'Athena creó el pedido%') AND created_at > now() - interval '12 hours' ORDER BY created_at DESC LIMIT 1`,
+          [c.id],
+        )).rows[0];
+        if (recent) {
+          c.order_code = /^Athena creó el pedido (\S+) en Hermes/.exec(recent.body)?.[1] ?? 'FORMULARIO';
+          await db.query(`UPDATE athena_conversations SET order_code = $2 WHERE id = $1 AND order_code = ''`, [c.id, c.order_code]);
+          return 'Esta venta ya quedó registrada hace un rato en esta conversación: no se registra otra vez. No le vuelvas a confirmar el pedido al cliente. Si quiere agregar o cambiar algo, usa pasar_a_humano con el motivo «Cambio en una venta ya registrada» y lo que pide.';
+        }
+      }
       const d = c.draft;
       const left = pending(d);
       if (left.length) return `No se puede crear todavía. Falta o hay que corregir: ${left.join('; ')}.`;
@@ -502,6 +527,16 @@ function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: n
     async pasar_a_humano(reason) {
       // Sin un motivo de verdad no se pasa: una llamada vacía o por error no debe sacar al cliente de la venta.
       if (reason.replace(/[^\p{L}]/gu, '').length < 8) return 'No se pasó la conversación: el motivo está vacío. Si de verdad hay que pasarla, vuelve a llamar con el motivo en una frase completa. Si no, sigue atendiendo al cliente con normalidad y no le menciones esto.';
+      // Un pedido listo no se le pasa a una persona: lo registra Athena. Si insiste (dos veces), se respeta.
+      if (canCreate && (form || hermes) && !c.order_code && onlyOrderReady(reason) && (orderHandoffs.get(c.id) ?? 0) < 2) {
+        if (orderHandoffs.size > 5000) orderHandoffs.clear();
+        orderHandoffs.set(c.id, (orderHandoffs.get(c.id) ?? 0) + 1);
+        const left = pending(c.draft);
+        return left.length
+          ? `No se pasó la conversación: el pedido lo registras tú, no una persona. Solo falta: ${left.join('; ')}. Pregúntale al cliente solo eso, en una frase y sin volver a pedir lo que ya dio; cuando lo tengas, guárdalo con guardar_datos y usa crear_pedido. Si además preguntó algo que no sabes, díselo en pocas palabras y sigue.`
+          : 'No se pasó la conversación: el pedido lo registras tú, no una persona. Los datos ya están completos: usa crear_pedido ahora mismo y después mándale al cliente el resumen como confirmación. Si además preguntó algo que no sabes, díselo en pocas palabras en ese mismo mensaje.';
+      }
+      orderHandoffs.delete(c.id);
       await handoff(c, reason.trim().slice(0, 200));
       return 'Conversación pasada a una persona del equipo.';
     },

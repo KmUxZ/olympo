@@ -201,7 +201,7 @@ export function AthenaSettings() {
 }
 
 interface Health { spendTodayUsd: number; budgetUsd: number; overBudget: boolean; lines: { id: string; name: string; problem: string }[]; warnings: string[] }
-interface Line { id: string; name: string; pageId: string; hasToken: boolean; enabled: boolean; since: string | null; checkedAt: string | null; status: string; dailyLimit: number; today: number; total: number; liveEnabled: boolean; liveOverStaff: boolean; liveSince: string | null; liveFrom: string; liveTo: string; liveToday: number; liveTotal: number; welcomeMessage: string; formPage: string; formPages: string[]; skipHermes: boolean; quietTag: string; sweepTimes: string[]; sweepStatus: string; onlyProducts: string[]; adsOnly: boolean; adChats: number; webhookUrl: string | null; webhookAt: string | null }
+interface Line { id: string; name: string; pageId: string; hasToken: boolean; enabled: boolean; since: string | null; checkedAt: string | null; status: string; dailyLimit: number; today: number; total: number; liveEnabled: boolean; liveOverStaff: boolean; liveSince: string | null; liveFrom: string; liveTo: string; liveToday: number; liveTotal: number; welcomeMessage: string; formPage: string; formPages: string[]; skipHermes: boolean; quietTag: string; sweepTimes: string[]; sweepStatus: string; adsBackfill: string; onlyProducts: string[]; adsOnly: boolean; adChats: number; webhookUrl: string | null; webhookAt: string | null }
 
 /** Las líneas de WhatsApp que atiende Athena: cada una con su conexión, su modo y su mensaje de bienvenida. */
 function LinesSection({ canEdit, pages }: { canEdit: boolean; pages: string[] }) {
@@ -385,11 +385,13 @@ function LineCard({ line, problem, canEdit, pages, products, open, onChanged, on
         )}
         {line?.adsOnly && !line.enabled && <p className="small" style={{ margin: 0 }}>Recolectando anuncios: <strong>{line.adChats}</strong> chat{line.adChats === 1 ? '' : 's'} llegaron por anuncio. Se asignan en Catálogo y respuestas → Anuncios. {line.status}</p>}
         {line && (line.enabled || line.liveEnabled) && <p className="small" style={{ margin: 0 }}>{line.liveEnabled ? <>En vivo hoy: <strong>{line.liveToday}</strong> de {line.dailyLimit} · {line.liveTotal} en total. </> : <>En sombra hoy: <strong>{line.today}</strong> de {line.dailyLimit} · {line.total} en total. </>}{line.status}</p>}
+        {line?.adsBackfill && <p className="small" style={{ margin: 0 }}>{line.adsBackfill}</p>}
         {line?.liveEnabled && line.sweepStatus && <p className="small" style={{ margin: 0 }}>Último barrido · {line.sweepStatus}</p>}
         {canEdit ? (
           <div className="actions">
             <button type="button" className="btn primary" disabled={busy || !f.pageId.trim() || (!f.token.trim() && !line?.hasToken)} onClick={save}>{line ? 'Guardar cambios' : 'Conectar línea'}</button>
             {(line?.enabled || line?.adsOnly) && <button type="button" className="btn" disabled={busy} onClick={() => void run(() => api('POST', '/api/athena/shadow/poll', { lineId: line.id }), 'Línea consultada.')}>Consultar ahora</button>}
+            {(line?.enabled || line?.adsOnly) && <button type="button" className="btn" disabled={busy || line.adsBackfill.startsWith('Leyendo')} title="Anota de qué anuncio llegó cada chat de esta línea en los últimos 7 días, para que esos anuncios salgan en el catálogo. No gasta IA." onClick={() => void run(() => api('POST', `/api/athena/lines/${line.id}/ads-backfill`), 'Leyendo los anuncios de los últimos 7 días: tarda uno o dos minutos.')}>Leer anuncios de 7 días</button>}
             {line?.liveEnabled && <button type="button" className="btn" disabled={busy} title="Athena retoma ya los chats de esta línea donde el cliente quedó esperando respuesta." onClick={() => void run(() => api('POST', `/api/athena/lines/${line.id}/sweep`), 'Barrido hecho: mira abajo qué retomó.')}>Barrer ahora</button>}
             {line && <button type="button" className="btn danger" disabled={busy} onClick={remove}>Quitar línea</button>}
             {!line && onCancel && <button type="button" className="btn" disabled={busy} onClick={onCancel}>Cancelar</button>}

@@ -475,13 +475,13 @@ export function athenaRoutes(app: FastifyInstance): void {
   // «Hoy» es el día de la empresa (Colombia), no el del servidor: el tope de chats se reinicia a medianoche local.
   const LINE_STATE = `SELECT l.id, l.name, l.pancake_page_id AS "pageId", (l.pancake_token IS NOT NULL) AS "hasToken", l.shadow_enabled AS enabled, l.shadow_since AS since, l.shadow_checked_at AS "checkedAt",
               l.shadow_status AS status, l.shadow_daily_limit AS "dailyLimit", l.live_enabled AS "liveEnabled", l.live_over_staff AS "liveOverStaff", l.live_since AS "liveSince", l.live_from AS "liveFrom", l.live_to AS "liveTo",
-              l.welcome_message AS "welcomeMessage", l.form_page AS "formPage", l.form_pages AS "formPages", l.skip_hermes AS "skipHermes", l.quiet_tag AS "quietTag", l.sweep_times AS "sweepTimes", l.sweep_status AS "sweepStatus", l.live_products AS "onlyProducts", l.ads_only AS "adsOnly", (SELECT count(DISTINCT a.chat_key)::int FROM athena_ad_sightings a WHERE a.line_id = l.id) AS "adChats", l.webhook_key AS "webhookKey", l.webhook_at AS "webhookAt",
+              l.welcome_message AS "welcomeMessage", l.form_page AS "formPage", l.form_pages AS "formPages", l.skip_hermes AS "skipHermes", l.quiet_tag AS "quietTag", l.sweep_times AS "sweepTimes", l.sweep_status AS "sweepStatus", l.ads_backfill_status AS "adsBackfill", l.live_products AS "onlyProducts", l.ads_only AS "adsOnly", (SELECT count(DISTINCT a.chat_key)::int FROM athena_ad_sightings a WHERE a.line_id = l.id) AS "adChats", l.webhook_key AS "webhookKey", l.webhook_at AS "webhookAt",
               (SELECT count(*)::int FROM athena_conversations c WHERE c.line_id = l.id AND c.is_live AND c.created_at >= ${shadow.todayStartSql('l.company_id')}) AS "liveToday",
               (SELECT count(*)::int FROM athena_conversations c WHERE c.line_id = l.id AND c.is_live) AS "liveTotal",
               (SELECT count(*)::int FROM athena_conversations c WHERE c.line_id = l.id AND c.is_shadow AND c.created_at >= ${shadow.todayStartSql('l.company_id')}) AS today,
               (SELECT count(*)::int FROM athena_conversations c WHERE c.line_id = l.id AND c.is_shadow) AS total
          FROM athena_lines l`;
-  const EMPTY_LINE = { id: null, name: '', pageId: '', hasToken: false, enabled: false, since: null, checkedAt: null, status: '', dailyLimit: 50, today: 0, total: 0, liveEnabled: false, liveOverStaff: false, liveSince: null, liveFrom: '', liveTo: '', liveToday: 0, liveTotal: 0, welcomeMessage: '', formPage: '', formPages: [], skipHermes: false, quietTag: '', sweepTimes: [], sweepStatus: '', onlyProducts: [], adsOnly: false, adChats: 0 };
+  const EMPTY_LINE = { id: null, name: '', pageId: '', hasToken: false, enabled: false, since: null, checkedAt: null, status: '', dailyLimit: 50, today: 0, total: 0, liveEnabled: false, liveOverStaff: false, liveSince: null, liveFrom: '', liveTo: '', liveToday: 0, liveTotal: 0, welcomeMessage: '', formPage: '', formPages: [], skipHermes: false, quietTag: '', sweepTimes: [], sweepStatus: '', adsBackfill: '', onlyProducts: [], adsOnly: false, adChats: 0 };
   /** La clave no sale: se entrega la dirección completa de avisos, y solo al administrador. */
   const publish = (rows: Record<string, unknown>[], admin = false) => rows.map(({ webhookKey, ...l }) => ({ ...l, webhookUrl: admin && webhookKey ? `${publicUrl()}/api/athena/webhook/pancake/${webhookKey}` : null }));
   const lineStates = async (companyId: string, admin = false) => publish((await db.query(`${LINE_STATE} WHERE l.company_id = $1 ORDER BY l.created_at`, [companyId])).rows, admin);
@@ -577,6 +577,8 @@ export function athenaRoutes(app: FastifyInstance): void {
       await db.query(`UPDATE athena_lines SET live_products = (SELECT coalesce(jsonb_agg(p.id::text), '[]'::jsonb) FROM athena_products p WHERE p.company_id = $2 AND p.id::text = ANY($3::text[])) WHERE id = $1 AND company_id = $2`, [id, ctx.companyId, b.onlyProducts]);
     }
     if (liveOn || (live && b.overStaff)) shadow.forgetSkipped(ctx.companyId);
+    // Al empezar a leer una línea, sus anuncios de los últimos 7 días aparecen de una en el catálogo.
+    if (turningOn) await shadow.backfillAds(ctx.companyId, id!);
     shadow.forgetSeen(ctx.companyId);
     const label = (b.name ?? prev?.name) || pageId;
     if (!prev) await auditBy(ctx, { action: 'athena.linea', entityType: 'empresa', entityId: ctx.companyId, summary: `Conectó la línea «${label}» en Athena` });
@@ -664,6 +666,13 @@ export function athenaRoutes(app: FastifyInstance): void {
     if (!res.ok) throw badRequest(res.error ?? 'No se pudo pasar el chat.', 'no_se_pudo');
     await auditBy(req.ctx, { action: 'athena.chat_pasado', entityType: 'conversacion', entityId: res.conversationId!, summary: 'Le pasó un chat de Pancake a Athena en vivo' });
     return res;
+  });
+
+  /** Lee los anuncios de los chats de los últimos 7 días de una línea (para las que se conectaron antes de que existiera esto). */
+  app.post('/api/athena/lines/:id/ads-backfill', guard('admin'), async (req) => {
+    const { id } = parse(z.object({ id: z.uuid() }), req.params);
+    if (!(await shadow.backfillAds(req.ctx.companyId, id))) throw badRequest('Esa línea ya se está leyendo o no está conectada.', 'no_se_pudo');
+    return { started: true };
   });
 
   /** Barrido ya, sin esperar a la hora: Athena retoma los chats de esa línea que quedaron esperando respuesta. */

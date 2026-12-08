@@ -28,7 +28,8 @@ if (AI) {
       let out;
       if (Array.isArray(last.content) && last.content[0]?.type === 'tool_result') {
         const r = String(last.content[0].content);
-        out = r.startsWith('Guardado. Los datos') ? text('Te confirmo: 2 fajas talla M por $180.000, para Calle 10 # 5-20, barrio Centro, Cali. ¿Está bien?')
+        out = r.includes('usa crear_pedido ahora mismo') ? tool('crear_pedido', {})
+          : r.startsWith('Guardado. Los datos') ? text('Te confirmo: 2 fajas talla M por $180.000, para Calle 10 # 5-20, barrio Centro, Cali. ¿Está bien?')
           : r.startsWith('Guardado.') ? text('Me falta un dato para el envío.')
           : r.startsWith('Pedido') ? text('¡Listo! Tu pedido quedó creado. Te llegará la confirmación de despachos.')
           : text('Ya te escribe una persona del equipo.');
@@ -36,6 +37,8 @@ if (AI) {
         const said = b.messages.filter((m) => m.role === 'user' && typeof m.content === 'string' && !m.content.startsWith('<estado>')).at(-1)?.content ?? '';
         out = /asesor/i.test(said) ? tool('pasar_a_humano', { motivo: 'El cliente pide una persona' })
           : /^s[ií]/i.test(said) ? tool('crear_pedido', {})
+          : /pásalo/i.test(said) ? tool('pasar_a_humano', { motivo: 'Pedido completo de 2 fajas talla M por $180.000, listo para registrar' })
+          : /pago adelantado/i.test(said) ? tool('pasar_a_humano', { motivo: 'Pedido completo; el cliente quiere pagar por adelantado por Nequi' })
           : /quiero/i.test(said) ? tool('guardar_datos', { nombre: 'Laura Gómez', direccion: 'Calle 10 # 5-20', barrio: 'Centro', ciudad: 'Cali', productos: '2 fajas talla M', total: 180000 })
           : /incompleta/i.test(said) ? msg([{ type: 'text', text: 'Para el envío me falta un dato.' }, { type: 'tool_use', id: `toolu_${seen.length}`, name: 'guardar_datos', input: { nombre: 'Pepe Ruiz', direccion: 'por el parque', ciudad: 'Cali', productos: '1 faja', total: 90000 } }], 'tool_use')
           : text('¡Hola! Soy Athena. ¿En qué te ayudo?');
@@ -170,5 +173,15 @@ if (!AI) {
   r = await call('GET', '/api/athena/conversations', sup);
   check('bandeja: primero las que esperan a una persona', r.json.conversations[0].attention === true && r.json.counts.orders === 1 && r.json.counts.persona === 3 && r.json.conversations.every((c) => !c.isTest), r.json.counts);
   check('supervisora no usa la entrada real', (await call('POST', '/api/athena/inbound', sup, { phone: '3001112222', text: 'hola' })).status === 403);
+  // Un pedido completo no se le pasa a una persona: Athena lo registra ella misma.
+  s = await sim('quiero 2 fajas');
+  await sim('listo, pásalo', s.conversationId);
+  d = await conv(s.conversationId);
+  check('con el pedido completo no lo pasa a una persona: lo registra', d.conversation.status === 'bot' && d.conversation.orderCode === 'PRUEBA' && !d.messages.some((m) => m.role === 'sistema' && /pasó la conversación/.test(m.body)), [d.conversation, d.messages.map((m) => m.body)]);
+  // Con una razón de verdad (pago por adelantado) sí la pasa.
+  s = await sim('quiero 2 fajas');
+  await sim('listo, pago adelantado', s.conversationId);
+  d = await conv(s.conversationId);
+  check('si el cliente quiere pagar por adelantado, sí la pasa', d.conversation.status === 'humano' && /adelantado/.test(d.conversation.handoffReason) && !d.conversation.orderCode, d.conversation);
 }
 console.log(f ? `\n${f} FALLOS` : '\nTODO OK'); process.exit(f ? 1 : 0);

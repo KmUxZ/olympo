@@ -397,6 +397,60 @@ async function collectAds(s: ShadowRow, ch: pancake.Channel, externalId: string)
   return null;
 }
 
+/** Hasta dónde mira atrás la lectura de anuncios de una línea recién conectada. */
+const ADS_BACKFILL_MS = 7 * 24 * 60 * 60_000;
+const backfilling = new Set<string>();
+
+/**
+ * Lee los anuncios de los chats de los últimos 7 días de una línea: así, al conectarla, sus anuncios aparecen de una
+ * en el catálogo sin esperar clientes nuevos. Solo anota de qué anuncio llegó cada chat: no guarda conversaciones ni usa IA.
+ * Corre aparte; lo que encontró queda en la línea. Devuelve false si esa línea ya se está leyendo o no existe.
+ */
+export async function backfillAds(companyId: string, lineId: string): Promise<boolean> {
+  const s = (await db.query<ShadowRow>(`${LINE_SELECT} AND l.id = $1 AND l.company_id = $2`, [lineId, companyId])).rows[0];
+  if (!s || backfilling.has(lineId)) return false;
+  backfilling.add(lineId);
+  const note = (text: string) => db.query(`UPDATE athena_lines SET ads_backfill_status = $2 WHERE id = $1`, [lineId, text.slice(0, 300)]).catch(() => undefined);
+  await note('Leyendo los anuncios de los chats de los últimos 7 días…');
+  void (async () => {
+    try {
+      const ch: pancake.Channel = { pageId: s.pancake_page_id, token: decryptSecret(s.pancake_token) };
+      const since = new Date(Date.now() - ADS_BACKFILL_MS);
+      const list = await pancake.listUpdatedConversations(ch, since, new Date(), 40);
+      if (!list) return void (await note('No se pudieron leer los anuncios anteriores: Pancake no entregó la lista de chats.'));
+      let chats = 0, fromAds = 0, next = 0;
+      const links = new Set<string>();
+      const worker = async () => {
+        while (next < list.length) {
+          const item = list[next++];
+          try {
+            if (await isTeamPhone(s.company_id, item.id)) continue;
+            let came = false;
+            for (const m of (await pancake.listMessages(ch, item.id)) ?? []) {
+              if (m.sender !== 'cliente' || !m.adLink || !m.at || m.at.getTime() < since.getTime()) continue;
+              await sawAd(s.company_id, s.id, m.adLink, item.id, m.at);
+              links.add(m.adLink);
+              came = true;
+            }
+            chats++;
+            if (came) fromAds++;
+          } catch {
+            // un chat que falla no frena la lectura
+          }
+        }
+      };
+      // Pocos a la vez: no le quita ritmo a la lectura de los chats que están llegando.
+      await Promise.all(Array.from({ length: Math.min(3, Math.max(1, list.length)) }, worker));
+      await note(`Anuncios de los últimos 7 días: se revisaron ${chats} chat${chats === 1 ? '' : 's'}; ${fromAds} llegaron por ${links.size} anuncio${links.size === 1 ? '' : 's'}.`);
+    } catch (err) {
+      await note(`No se pudieron leer los anuncios anteriores (${(err as Error).message.slice(0, 120)}).`);
+    } finally {
+      backfilling.delete(lineId);
+    }
+  })();
+  return true;
+}
+
 /**
  * El anuncio desde el que escribió el cliente: con él Athena sabe por qué producto pregunta aunque solo diga «hola».
  * Vale el más reciente: si vuelve a entrar por otro anuncio, se pasa a ese.
@@ -571,7 +625,10 @@ async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string, ado
   if (conv.is_live) {
     // Un cliente que Athena ya había atendido vuelve después de más de un día: se le atiende como conversación nueva,
     // aunque la anterior hubiera quedado con una persona. Si trae un reclamo, Athena lo vuelve a pasar.
-    if (!quiet && picked && !adopting && returning && live && untouched && first && (!conv.live_from || first.getTime() - 1000 > new Date(conv.live_from).getTime())) {
+    // Solo si Athena no ha atendido todavía esta conversación de ahora: si ya le respondió (por ejemplo, la retomó porque
+    // estaba esperando y le registró la venta), no es un regreso y no se borra lo hecho. Así no se registra la venta dos veces.
+    const attended = first ? (await db.query(`SELECT 1 FROM athena_messages WHERE conversation_id = $1 AND role = 'athena' AND created_at >= $2 LIMIT 1`, [conv.id, first])).rows.length > 0 : false;
+    if (!quiet && picked && !adopting && returning && live && untouched && first && !attended && (!conv.live_from || first.getTime() - 1000 > new Date(conv.live_from).getTime())) {
       conv = (await db.query<engine.Conversation>(
         `UPDATE athena_conversations SET status = 'bot', attention = false, handoff_reason = '', taken_by = '', draft = '{}'::jsonb, order_code = '', order_id = NULL, live_from = $2 WHERE id = $1 RETURNING *`,
         [conv.id, new Date(first.getTime() - 1000)],
@@ -828,7 +885,9 @@ async function sweepLine(s: ShadowRow, label: string): Promise<{ taken: number; 
     while (next < list.length && !limit) {
       const item = list[next++];
       const key = `${s.id}|${item.id}`;
-      if (pushed.has(key)) continue; // ya lo está leyendo otra pasada o un aviso
+      // Si justo lo está leyendo otra pasada o un aviso, espera a que termine: si no, ese chat quedaría para el próximo barrido.
+      for (let i = 0; i < 60 && pushed.has(key); i++) await new Promise((r) => setTimeout(r, 250));
+      if (pushed.has(key)) continue;
       pushed.set(key, { timer: null, busy: true, again: false });
       try {
         const r = await sweepChat(s, ch, item.id, label, item.tags);
