@@ -1,46 +1,48 @@
-import { StrictMode, useEffect, useState } from 'react';
+import { StrictMode, Suspense, lazy, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AuthProvider, useAuth } from './auth';
 import type { Role } from './auth';
 import { Layout } from './Layout';
 import { ChangePassword, Login } from './pages/Login';
-import { Dashboard } from './pages/Dashboard';
-import { Shifts } from './pages/Shifts';
-import { MyShift } from './pages/MyShift';
-import { Incidents } from './pages/Incidents';
-import { Lines } from './pages/Lines';
-import { Users } from './pages/Users';
-import { Audit } from './pages/Audit';
-import { Settings } from './pages/Settings';
-import { Privacy } from './pages/Privacy';
-import { Platform } from './pages/Platform';
-import { Alarms } from './pages/Alarms';
-import { Reports } from './pages/Reports';
-import { Agenda } from './pages/Agenda';
-import { Messages } from './pages/Messages';
-import { Coaching } from './pages/Coaching';
-import { Quality } from './pages/Quality';
-import { HermesOrders } from './pages/hermes/Orders';
-import { HermesChats } from './pages/hermes/Chats';
-import { HermesBlocked } from './pages/hermes/Blocked';
-import { HermesIncidents } from './pages/hermes/Incidents';
-import { HermesOffice } from './pages/hermes/Office';
-import { HermesPanel } from './pages/hermes/Panel';
-import { AthenaChats } from './pages/athena/Chats';
-import { AthenaCatalog } from './pages/athena/Catalog';
-import { AthenaSettings } from './pages/athena/Settings';
-import { AthenaLearning } from './pages/athena/Learning';
-import { ZeusCustomers } from './pages/zeus/Customers';
-import { ZeusRepurchase } from './pages/zeus/Repurchase';
-import { ZeusFollowups } from './pages/zeus/Followups';
-import { InstallGuide } from './pages/InstallGuide';
 import { Splash } from './components/brand';
 import { api } from './lib/api';
 import '@fontsource-variable/montserrat/wght.css';
 import './styles/base.css';
 import './styles/olimpo.css';
 import { applyTheme, preferredTheme } from './lib/theme';
+
+// Cada pantalla se descarga cuando se abre: así la primera carga trae solo el marco y la pantalla de entrada.
+const Dashboard = lazy(() => import('./pages/Dashboard').then((m) => ({ default: m.Dashboard })));
+const Shifts = lazy(() => import('./pages/Shifts').then((m) => ({ default: m.Shifts })));
+const MyShift = lazy(() => import('./pages/MyShift').then((m) => ({ default: m.MyShift })));
+const Incidents = lazy(() => import('./pages/Incidents').then((m) => ({ default: m.Incidents })));
+const Lines = lazy(() => import('./pages/Lines').then((m) => ({ default: m.Lines })));
+const Users = lazy(() => import('./pages/Users').then((m) => ({ default: m.Users })));
+const Audit = lazy(() => import('./pages/Audit').then((m) => ({ default: m.Audit })));
+const Settings = lazy(() => import('./pages/Settings').then((m) => ({ default: m.Settings })));
+const Privacy = lazy(() => import('./pages/Privacy').then((m) => ({ default: m.Privacy })));
+const Platform = lazy(() => import('./pages/Platform').then((m) => ({ default: m.Platform })));
+const Alarms = lazy(() => import('./pages/Alarms').then((m) => ({ default: m.Alarms })));
+const Reports = lazy(() => import('./pages/Reports').then((m) => ({ default: m.Reports })));
+const Agenda = lazy(() => import('./pages/Agenda').then((m) => ({ default: m.Agenda })));
+const Messages = lazy(() => import('./pages/Messages').then((m) => ({ default: m.Messages })));
+const Coaching = lazy(() => import('./pages/Coaching').then((m) => ({ default: m.Coaching })));
+const Quality = lazy(() => import('./pages/Quality').then((m) => ({ default: m.Quality })));
+const HermesOrders = lazy(() => import('./pages/hermes/Orders').then((m) => ({ default: m.HermesOrders })));
+const HermesChats = lazy(() => import('./pages/hermes/Chats').then((m) => ({ default: m.HermesChats })));
+const HermesBlocked = lazy(() => import('./pages/hermes/Blocked').then((m) => ({ default: m.HermesBlocked })));
+const HermesIncidents = lazy(() => import('./pages/hermes/Incidents').then((m) => ({ default: m.HermesIncidents })));
+const HermesOffice = lazy(() => import('./pages/hermes/Office').then((m) => ({ default: m.HermesOffice })));
+const HermesPanel = lazy(() => import('./pages/hermes/Panel').then((m) => ({ default: m.HermesPanel })));
+const AthenaChats = lazy(() => import('./pages/athena/Chats').then((m) => ({ default: m.AthenaChats })));
+const AthenaCatalog = lazy(() => import('./pages/athena/Catalog').then((m) => ({ default: m.AthenaCatalog })));
+const AthenaSettings = lazy(() => import('./pages/athena/Settings').then((m) => ({ default: m.AthenaSettings })));
+const AthenaLearning = lazy(() => import('./pages/athena/Learning').then((m) => ({ default: m.AthenaLearning })));
+const ZeusCustomers = lazy(() => import('./pages/zeus/Customers').then((m) => ({ default: m.ZeusCustomers })));
+const ZeusRepurchase = lazy(() => import('./pages/zeus/Repurchase').then((m) => ({ default: m.ZeusRepurchase })));
+const ZeusFollowups = lazy(() => import('./pages/zeus/Followups').then((m) => ({ default: m.ZeusFollowups })));
+const InstallGuide = lazy(() => import('./pages/InstallGuide').then((m) => ({ default: m.InstallGuide })));
 
 applyTheme(preferredTheme());
 
@@ -146,7 +148,8 @@ createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <BrowserRouter>
       <AuthProvider>
-        <App />
+        {/* Lo que carga fuera del marco (la guía de instalación) espera aquí. */}
+        <Suspense fallback={<Splash />}><App /></Suspense>
       </AuthProvider>
     </BrowserRouter>
   </StrictMode>,

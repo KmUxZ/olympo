@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { Suspense, useEffect, useRef, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
 import { useAuth } from './auth';
 import type { Role } from './auth';
@@ -6,6 +6,7 @@ import { api } from './lib/api';
 import { ROLE_LABEL } from './lib/format';
 import { OlympoMark, PRODUCT_INFO } from './components/brand';
 import { Icon } from './components/Icon';
+import { Loading } from './components/ui';
 import { applyTheme, preferredTheme } from './lib/theme';
 
 interface Item {
@@ -328,7 +329,7 @@ export function Layout() {
           </div>
         )}
         <main className="content">
-          <Outlet />
+          <Suspense fallback={<Loading />}><Outlet /></Suspense>
         </main>
       </div>
     </div>
