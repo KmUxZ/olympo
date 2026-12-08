@@ -270,6 +270,23 @@ write(CE, 'cuánto vale el envío?', null);
 await poll();
 check('si la foto ya quedó atrás, una pregunta se responde de una', seen.length === beforeHold + 2, seen.length - beforeHold);
 
+// ── Manda las fotos y después escribe «así»: ya terminó de escoger, se responde casi de una ──
+const CSI = `${PAGE}_573001114343`;
+write(CSI, 'Hola, info', null);
+await poll();
+write(CSI, null, 'Carolina', new Date(), [{ type: 'photo' }]);
+write(CSI, null, null, new Date(), FOTO);
+write(CSI, null, null, new Date(), FOTO);
+const beforeAsi = seen.length;
+await poll();
+check('con solo fotos, sigue esperando', seen.length === beforeAsi, seen.length - beforeAsi);
+await new Promise((r) => setTimeout(r, 50));
+write(CSI, 'Así', null);
+await poll();
+await new Promise((r) => setTimeout(r, 3000));
+const afterAsi = JSON.stringify(seen.at(-1)?.messages ?? '');
+check('si después de las fotos escribe «así», responde en segundos y no espera los minutos completos', seen.length === beforeAsi + 1 && afterAsi.includes('Así'), [seen.length - beforeAsi, afterAsi.slice(-300)]);
+
 // ── Chats con la etiqueta de venta: en sombra tampoco se prepara respuesta ──
 const lineQ = (await call('GET', '/api/athena/lines', adm)).json.lines[0].id;
 await call('PUT', `/api/athena/lines/${lineQ}`, adm, { quietTag: 'venta' });

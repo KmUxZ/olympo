@@ -160,22 +160,30 @@ async function runPush(lineId: string, externalId: string, key: string): Promise
  * Athena no responde a cada mensaje: espera este tiempo desde el último y responde una sola vez con todo. 0 = sin espera.
  */
 const choosingWaitMs = () => Math.max(0, Number(process.env.ATHENA_CHOOSING_WAIT_MS ?? 300_000) || 0);
+/**
+ * Si después de las fotos el cliente escribe algo («así», «esos», «listo»), ya terminó de escoger: se responde casi de una.
+ * Esta pausa corta solo deja llegar una foto que venga pegada al texto.
+ */
+const choosingTextWaitMs = () => Math.max(0, Number(process.env.ATHENA_CHOOSING_TEXT_WAIT_MS ?? 20_000) || 0);
 
 /** Decide si este turno del cliente se deja en espera. Si no, quita la espera que hubiera. */
 async function holdFor(conversationId: string, at: Date): Promise<boolean> {
   const wait = choosingWaitMs();
-  const until = at.getTime() + wait;
-  let choosing = false;
-  if (wait && until > Date.now()) {
-    const r = (await db.query<{ photo: boolean; shown: boolean }>(
+  let until = 0;
+  if (wait && at.getTime() + wait > Date.now()) {
+    const r = (await db.query<{ photo: boolean; shown: boolean; last_photo: boolean }>(
       `SELECT EXISTS (SELECT 1 FROM athena_messages WHERE conversation_id = $1 AND role = 'cliente' AND meta ? 'photos'
                         AND created_at <= $2::timestamptz AND created_at > $2::timestamptz - ($3::int * interval '1 millisecond')) AS photo,
               EXISTS (SELECT 1 FROM athena_messages WHERE conversation_id = $1 AND created_at < $2::timestamptz
-                        AND ((role = 'athena' AND meta ? 'images') OR (role = 'persona' AND body = '[Foto o archivo]'))) AS shown`,
+                        AND ((role = 'athena' AND meta ? 'images') OR (role = 'persona' AND body = '[Foto o archivo]'))) AS shown,
+              EXISTS (SELECT 1 FROM athena_messages WHERE conversation_id = $1 AND role = 'cliente' AND meta ? 'photos'
+                        AND created_at >= $2::timestamptz) AS last_photo`,
       [conversationId, at, wait],
     )).rows[0];
-    choosing = !!r?.photo && !!r?.shown;
+    // Lo último que mandó fue una foto: sigue escogiendo y se espera completo. Si lo último fue texto, apenas un momento.
+    if (r?.photo && r.shown) until = at.getTime() + (r.last_photo ? wait : Math.min(wait, choosingTextWaitMs()));
   }
+  const choosing = until > Date.now();
   if (!choosing) {
     await db.query(`UPDATE athena_conversations SET hold_until = NULL WHERE id = $1 AND hold_until IS NOT NULL`, [conversationId]);
     return false;

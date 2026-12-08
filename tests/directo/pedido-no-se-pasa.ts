@@ -1,6 +1,6 @@
 // Athena no le pasa a una persona un pedido que ella misma puede registrar: qué motivos son solo «el pedido está listo»
 // y cuáles traen una razón de verdad para pasarlo.
-const { onlyOrderReady } = await import('../../apps/server/src/athena/engine.ts');
+const { onlyOrderReady, realReason } = await import('../../apps/server/src/athena/engine.ts');
 let f = 0; const check = (n: string, c: boolean, x: unknown = '') => { console.log(`${c ? 'OK  ' : 'FAIL'} ${n} ${c ? '' : JSON.stringify(x).slice(0, 400)}`); if (!c) f++; };
 
 const listos = [
@@ -21,6 +21,10 @@ const deVerdad = [
   'Mandó el comprobante de pago del pedido',
 ];
 for (const r of deVerdad) check(`«${r.slice(0, 50)}…» sí se pasa`, !onlyOrderReady(r), r);
+
+// Un motivo de relleno no saca el chat de Athena (pasó en Zaphora: 19 chats pasados con el motivo «placeholder»).
+for (const r of ['placeholder', 'Placeholder.', '"placeholder"', 'test', 'n/a', 'motivo', 'pendiente', '', ' - ', 'cliente molesto']) check(`«${r}» no es un motivo`, !realReason(r), r);
+for (const r of ['El cliente pide hablar con una persona', 'Reclamo: el pedido anterior no le ha llegado', 'Quiere pagar por adelantado con Nequi']) check(`«${r}» sí es un motivo`, realReason(r), r);
 
 console.log(f ? `\n${f} FALLARON` : '\nTODO OK');
 process.exit(f ? 1 : 0);

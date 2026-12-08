@@ -100,6 +100,15 @@ const dataTrouble = new Map<string, number>();
 /** Veces que Athena quiso pasar a una persona un pedido que ella misma puede registrar, por conversación. */
 const orderHandoffs = new Map<string, number>();
 
+// Palabras de relleno que a veces pone la IA cuando no tiene un motivo: «placeholder», «test», «n/a»…
+const FILLER = /^(placeholder|place holder|test|testing|prueba|motivo|reason|ninguno|ninguna|nada|none|n\/?a|null|undefined|todo|tbd|pendiente|x+)$/i;
+/** Un motivo de verdad para pasar el chat: una frase con al menos tres palabras, no una palabra de relleno. */
+export function realReason(reason: string): boolean {
+  const text = reason.trim().replace(/^[\s"'«(\[]+|[\s"'»)\].!]+$/g, '');
+  const words = text.split(/\s+/).filter((w) => /\p{L}{2,}/u.test(w));
+  return !FILLER.test(text) && text.replace(/[^\p{L}]/gu, '').length >= 8 && words.length >= 3;
+}
+
 /**
  * El motivo de pasar_a_humano es solo «el pedido está listo»: eso no es razón para pasarla si Athena puede registrarlo.
  * Si trae una razón de verdad (pago por adelantado, pedido programado, reclamo, pide una persona, algo que verificar…), sí se pasa.
@@ -529,7 +538,7 @@ function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: n
     },
     async pasar_a_humano(reason) {
       // Sin un motivo de verdad no se pasa: una llamada vacía o por error no debe sacar al cliente de la venta.
-      if (reason.replace(/[^\p{L}]/gu, '').length < 8) return 'No se pasó la conversación: el motivo está vacío. Si de verdad hay que pasarla, vuelve a llamar con el motivo en una frase completa. Si no, sigue atendiendo al cliente con normalidad y no le menciones esto.';
+      if (!realReason(reason)) return 'No se pasó la conversación: el motivo está vacío o no dice nada. Si de verdad hay que pasarla, vuelve a llamar con el motivo en una frase completa. Si no, sigue atendiendo al cliente con normalidad y no le menciones esto.';
       // Un pedido listo no se le pasa a una persona: lo registra Athena. Si insiste (dos veces), se respeta.
       if (canCreate && (form || hermes) && !c.order_code && onlyOrderReady(reason) && (orderHandoffs.get(c.id) ?? 0) < 2) {
         if (orderHandoffs.size > 5000) orderHandoffs.clear();
