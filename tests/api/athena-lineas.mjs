@@ -107,6 +107,11 @@ check('cada línea ofrece solo los productos de sus páginas; uno sin página no
 check('la bienvenida ya no va por línea: sin una propia del producto, vale la general', pa.includes('BIENVENIDA GENERAL') && pb.includes('BIENVENIDA GENERAL'), [pa.includes('BIENVENIDA GENERAL'), pb.includes('BIENVENIDA GENERAL')]);
 const ofA = await inbox(`?line=${LA}`), ofB = await inbox(`?view=sombra&line=${LB}`);
 check('los chats se pueden filtrar por línea y dicen de cuál son', ofA.length === 1 && ofA[0].lineName === 'Bóxer' && ofA[0].isLive && ofB.length === 1 && ofB[0].lineName === 'Gadgets' && (await inbox(`?line=${LB}`)).length === 0, [ofA, ofB]);
+const both = await inbox(`?view=sombra&line=${LA},${LB}`), bothCounts = (await call('GET', `/api/athena/conversations?line=${LA},${LB}`, sup)).json.counts;
+const onlyA = (await call('GET', `/api/athena/conversations?line=${LA}`, sup)).json.counts;
+check('se pueden escoger varias líneas a la vez', both.length === 1 && bothCounts.shadow === 1 && bothCounts.total === 1, [both, bothCounts]);
+check('y los totales de la bandeja son de las líneas escogidas', onlyA.shadow === 0 && onlyA.total === 1, onlyA);
+check('una línea mal escrita no se acepta', (await call('GET', `/api/athena/conversations?line=${LA},nada`, sup)).status === 400);
 await call('POST', '/api/athena/simulate', sup, { text: 'hola de prueba' });
 const pt = promptFor('hola de prueba');
 check('una conversación de prueba, que no tiene línea, ve todo el catálogo', pt.includes('Combo de bóxers') && pt.includes('Audífonos inalámbricos'), pt.slice(0, 300));

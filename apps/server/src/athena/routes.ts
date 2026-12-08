@@ -335,12 +335,15 @@ export function athenaRoutes(app: FastifyInstance): void {
 
   // ───────── Conversaciones ─────────
   app.get('/api/athena/conversations', guard('admin', 'supervisor'), async (req) => {
-    const q = parse(z.object({ view: z.enum(['espera', 'persona', 'bot', 'venta', 'cerrada', 'prueba', 'sombra']).optional(), q: z.string().trim().max(80).optional(), line: z.uuid().optional() }), req.query);
+    const q = parse(z.object({ view: z.enum(['espera', 'persona', 'bot', 'venta', 'cerrada', 'prueba', 'sombra']).optional(), q: z.string().trim().max(80).optional(),
+      /** Una o varias líneas, separadas por coma. Vacío = todas. */
+      line: z.string().trim().max(1200).optional().transform((v) => (v ? v.split(',').map((x) => x.trim()).filter(Boolean) : [])).pipe(z.array(z.uuid()).max(30)) }), req.query);
     const params: unknown[] = [req.ctx.companyId];
     let where = '';
-    if (q.line) {
+    // Las pruebas no son de ninguna línea: se ven siempre.
+    if (q.line.length && q.view !== 'prueba') {
       params.push(q.line);
-      where += ` AND c.line_id = $${params.length}`;
+      where += ` AND c.line_id = ANY($${params.length}::uuid[])`;
     }
     if (q.view === 'prueba') where += ' AND c.is_test';
     else if (q.view === 'sombra') where += ' AND c.is_shadow';
@@ -379,8 +382,9 @@ export function athenaRoutes(app: FastifyInstance): void {
                 (count(*) FILTER (WHERE NOT is_test AND NOT is_shadow))::int AS total,
                 (count(*) FILTER (WHERE is_shadow))::int AS shadow,
                 (count(*) FILTER (WHERE is_test))::int AS tests
-           FROM athena_conversations WHERE company_id = $1`,
-        [req.ctx.companyId],
+           FROM athena_conversations WHERE company_id = $1 AND (is_test OR $2::uuid[] IS NULL OR line_id = ANY($2::uuid[]))`,
+        // Los totales son de las líneas escogidas, igual que la lista.
+        [req.ctx.companyId, q.line.length ? q.line : null],
       ),
     ]);
     return { conversations: list.rows, counts: counts.rows[0], aiReady: aiReady() };

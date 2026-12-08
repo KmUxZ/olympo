@@ -34,26 +34,34 @@ const GROUPS: [string, [string, string, keyof Counts, string][]][] = [
 ];
 const STATUS: Record<string, { label: string; tone: string }> = { bot: { label: 'La lleva Athena', tone: 'ok' }, humano: { label: 'La lleva una persona', tone: 'warn' }, cerrada: { label: 'Cerrada', tone: '' } };
 const DRAFT_LABEL: [string, string][] = [['nombre', 'Nombre'], ['productos', 'Productos'], ['total', 'Valor'], ['direccion', 'Dirección'], ['barrio', 'Barrio'], ['ciudad', 'Ciudad'], ['indicaciones', 'Indicaciones']];
+const LINES_KEY = 'athena.bandeja.lineas';
 const initials = (name: string) => name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]?.toUpperCase()).join('') || '?';
 
 export function AthenaChats() {
   const { me } = useAuth();
   const [view, setView] = useState('');
   const [search, setSearch] = useState('');
-  const [line, setLine] = useState('');
+  // Las líneas escogidas se recuerdan en este computador: al volver a la bandeja siguen las mismas.
+  const [picked, setPicked] = useState<string[]>(() => { try { const v = JSON.parse(localStorage.getItem(LINES_KEY) ?? '[]'); return Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []; } catch { return []; } });
+  useEffect(() => { try { localStorage.setItem(LINES_KEY, JSON.stringify(picked)); } catch { /* sin almacenamiento */ } }, [picked]);
   const lines = useApi<{ lines: { id: string; name: string; pageId: string }[] }>('/api/athena/lines').data?.lines ?? [];
+  // Una línea que ya no existe deja de contar.
+  const shown = lines.length ? picked.filter((id) => lines.some((l) => l.id === id)) : picked;
+  const toggleLine = (id: string) => { setPicked(shown.includes(id) ? shown.filter((x) => x !== id) : [...shown, id]); setSelected(null); };
   // Avisos que no dan espera: se alcanzó el límite de gasto o una línea dejó de leerse.
   const warnings = useApi<{ warnings: string[] }>('/api/athena/health', 60_000).data?.warnings ?? [];
   const [selected, setSelected] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Escogerlas todas es lo mismo que no filtrar.
+  const lineParam = shown.length && shown.length < lines.length ? shown.join(',') : '';
   const path = useMemo(() => {
     const q = new URLSearchParams();
     if (view) q.set('view', view);
     if (search.trim()) q.set('q', search.trim());
-    if (line) q.set('line', line);
+    if (lineParam) q.set('line', lineParam);
     return `/api/athena/conversations?${q}`;
-  }, [view, search, line]);
+  }, [view, search, lineParam]);
   const list = useApi<{ conversations: Row[]; counts: Counts; aiReady: boolean }>(path, 8000);
   const rows = list.data?.conversations ?? [];
   const counts = list.data?.counts;
@@ -140,10 +148,10 @@ export function AthenaChats() {
           <div className="inbox-filters">
             <input aria-label="Buscar conversación" placeholder="Buscar cliente o teléfono" value={search} onChange={(e) => setSearch(e.target.value)} />
             {lines.length > 1 && (
-              <select aria-label="Filtrar por línea" value={line} onChange={(e) => { setLine(e.target.value); setSelected(null); }}>
-                <option value="">Todas las líneas</option>
-                {lines.map((l) => <option key={l.id} value={l.id}>{l.name || l.pageId}</option>)}
-              </select>
+              <div className="chips" role="group" aria-label="Filtrar por línea: puedes escoger varias">
+                <button type="button" aria-pressed={!shown.length} onClick={() => { setPicked([]); setSelected(null); }}>Todas las líneas</button>
+                {lines.map((l) => <button key={l.id} type="button" aria-pressed={shown.includes(l.id)} onClick={() => toggleLine(l.id)}>{l.name || l.pageId}</button>)}
+              </div>
             )}
           </div>
           <div className="inbox-items">
