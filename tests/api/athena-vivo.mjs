@@ -320,6 +320,8 @@ await poll();
 check('una nota para el equipo que la IA escriba por error no le llega al cliente', sentTo(C3).at(-1).message === 'Hola, bienvenido 😊\n¿En qué ciudad te ubicas? 📍', sentTo(C3).at(-1));
 write(C3, 'prueba sin motivo', null);
 await poll();
+// Si la lectura automática del servidor tomó el chat justo antes, la respuesta puede venir en camino: se espera a que salga.
+for (let i = 0; i < 40 && !sentTo(C3).at(-1)?.message.startsWith('RESULTADO: No se pasó'); i++) await wait(500);
 d = await conv((await byPhone('3001114455')).id);
 check('un pase a una persona sin motivo no saca la conversación de Athena', d.conversation.status === 'bot' && d.conversation.attention === false && !unread.includes(C3) && sentTo(C3).at(-1).message.startsWith('RESULTADO: No se pasó la conversación'), [d.conversation, sentTo(C3).at(-1)]);
 

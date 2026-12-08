@@ -40,6 +40,9 @@ export interface Order {
   created_at: Date;
   last_inbound_at?: Date | null;
   address_check?: { missing?: string[] } | null;
+  /** Espera a una persona, y por qué. */
+  attention?: boolean;
+  attention_reason?: string;
 }
 
 interface Outgoing {

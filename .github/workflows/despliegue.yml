@@ -1,0 +1,61 @@
+# Publica todos los días a las 9 pm (hora de Colombia) lo que haya en la rama «desarrollo».
+# Durante el día los cambios se suben a «desarrollo», que no se publica: se revisan en local con `npm run dev`.
+# A las 9 pm se prueban y, si todo pasa, se llevan a «master»; Render publica «master» solo.
+# Si las pruebas fallan no se publica nada y GitHub avisa por correo. También se puede lanzar a mano (Run workflow).
+name: Despliegue de las 9 pm
+
+on:
+  schedule:
+    - cron: '0 2 * * *' # 02:00 UTC = 9:00 pm en Colombia
+  workflow_dispatch:
+
+concurrency:
+  group: despliegue
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      TZ: America/Bogota
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: desarrollo
+          fetch-depth: 0
+      - name: ¿Hay cambios por publicar?
+        id: cambios
+        run: |
+          git fetch origin master
+          n=$(git rev-list --count origin/master..HEAD)
+          echo "Cambios por publicar: $n"
+          echo "n=$n" >> "$GITHUB_OUTPUT"
+          # «master» no puede tener nada que «desarrollo» no tenga: si lo tiene, alguien debe unirlas a mano.
+          if [ "$(git rev-list --count HEAD..origin/master)" != "0" ]; then
+            echo "::error::«master» tiene cambios que no están en «desarrollo». Hay que traerlos a «desarrollo» antes de publicar."
+            exit 1
+          fi
+      - uses: actions/setup-node@v4
+        if: steps.cambios.outputs.n != '0'
+        with:
+          node-version: 24
+          cache: npm
+      - name: Instalar dependencias
+        if: steps.cambios.outputs.n != '0'
+        run: npm ci
+      - name: Revisar tipos
+        if: steps.cambios.outputs.n != '0'
+        run: npm run typecheck
+      - name: Compilar la web
+        if: steps.cambios.outputs.n != '0'
+        run: npm run build
+      - name: Correr las pruebas
+        if: steps.cambios.outputs.n != '0'
+        run: npm test
+      - name: Publicar (llevar «desarrollo» a «master»)
+        if: steps.cambios.outputs.n != '0'
+        run: git push origin HEAD:master

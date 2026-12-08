@@ -4,7 +4,7 @@ name: Pruebas
 
 on:
   push:
-    branches: [master]
+    branches: [master, desarrollo]
   pull_request:
 
 # Si llega un cambio nuevo mientras corre el anterior, se cancela el anterior: solo importa el último.
