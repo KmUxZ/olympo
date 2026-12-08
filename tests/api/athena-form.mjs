@@ -107,7 +107,7 @@ d = await conv(s.conversationId);
 let a = posts.at(-1)?.a ?? {};
 check('registra la venta en el formulario de País y Bogotá', posts.length === 1 && posts[0].id === HOME && d.conversation.orderCode === 'FORMULARIO' && d.messages.some((m) => m.role === 'sistema' && m.body.includes('registró la venta')), [posts.length, d.conversation]);
 check('la dirección va separada en sus casillas', a['entry.1026698853'] === 'KR' && a['entry.1777544353'] === '15' && a['entry.2103579609'] === '#' && a['entry.820046072'] === '20' && a['entry.1162553361'] === '-' && a['entry.83375407'] === '19', a);
-check('barrio, referencia e indicaciones van juntos', a['entry.767562270'] === 'Remanso, apto 2, portería', a['entry.767562270']);
+check('en Barrio va el barrio y el apartamento, sin las indicaciones', a['entry.767562270'] === 'Remanso, apto 2', a['entry.767562270']);
 check('tipo País y la ciudad como está en el Excel', a['entry.372852446'] === 'País' && a['entry.169647275'] === 'CARTAGENA/BOLIVAR', [a['entry.372852446'], a['entry.169647275']]);
 check('vendedor, página y categoría con la escritura exacta del formulario', a['entry.1265129504'] === 'Asesora Número 4' && a['entry.1888450940'] === 'Tienda 35' && a['entry.1141661275'] === 'Promo buzos', a);
 check('celulares de 10 dígitos, valor sin puntos y el pedido', a['entry.780806907'] === '3007770002' && a['entry.2114539845'] === '3105550000' && a['entry.1945381881'] === '97800' && a['entry.1579593791'] === '2 buzos talla L', a);

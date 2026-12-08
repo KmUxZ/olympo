@@ -53,11 +53,28 @@ export function officeText(d: FormDraft): string {
 
 const local10 = (phone: string) => { const d = phone.replace(/\D/g, ''); return d.startsWith('57') && d.length === 12 ? d.slice(2) : d; };
 
+// En «Pedido» va solo lo que se despacha: cantidad, producto, talla y color. Una prenda «por confirmar» o una nota
+// para el equipo («el cliente dijo…») quiere decir que la venta todavía no está lista para registrarse.
+const DOUBT = /(por confirmar|sin confirmar|a confirmar|por definir|sin definir|pendiente|no (lo )?sabe|no ha (dicho|confirmado)|\bcliente\b|\?|\(|\))/i;
+/** Si el texto de productos trae dudas o notas, el motivo; vacío si está limpio. */
+export function productsProblem(text: string): string {
+  return DOUBT.test(text) ? 'productos sin dudas ni notas: falta confirmar con el cliente la talla o el color de alguna prenda. Pregúntaselo y vuelve a guardar productos solo con cantidad, producto, talla y color de cada prenda (por ejemplo «1 polo blanco talla XL y 1 polo azul talla 3XL»), sin paréntesis, sin «por confirmar» y sin notas' : '';
+}
+
+// En «Barrio» va el barrio y, si los hay, el apartamento, la torre o el bloque. Nada de observaciones ni puntos de referencia.
+const COMPLEMENT = /^(apto|apartamento|apt|ap|torre|piso|interior|int|bloque|bl|casa|local|oficina|of|conjunto|conj|edificio|edif|etapa|manzana|mz|lote|unidad|sector)\b\.?\s*#?\s*[a-z0-9]/i;
+const noNotes = (s: string) => s.replace(/\([^)]*\)?/g, ' ').replace(/\s+/g, ' ').replace(/^[\s,.;-]+|[\s,.;-]+$/g, '').trim();
+/** Lo que queda de la dirección después de la placa, solo si es apartamento, torre, bloque…; lo demás se descarta. */
+export function addressExtra(resto: string): string {
+  return noNotes(resto).split(/\s*[,;]\s*/).filter((p) => COMPLEMENT.test(p)).join(', ');
+}
+
 /** Qué falta para poder registrar la venta, en palabras que entienda el cerebro. Vacío = está completo. */
 export function missingForForm(d: FormDraft, categories: string[]): string[] {
   const out: string[] = [];
   if (!d.nombre?.trim()) out.push('nombre completo');
   if (!d.productos?.trim()) out.push('productos, cantidades y tallas');
+  else if (productsProblem(d.productos)) out.push(productsProblem(d.productos));
   if (!d.total) out.push('valor total');
   if (!d.entrega) out.push('cómo lo recibe: pregúntale si se lo enviamos a su dirección (entrega: domicilio) o si lo recoge en una oficina de la transportadora (entrega: oficina)');
   if (!d.ciudad?.trim()) out.push('ciudad');
@@ -70,7 +87,7 @@ export function missingForForm(d: FormDraft, categories: string[]): string[] {
     const parts = d.direccion?.trim() ? splitAddress(d.direccion) : null;
     if (!d.direccion?.trim()) out.push('dirección');
     else if (!parts) out.push('la dirección con nomenclatura completa: tipo de vía, número, y los dos números de la placa (por ejemplo «Carrera 15 # 20-19» o «Manzana 7 casa 8»)');
-    if (!d.barrio?.trim() && !parts?.resto) out.push('barrio y un punto de referencia');
+    if (!noNotes(d.barrio ?? '')) out.push('barrio (solo el nombre del barrio; los puntos de referencia y observaciones van en indicaciones)');
   }
   if (d.entrega === 'oficina' && !officeText(d)) out.push('en qué oficina lo recoge: la dirección de la oficina (guárdala en oficina) o, si no la sabe, el barrio donde queda (guárdalo en barrio)');
   if (categories.length && !(d.categoria && categories.some((c) => c.toLowerCase() === d.categoria!.trim().toLowerCase()))) {
@@ -93,7 +110,8 @@ export function formValues(cfg: FormConfig, phone: string, d: FormDraft, shippin
   if (office) return { form: 'oficina', id, values: { ...common, direccionOficina: officeText(d) }, address: officeText(d), city: city.value };
   const parts = splitAddress(d.direccion ?? '');
   if (!parts) throw new FormError('falta_dato', 'La dirección no se pudo separar en las casillas del formulario.');
-  const reference = [d.barrio, parts.resto, d.indicaciones].map((s) => (s ?? '').trim()).filter(Boolean).join(', ');
+  // Las indicaciones (referencias, horarios, «es el negocio donde trabajo») se quedan en el chat: no van al formulario.
+  const reference = [noNotes(d.barrio ?? ''), addressExtra(parts.resto)].filter(Boolean).join(', ');
   return {
     form: 'domicilio', id, city: city.value, address: `${joinAddress(parts)}, ${reference}`,
     values: { ...common, tipoVenta: city.saleType, viaTipo: parts.viaTipo, viaNumero: parts.viaNumero, placa1: parts.placa1, placa2: parts.placa2, barrio: reference },

@@ -63,7 +63,8 @@ export function dataRequestOf(k: Knowledge): string {
 /** Qué datos reunir cuando la venta se registra en el formulario del equipo. */
 const FORM_NEEDS = (k: Knowledge) => `- Necesitas: nombre completo; qué productos, cantidades y tallas; el valor total según el catálogo; la ciudad; y cómo lo recibe. Celulares: pídele un celular de contacto para la entrega y un segundo celular, que es opcional. Guárdalos en celular y celular2. Si dice que es el mismo número del chat, o no da otro, se usa el del chat: no insistas.
 - Cómo lo recibe (entrega): ${k.officePickup ? 'si el cliente da la dirección de su casa, es a domicilio: guárdalo así y NO le preguntes si prefiere oficina. Es en oficina solo si él dice que lo recoge en una oficina de la transportadora o la dirección que da es la de una oficina. Pregúntale cómo lo quiere recibir únicamente si no ha dado ninguna dirección.' : 'se lo enviamos a su dirección (domicilio).'}
-- Si es a domicilio: dirección con nomenclatura (por ejemplo "Carrera 15 # 20-19" o "Manzana 7 casa 8"), y aparte el barrio con un punto de referencia. Guarda en direccion solo la nomenclatura.${k.officePickup ? '\n- Si es en oficina: pregúntale la dirección de la oficina donde lo recoge y guárdala en oficina. Si no sabe la dirección, pregúntale en qué barrio queda la oficina y guárdalo en barrio. No hace falta la dirección de su casa.' : ''}
+- Si es a domicilio: dirección con nomenclatura (por ejemplo "Carrera 15 # 20-19" o "Manzana 7 casa 8"), y aparte el barrio. Guarda en direccion solo la nomenclatura (y apartamento, torre o bloque si los hay) y en barrio solo el nombre del barrio. Puntos de referencia y observaciones («es el negocio donde trabajo», «llamar antes») van en indicaciones, nunca en direccion ni en barrio: el formulario no los lleva.
+- Productos: guarda solo cantidad, producto, talla y color de cada prenda. Si falta la talla o el color de alguna, pregúntaselo antes de registrar: nunca guardes «por confirmar», notas entre paréntesis ni lo que «indicó el cliente».${k.officePickup ? '\n- Si es en oficina: pregúntale la dirección de la oficina donde lo recoge y guárdala en oficina. Si no sabe la dirección, pregúntale en qué barrio queda la oficina y guárdalo en barrio. No hace falta la dirección de su casa.' : ''}
 - Ciudad: guarda el municipio en ciudad. Si la herramienta dice que hay varios lugares con ese nombre, pregúntale el departamento y guárdalo en departamento. Si dice que no está en la lista de envíos, confírmalo una vez y, si sigue igual, pásalo a una persona.
 - Categoría (categoria): la eliges tú según lo que compra, no se la preguntes al cliente. ${k.categories.length ? `Debe ser exactamente una de: ${k.categories.join(', ')}.` : 'Usa la categoría que indique el producto en el catálogo.'}`;
 
@@ -197,11 +198,11 @@ const TOOLS: Anthropic.Beta.BetaTool[] = [
       properties: {
         nombre: { type: 'string', description: 'Nombre completo del cliente' },
         direccion: { type: 'string', description: 'Dirección con nomenclatura, sin el barrio. Ej.: Calle 10 # 5-20 apto 201' },
-        barrio: { type: 'string' },
+        barrio: { type: 'string', description: 'Solo el nombre del barrio, sin referencias ni observaciones' },
         ciudad: { type: 'string' },
-        productos: { type: 'string', description: 'Productos y cantidades tal como irán en el pedido. Ej.: 2 fajas talla M y 1 crema' },
+        productos: { type: 'string', description: 'Productos y cantidades tal como irán en el pedido, con talla y color confirmados, sin notas ni paréntesis. Ej.: 2 fajas talla M y 1 crema' },
         total: { type: 'integer', description: 'Valor total a cobrar en pesos, calculado con los precios del catálogo' },
-        indicaciones: { type: 'string', description: 'Indicaciones para la entrega, si el cliente las dio' },
+        indicaciones: { type: 'string', description: 'Puntos de referencia y observaciones para la entrega, si el cliente las dio' },
         departamento: { type: 'string', description: 'Departamento, cuando haga falta para distinguir la ciudad' },
         entrega: { type: 'string', enum: ['domicilio', 'oficina'], description: 'Cómo lo recibe: en su dirección o en una oficina de la transportadora' },
         oficina: { type: 'string', description: 'Oficina de la transportadora donde lo recoge (solo con entrega en oficina)' },

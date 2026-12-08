@@ -555,6 +555,43 @@ function inOrder<T>(key: string, fn: () => Promise<T>): Promise<T> {
 }
 
 /** Llega un mensaje del cliente. Devuelve cómo quedó atendido. */
+/** Palabras de un mensaje que solo agradece o cierra («gracias», «ok», «listo», un emoji…), sin preguntar ni pedir nada. */
+const ACK_WORDS = new Set(('gracias muchas mil muchisimas ok okey oki okay listo vale dale perfecto bueno buenisimo super si de nada bendiciones igualmente amen genial ' +
+  'excelente entendido chevere que dios le te lo la bendiga pague y a usted ti tu muy amable feliz dia noche noches tarde tardes buenas buen igual ' +
+  'tambien hasta luego pronto saludos abrazo besos un una gracia graciass grax thanks thank you').split(' '));
+export function isAck(text: string): boolean {
+  if (text.length > 70) return false;
+  const words = text.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z\s]/g, ' ').split(/\s+/).filter(Boolean);
+  // Solo emojis o signos («👍», «🙏❤️», «!!»): también es un cierre.
+  if (!words.length) return text.trim().length > 0 && !/\[(foto|audio|video)/i.test(text);
+  return words.every((w) => ACK_WORDS.has(w.replace(/(.)\1+$/, '$1')));
+}
+/** Despedidas de Athena: después de una de estas, otro «gracias» no necesita respuesta. */
+const FAREWELL = /(con gusto|cualquier cosa|lind[oa] d[ií]a|feliz d[ií]a|feliz (tarde|noche)|a la orden|que est[eé]s? (muy )?bien|un abrazo|quedo atenta|estoy pendiente|para servirte|fue un gusto)/i;
+
+/**
+ * El cliente solo vuelve a agradecer («gracias», «ok», un emoji) y Athena ya se despidió: no se repite la despedida.
+ * El primer «gracias» sí se responde; el segundo, el tercero… ya no.
+ */
+async function onlyThanksAgain(c: Conversation): Promise<boolean> {
+  const rows = (await db.query<{ role: string; body: string; photos: boolean }>(
+    `SELECT role, body, (meta ? 'photos' OR meta ? 'photoIds' OR meta ? 'images' OR meta ? 'videos') AS photos FROM athena_messages
+      WHERE conversation_id = $1 AND role <> 'sistema' AND created_at >= coalesce($2::timestamptz, '-infinity'::timestamptz) ORDER BY created_at DESC, id DESC LIMIT 12`,
+    [c.id, c.live_from],
+  )).rows;
+  let i = 0;
+  while (i < rows.length && rows[i].role === 'cliente') {
+    if (rows[i].photos || !isAck(rows[i].body)) return false;
+    i++;
+  }
+  if (i === 0) return false;
+  const last = rows[i];
+  if (!last || last.role !== 'athena' || last.photos) return false;
+  // Un mensaje que pregunta algo no es una despedida: ahí un «ok» o un «sí» es la respuesta del cliente.
+  if (last.body.includes('?')) return false;
+  return FAREWELL.test(last.body) && last.body.length <= 200;
+}
+
 export function handleInbound(companyId: string, conversationId: string, text: string, photoIds: string[] = []): Promise<{ answered: boolean; mode: string }> {
   return inOrder(conversationId, async () => {
     const c = await getConversation(companyId, conversationId);
@@ -566,6 +603,10 @@ export function handleInbound(companyId: string, conversationId: string, text: s
       if (c.status === 'cerrada') await db.query(`UPDATE athena_conversations SET status = 'humano' WHERE id = $1`, [c.id]);
       await db.query(`UPDATE athena_conversations SET attention = true WHERE id = $1`, [c.id]);
       return { answered: false, mode: 'persona' };
+    }
+    if (await onlyThanksAgain(c)) {
+      await addMessage(c, 'sistema', 'El cliente solo volvió a agradecer y Athena ya se había despedido: no repite la despedida.');
+      return { answered: false, mode: 'cierre' };
     }
     const { k, model, hermes, form } = await knowledgeOf(companyId, c.line_id);
     const tools = toolsFor(c, hermes, k.canCreateOrders, priceFloor(k.products), form, k.categories, k.shippingCost, k.assistantName, k.shippingCostBogota ?? null);
@@ -659,6 +700,10 @@ export function liveReply(companyId: string, conversationId: string, at: Date): 
     const began = Date.now();
     let aiMs = 0;
     try {
+      if (await onlyThanksAgain(c)) {
+        await addMessage(c, 'sistema', 'El cliente solo volvió a agradecer y Athena ya se había despedido: no repite la despedida.', '', { turn });
+        return false;
+      }
       if ((await spendOf(companyId)).overBudget) {
         // Se alcanzó el límite de gasto de hoy: Athena no responde y el chat queda para una persona.
         await addMessage(c, 'sistema', 'Athena no respondió este turno: se alcanzó el límite de gasto de la IA de hoy.', '', { turn });

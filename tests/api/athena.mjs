@@ -38,6 +38,7 @@ if (AI) {
         out = /asesor/i.test(said) ? tool('pasar_a_humano', { motivo: 'El cliente pide una persona' })
           : /^s[ií]/i.test(said) ? tool('crear_pedido', {})
           : /pásalo/i.test(said) ? tool('pasar_a_humano', { motivo: 'Pedido completo de 2 fajas talla M por $180.000, listo para registrar' })
+          : /gracias/i.test(said) ? text('Con gusto, cualquier cosa me escribes 😊')
           : /pago adelantado/i.test(said) ? tool('pasar_a_humano', { motivo: 'Pedido completo; el cliente quiere pagar por adelantado por Nequi' })
           : /quiero/i.test(said) ? tool('guardar_datos', { nombre: 'Laura Gómez', direccion: 'Calle 10 # 5-20', barrio: 'Centro', ciudad: 'Cali', productos: '2 fajas talla M', total: 180000 })
           : /incompleta/i.test(said) ? msg([{ type: 'text', text: 'Para el envío me falta un dato.' }, { type: 'tool_use', id: `toolu_${seen.length}`, name: 'guardar_datos', input: { nombre: 'Pepe Ruiz', direccion: 'por el parque', ciudad: 'Cali', productos: '1 faja', total: 90000 } }], 'tool_use')
@@ -183,5 +184,16 @@ if (!AI) {
   await sim('listo, pago adelantado', s.conversationId);
   d = await conv(s.conversationId);
   check('si el cliente quiere pagar por adelantado, sí la pasa', d.conversation.status === 'humano' && /adelantado/.test(d.conversation.handoffReason) && !d.conversation.orderCode, d.conversation);
+  // El cliente agradece varias veces: Athena se despide una sola vez.
+  s = await sim('muchas gracias');
+  const tid = s.conversationId;
+  const firstThanks = s.answered;
+  const n2 = seen.length;
+  const again = await sim('Gracias!!', tid);
+  const emoji = await sim('👍🙏', tid);
+  d = await conv(tid);
+  check('al primer «gracias» se despide; a los siguientes ya no repite la despedida (ni gasta IA)', firstThanks === true && again.answered === false && again.mode === 'cierre' && emoji.answered === false && seen.length === n2 && d.messages.filter((m) => m.role === 'athena').length === 1, [firstThanks, again, emoji, d.messages.map((m) => [m.role, m.body])]);
+  const asks = await sim('y cuánto vale la crema', tid);
+  check('si después pregunta algo, sí le responde', asks.answered === true && seen.length === n2 + 1, asks);
 }
 console.log(f ? `\n${f} FALLOS` : '\nTODO OK'); process.exit(f ? 1 : 0);
