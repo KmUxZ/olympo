@@ -13,6 +13,7 @@ import * as shadow from './shadow.ts';
 import { healthOf, speedOf } from './health.ts';
 import * as alerts from './alerts.ts';
 import * as followups from './followups.ts';
+import * as learning from './learning.ts';
 import * as pancake from '../hermes/pancake.ts';
 import { assignAd } from './ads.ts';
 import * as metaAds from './meta-ads.ts';
@@ -797,5 +798,41 @@ export function athenaRoutes(app: FastifyInstance): void {
     const { rows } = await db.query<{ mime: string; data: string }>(`SELECT mime, data FROM athena_chat_images WHERE id = $1 AND company_id = $2`, [id, req.ctx.companyId]);
     if (!rows[0]) throw notFound('Imagen no encontrada.');
     return reply.header('content-type', rows[0].mime).header('cache-control', 'private, max-age=86400').send(Buffer.from(rows[0].data, 'base64'));
+  });
+  // ── Aprendizajes: lo que Athena saca de ver al vendedor. Nada se aplica hasta que un administrador lo aprueba. ──
+  app.get('/api/athena/lessons', guard('admin', 'supervisor'), async (req) => {
+    const [lessons, lines] = await Promise.all([
+      db.query(
+        `SELECT s.id, s.line_id AS "lineId", (SELECT l.name FROM athena_lines l WHERE l.id = s.line_id) AS "lineName", s.situation, s.lesson, s.example, s.status,
+                s.decided_by AS "decidedBy", s.decided_at AS "decidedAt", s.created_at AS "createdAt"
+           FROM athena_lessons s WHERE s.company_id = $1 ORDER BY (s.status = 'propuesta') DESC, s.created_at DESC LIMIT 300`,
+        [req.ctx.companyId],
+      ),
+      db.query(
+        `SELECT l.id, l.name, l.learn_at AS "learnAt", l.learn_status AS "learnStatus",
+                (SELECT count(*)::int FROM athena_conversations c WHERE c.line_id = l.id AND NOT c.is_test AND c.learned_at IS NOT NULL) AS studied
+           FROM athena_lines l WHERE l.company_id = $1 ORDER BY l.created_at`,
+        [req.ctx.companyId],
+      ),
+    ]);
+    return { lessons: lessons.rows, lines: lines.rows, aiReady: aiReady() };
+  });
+  app.post('/api/athena/lessons/study', guard('admin'), async (req) => {
+    const b = parse(z.object({ lineId: z.uuid() }), req.body);
+    if (!(await db.query(`SELECT 1 FROM athena_lines WHERE id = $1 AND company_id = $2`, [b.lineId, req.ctx.companyId])).rows.length) throw badRequest('Esa línea ya no existe.', 'linea_no_existe');
+    return learning.studyLine(req.ctx.companyId, b.lineId);
+  });
+  app.put('/api/athena/lessons/:id', guard('admin'), async (req) => {
+    const { id } = parse(idParam, req.params);
+    const b = parse(z.object({ status: z.enum(['propuesta', 'aprobada', 'descartada']), situation: z.string().trim().max(200).optional(), lesson: z.string().trim().min(15).max(500).optional() }), req.body);
+    const { rows } = await db.query<{ lesson: string }>(
+      `UPDATE athena_lessons SET status = $3, situation = coalesce($4, situation), lesson = coalesce($5, lesson),
+              decided_by = CASE WHEN $3 = 'propuesta' THEN '' ELSE $6 END, decided_at = CASE WHEN $3 = 'propuesta' THEN NULL ELSE now() END
+        WHERE id = $1 AND company_id = $2 RETURNING lesson`,
+      [id, req.ctx.companyId, b.status, b.situation ?? null, b.lesson ?? null, req.ctx.name],
+    );
+    if (!rows[0]) throw notFound('Esa lección ya no existe.');
+    await auditBy(req.ctx, { action: 'athena.leccion', entityType: 'leccion', entityId: id, summary: `${b.status === 'aprobada' ? 'Aprobó' : b.status === 'descartada' ? 'Descartó' : 'Dejó pendiente'} una lección de Athena: «${rows[0].lesson.slice(0, 120)}»` });
+    return { ok: true };
   });
 }

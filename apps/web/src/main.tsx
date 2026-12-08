@@ -30,6 +30,7 @@ import { HermesPanel } from './pages/hermes/Panel';
 import { AthenaChats } from './pages/athena/Chats';
 import { AthenaCatalog } from './pages/athena/Catalog';
 import { AthenaSettings } from './pages/athena/Settings';
+import { AthenaLearning } from './pages/athena/Learning';
 import { ZeusCustomers } from './pages/zeus/Customers';
 import { ZeusRepurchase } from './pages/zeus/Repurchase';
 import { ZeusFollowups } from './pages/zeus/Followups';
@@ -119,6 +120,7 @@ function App() {
           <>
             <Route path="/athena/conversaciones" element={<Only roles={['admin', 'supervisor']}><AthenaChats /></Only>} />
             <Route path="/athena/catalogo" element={<Only roles={['admin', 'supervisor']}><AthenaCatalog /></Only>} />
+            <Route path="/athena/aprendizajes" element={<Only roles={['admin', 'supervisor']}><AthenaLearning /></Only>} />
             <Route path="/athena/ajustes" element={<Only roles={['admin', 'supervisor']}><AthenaSettings /></Only>} />
           </>
         )}

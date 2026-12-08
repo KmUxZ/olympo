@@ -37,7 +37,8 @@ export async function spendOf(companyId: string): Promise<{ spendTodayUsd: numbe
   const company = (await db.query<{ timezone: string }>(`SELECT timezone FROM core_companies WHERE id = $1`, [companyId])).rows[0];
   const since = startOfLocalDay(company?.timezone || 'America/Bogota');
   const [spent, settings] = await Promise.all([
-    db.query<{ usd: string | null }>(`SELECT sum((meta->>'cost')::numeric) AS usd FROM athena_messages WHERE company_id = $1 AND created_at >= $2 AND meta ? 'cost'`, [companyId, since]),
+    db.query<{ usd: string | null }>(`SELECT coalesce((SELECT sum((meta->>'cost')::numeric) FROM athena_messages WHERE company_id = $1 AND created_at >= $2 AND meta ? 'cost'), 0)
+            + coalesce((SELECT sum(cost) FROM athena_lesson_runs WHERE company_id = $1 AND created_at >= $2), 0) AS usd`, [companyId, since]),
     db.query<{ daily_budget_usd: string }>(`SELECT daily_budget_usd FROM athena_settings WHERE company_id = $1`, [companyId]),
   ]);
   const spendTodayUsd = Math.round(Number(spent.rows[0]?.usd ?? 0) * 1e4) / 1e4;

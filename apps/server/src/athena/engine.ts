@@ -132,11 +132,13 @@ async function modelFor(c: Conversation, base: string, boost: { enabled: boolean
 }
 
 async function knowledgeOf(companyId: string, lineId: string | null = null): Promise<{ k: Knowledge; model: string; boost: { enabled: boolean; limit: number }; hermes: boolean; form: FormConfig | null }> {
-  const [s, company, products, faqs] = await Promise.all([
+  const [s, company, products, faqs, lessons] = await Promise.all([
     settingsOf(companyId),
     companyInfo(companyId),
     db.query(`SELECT p.name, p.description, p.price, p.offers, p.category, p.welcome_message AS welcome, ((SELECT count(*) FROM athena_images i WHERE i.product_id = p.id) + (SELECT count(*) FROM athena_videos v WHERE v.product_id = p.id))::int AS photos FROM athena_products p WHERE p.company_id = $1 AND p.active AND ${IN_LINE} ORDER BY p.created_at`, [companyId, lineId]),
     db.query(`SELECT question, answer FROM athena_knowledge WHERE company_id = $1 AND active ORDER BY created_at`, [companyId]),
+    // Lo aprendido de los vendedores y aprobado por un administrador: lo de esta línea y lo general.
+    db.query<{ situation: string; lesson: string }>(`SELECT situation, lesson FROM athena_lessons WHERE company_id = $1 AND status = 'aprobada' AND (line_id IS NULL OR line_id = $2) ORDER BY decided_at, created_at LIMIT 40`, [companyId, lineId]),
   ]);
   const hermes = company.products.includes('hermes');
   // Con destino «formulario» las ventas se registran en el formulario del equipo y no dependen de Hermes.
@@ -149,7 +151,7 @@ async function knowledgeOf(companyId: string, lineId: string | null = null): Pro
     hermes,
     form,
     k: {
-      assistantName: s.assistantName, companyName: company.name, about: s.businessAbout, tone: s.tone, shipping: s.shippingPolicy, payment: s.paymentPolicy, rules: s.extraRules, dataRequest: s.dataRequest, welcome: s.welcomeMessage,
+      assistantName: s.assistantName, companyName: company.name, about: s.businessAbout, tone: s.tone, shipping: s.shippingPolicy, payment: s.paymentPolicy, rules: s.extraRules, lessons: lessons.rows.map((l) => (l.situation ? `${l.situation.replace(/[.:]+$/, '')}: ${l.lesson}` : l.lesson)), dataRequest: s.dataRequest, welcome: s.welcomeMessage,
       canCreateOrders: s.createOrders && (s.orderDestination === 'formulario' ? Boolean(form) : hermes), products: products.rows, faqs: faqs.rows,
       orderMode: s.orderDestination, categories, officePickup: Boolean(form?.officeId), shippingCost: s.shippingCost, shippingCostBogota: s.shippingCostBogota,
     },

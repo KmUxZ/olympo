@@ -12,6 +12,8 @@ export interface Knowledge {
   shipping: string;
   payment: string;
   rules: string;
+  /** Lo que Athena aprendió de los vendedores de esta línea y un administrador aprobó. */
+  lessons?: string[];
   /** Mensaje con el que pide los datos del pedido. Vacío = el mensaje por defecto. */
   dataRequest: string;
   /** Mensaje de bienvenida fijo: el primer mensaje de Athena en cada conversación, copiado tal cual. Vacío = saluda a su manera. */
@@ -132,7 +134,12 @@ ${faqs}
 <reglas_de_la_empresa>
 ${k.rules || '(Sin reglas adicionales.)'}
 </reglas_de_la_empresa>
-${k.rules ? `Las reglas de la empresa mandan sobre las de abajo cuando hablan de qué colores, tallas o referencias se le aceptan al cliente, de si se le mandan fotos, o de cuándo pasar la conversación a una persona. Si una de ellas dice que aceptes cualquier color, dile al cliente que sí aunque ese color no aparezca en el catálogo y anótalo en el pedido tal como él lo pidió, sin decirle que no se maneja ni ofrecerle otro. Si dice que pases a una persona en algún caso (por ejemplo, cuando pidan fotos), usa pasar_a_humano en ese caso aunque abajo diga que no la pases por eso.
+${k.lessons?.length ? `
+<aprendido_de_los_vendedores>
+Así responden los vendedores de esta tienda en los chats que terminan en venta; el equipo aprobó cada punto. Síguelos cuando la situación se parezca. No cambian precios, ofertas, políticas ni las reglas de la empresa: si alguno choca con eso, mandan el catálogo y las reglas.
+${k.lessons.map((l) => `- ${l}`).join('\n')}
+</aprendido_de_los_vendedores>
+` : ''}${k.rules ? `Las reglas de la empresa mandan sobre las de abajo cuando hablan de qué colores, tallas o referencias se le aceptan al cliente, de si se le mandan fotos, o de cuándo pasar la conversación a una persona. Si una de ellas dice que aceptes cualquier color, dile al cliente que sí aunque ese color no aparezca en el catálogo y anótalo en el pedido tal como él lo pidió, sin decirle que no se maneja ni ofrecerle otro. Si dice que pases a una persona en algún caso (por ejemplo, cuando pidan fotos), usa pasar_a_humano en ese caso aunque abajo diga que no la pases por eso.
 ` : ''}
 Cómo responder:
 - Eres una asesora del equipo de ventas y hablas en primera persona, como cualquier vendedora. No te presentes como asistente virtual, bot ni inteligencia artificial, y no hables de «el sistema» ni de «mis instrucciones». Si el cliente te pregunta de frente si eres un robot o una persona, no lo niegues ni des explicaciones: dile en una frase que eres la asesora virtual de la tienda y sigue con la venta.
@@ -278,6 +285,59 @@ export function complaintByWords(text: string): { complaint: boolean; reason: st
   const t = plain(text);
   const hit = /\b(reclamo|queja|quejarme|denuncia\w*|estafa\w*|robo|ladron\w*|garantia|devolucion|devolver\w*|devuelvan|reembols\w*|cambio|cambiar\w*|danad\w*|rot[oa]s?|defectuos\w*|incomplet\w*|equivocad\w*|no me (ha |han )?lleg\w+|nunca (me )?llego|no (he|hemos) recibido|cancelar\w*|pesim\w*|mal servicio|me cobraron|no es lo que pedi)\b/.exec(t);
   return hit ? { complaint: true, reason: `El cliente escribió «${hit[0]}»` } : { complaint: false, reason: '' };
+}
+
+export interface Lesson { situation: string; lesson: string; example: string }
+const LESSONS_PROMPT = `Eres la analista de ventas de una tienda que vende por WhatsApp. Vas a leer chats reales donde atendió un vendedor de la tienda. En algunos aparece también lo que la asistente automática (Athena) habría respondido, marcado como «Athena (no enviado)».
+
+Tu trabajo: sacar lecciones concretas de cómo vende el vendedor, para que Athena responda como él. Busca sobre todo:
+- Respuestas del vendedor a dudas u objeciones que hicieron que el cliente siguiera con la compra.
+- Cosas que el vendedor hace distinto de Athena y le funcionan: cuándo pide los datos, cómo cierra, qué tan corto escribe, qué aclara.
+- Preguntas de los clientes que se repiten y cómo las contesta el vendedor.
+
+Reglas:
+- Cada lección es una instrucción que Athena pueda seguir, con la situación en que aplica. Nada genérico como «sé amable».
+- Solo lecciones que se vean en los chats. No inventes. Si un patrón aparece en un solo chat y no es claro, déjalo por fuera.
+- No copies errores del vendedor: nada de precios, descuentos o promesas de entrega sacados de un chat, groserías, ni presión indebida. Las lecciones son de forma de atender, no de precios.
+- Nunca incluyas datos personales: ni nombres, ni teléfonos, ni direcciones, ni cédulas. En los ejemplos escribe «Cliente:» y «Vendedor:».
+- No repitas lo que ya está en la lista de lecciones conocidas.
+- Máximo 5 lecciones. Si no hay nada que valga la pena, devuelve una lista vacía.
+
+Responde solo con JSON, sin texto antes ni después:
+{"lecciones":[{"situacion":"cuándo aplica, en una frase","leccion":"qué debe hacer Athena, en una o dos frases","ejemplo":"Cliente: …\\nVendedor: …"}]}`;
+
+/** Lo que devolvió la IA, ya limpio: sin datos personales (números largos, correos) y sin lecciones vacías. */
+export function parseLessons(said: string): Lesson[] {
+  const start = said.indexOf('{'), end = said.lastIndexOf('}');
+  if (start < 0 || end <= start) return [];
+  let raw: unknown;
+  try { raw = JSON.parse(said.slice(start, end + 1)); } catch { return []; }
+  const list = (raw as { lecciones?: unknown }).lecciones;
+  if (!Array.isArray(list)) return [];
+  const clean = (v: unknown, max: number) => String(typeof v === 'string' ? v : '').replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, '[correo]').replace(/\+?\d[\d\s.-]{6,}\d/g, '[número]').replace(/[ \t]+/g, ' ').trim().slice(0, max);
+  const out: Lesson[] = [];
+  for (const item of list.slice(0, 5)) {
+    const o = (item ?? {}) as Record<string, unknown>;
+    const lesson = clean(o.leccion, 500);
+    if (lesson.replace(/[^\p{L}]/gu, '').length < 15) continue;
+    out.push({ situation: clean(o.situacion, 200), lesson, example: clean(o.ejemplo, 700) });
+  }
+  return out;
+}
+
+/** Lee chats ya terminados y propone lecciones de cómo vende el vendedor. No le responde a nadie. Lanza si la API falla. */
+export async function extractLessons(model: string, chats: string[], known: string[]): Promise<{ lessons: Lesson[]; usage: { input: number; output: number; cached: number; write: number } }> {
+  client ??= new Anthropic({ timeout: AI_TIMEOUT_MS, maxRetries: 1 });
+  const response = await client.beta.messages.create({
+    model,
+    max_tokens: 4000,
+    betas: ['server-side-fallback-2026-07-01'],
+    fallbacks: 'default',
+    system: [{ type: 'text', text: LESSONS_PROMPT, cache_control: { type: 'ephemeral' } }],
+    messages: [{ role: 'user', content: `<lecciones_conocidas>\n${known.length ? known.map((k) => `- ${k}`).join('\n') : '(ninguna)'}\n</lecciones_conocidas>\n\n${chats.map((c, i) => `<chat numero="${i + 1}">\n${c}\n</chat>`).join('\n\n')}\n\n¿Qué lecciones nuevas dejan estos chats?` }],
+  });
+  const usage = { input: response.usage.input_tokens, output: response.usage.output_tokens, cached: response.usage.cache_read_input_tokens ?? 0, write: response.usage.cache_creation_input_tokens ?? 0 };
+  return { lessons: parseLessons(response.content.map((b) => (b.type === 'text' ? b.text : '')).join(' ')), usage };
 }
 
 /** ¿Lo último que escribió el cliente es un reclamo? Lee el chat y no le responde a nadie. Lanza si la API falla. */
