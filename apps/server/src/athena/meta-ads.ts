@@ -222,7 +222,22 @@ export function storyFromUrl(raw: string): { pageId: string; storyId: string } |
 /** A dónde lleva un enlace corto de anuncio (fb.me/…). Solo se lee la redirección: no se abre la página de Facebook. */
 export async function resolveShortLink(link: string): Promise<{ pageId: string; storyId: string } | null> {
   if (!/^fb\.me\/[\w-]+$/i.test(link)) return null;
-  let url = shortOrigin() ? `${shortOrigin()}/${link.slice(link.indexOf('/') + 1)}` : `https://${link}`;
+  return resolveFacebookUrl(`https://${link}`);
+}
+
+/**
+ * La publicación a la que lleva un enlace de Facebook: el de un video o publicación (directo), uno corto (fb.me, fb.watch)
+ * o el de compartir (facebook.com/share/…). Solo se leen las redirecciones, como un enlace normal: no se abre la página.
+ */
+export async function resolveFacebookUrl(raw: string): Promise<{ pageId: string; storyId: string } | null> {
+  // Si se pegó dos veces seguidas («https://…https://…»), vale la primera.
+  const first = raw.trim().split(/(?=https?:\/\/)/i).find(Boolean) ?? '';
+  let u: URL;
+  try { u = new URL(/^https?:\/\//i.test(first) ? first : `https://${first}`); } catch { return null; }
+  if (!/(^|\.)(facebook\.com|fb\.me|fb\.watch)$/i.test(u.hostname)) return null;
+  const direct = storyFromUrl(u.toString());
+  if (direct) return direct;
+  let url = shortOrigin() ? `${shortOrigin()}${u.pathname}${u.search}` : u.toString();
   for (let hop = 0; hop < 3; hop++) {
     const res = await fetch(url, { redirect: 'manual', headers: { 'user-agent': 'OLYMPO/1.0' }, signal: AbortSignal.timeout(8000) });
     const location = res.headers.get('location');
@@ -257,9 +272,9 @@ export function closestStory<T extends { story_id: string }>(storyId: string, li
 
 interface Found { status: 'leido' | 'sin_texto' | 'no_encontrado'; pageName: string; body: string }
 
-async function lookup(companyId: string, story: { pageId: string; storyId: string }): Promise<{ page_id: string; body: string; title: string } | null> {
-  const rows = (await db.query<{ page_id: string; story_id: string; body: string; title: string; video: boolean }>(
-    `SELECT page_id, story_id, body, title, $2 = ANY(video_ids) AS video FROM athena_meta_creatives
+async function lookup(companyId: string, story: { pageId: string; storyId: string }): Promise<{ page_id: string; story_id: string; video_ids: string[]; body: string; title: string } | null> {
+  const rows = (await db.query<{ page_id: string; story_id: string; video_ids: string[]; body: string; title: string; video: boolean }>(
+    `SELECT page_id, story_id, video_ids, body, title, $2 = ANY(video_ids) AS video FROM athena_meta_creatives
       WHERE company_id = $1 AND (story_id = $2 OR right(story_id, 6) = right($2, 6) OR video_ids @> ARRAY[$2]::text[])
       ORDER BY seen_at DESC`,
     [companyId, story.storyId],
@@ -270,7 +285,7 @@ async function lookup(companyId: string, story: { pageId: string; storyId: strin
 
 /** Qué dice un anuncio y desde qué página se publica. */
 async function readAd(companyId: string, link: string): Promise<Found> {
-  const story = await resolveShortLink(link);
+  const story = await linkStory(companyId, link);
   if (!story) return { status: 'no_encontrado', pageName: '', body: '' };
   let found = await lookup(companyId, story);
   if (!found) {
@@ -287,6 +302,52 @@ async function readAd(companyId: string, link: string): Promise<Found> {
   }
   const name = story.pageId ? await pageName(story.pageId) : '';
   return { status: name ? 'sin_texto' : 'no_encontrado', pageName: name, body: '' };
+}
+
+/** A qué publicación lleva un enlace de anuncio. Se recuerda: el enlace de un anuncio no cambia de publicación. */
+async function linkStory(companyId: string, link: string): Promise<{ pageId: string; storyId: string } | null> {
+  const known = (await db.query<{ page_id: string; story_id: string }>(`SELECT page_id, story_id FROM athena_ad_links WHERE company_id = $1 AND link = $2`, [companyId, link])).rows[0];
+  if (known) return { pageId: known.page_id, storyId: known.story_id };
+  const story = await resolveShortLink(link);
+  if (story) await db.query(`INSERT INTO athena_ad_links (company_id, link, page_id, story_id) VALUES ($1, $2, $3, $4) ON CONFLICT (company_id, link) DO NOTHING`, [companyId, link, story.pageId, story.storyId]);
+  return story;
+}
+
+/** Cuántos enlaces sin revisar se miran en una búsqueda, y cuántos a la vez. */
+const FIND_UNKNOWN = 120;
+
+/**
+ * Encuentra en el catálogo el anuncio de un enlace de Facebook que no es el del clic: el de compartir un video
+ * (facebook.com/share/v/…), el del video, el del reel o el de la publicación. Devuelve los enlaces de anuncio (fb.me/…)
+ * que llevan a esa misma publicación o a otra del mismo anuncio en Meta.
+ */
+export async function findAdLinks(companyId: string, url: string): Promise<{ ok: boolean; reason: string; links: string[] }> {
+  const story = await resolveFacebookUrl(url).catch(() => null);
+  if (!story) return { ok: false, reason: 'Ese enlace no lleva a un video ni a una publicación de Facebook.', links: [] };
+  // Los anuncios recientes cuyo destino aún no se conoce se revisan ahora (solo la redirección del enlace corto).
+  const unknown = (await db.query<{ link: string }>(
+    `SELECT a.link FROM athena_ad_sightings a LEFT JOIN athena_ad_links k ON k.company_id = a.company_id AND k.link = a.link
+      WHERE a.company_id = $1 AND k.link IS NULL AND a.link LIKE 'fb.me/%' GROUP BY a.link ORDER BY max(a.seen_at) DESC LIMIT ${FIND_UNKNOWN}`,
+    [companyId],
+  )).rows.map((r) => r.link);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(4, unknown.length) }, async () => {
+    while (next < unknown.length) await linkStory(companyId, unknown[next++]).catch(() => null);
+  }));
+  // El anuncio de Meta de esa publicación: con él se reconocen los enlaces que llevan a su video o a su publicación.
+  const ad = await lookup(companyId, story);
+  const ids = [...new Set([story.storyId, ...(ad ? [ad.story_id, ...ad.video_ids] : [])].filter(Boolean))];
+  const rows = (await db.query<{ link: string; story_id: string }>(
+    `SELECT link, story_id FROM athena_ad_links WHERE company_id = $1 AND (story_id = ANY($2::text[]) OR ($3 <> '' AND right(story_id, 6) = right($3, 6)))`,
+    [companyId, ids, ad?.story_id ?? ''],
+  )).rows;
+  const links: string[] = [];
+  for (const r of rows) {
+    // Con la misma terminación hay publicaciones de otros anuncios: vale solo si ese enlace lleva a este mismo anuncio.
+    if (ids.includes(r.story_id) || (ad && (await lookup(companyId, { pageId: '', storyId: r.story_id }))?.story_id === ad.story_id)) links.push(r.link);
+  }
+  if (!links.length) return { ok: true, reason: ad ? 'Es un anuncio de Meta, pero ningún cliente ha llegado por él todavía.' : 'Ningún anuncio del catálogo lleva a esa publicación.', links };
+  return { ok: true, reason: '', links };
 }
 
 // ───────── Decisión ─────────

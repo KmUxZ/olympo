@@ -58,6 +58,10 @@ const SHORT = {
   reloj3: 'https://www.facebook.com/reel/1625567469091796/',
   reloj4: 'https://www.facebook.com/story.php?story_fbid=1148361861446988&id=61500000000003',
   boxer2:'https://www.facebook.com/story.php?story_fbid=122150900001477746&id=61594332388056',
+  // Enlaces de «Compartir» de Facebook: no son los del clic, pero llevan al video o a la publicación del anuncio.
+  'share/v/videoreloj/': 'https://www.facebook.com/61500000000003/videos/1625567469091796/?rdid=abc&share_url=x',
+  'share/p/polos/': 'https://www.facebook.com/story.php?story_fbid=122153628045477746&id=61500000000002',
+  'share/v/otro/': 'https://www.facebook.com/61500000000009/videos/999999999999999/',
 };
 createServer((req, res) => {
   const code = req.url.slice(1);
@@ -179,6 +183,22 @@ for (const code of ['reloj3', 'reloj4']) {
 }
 a = await adOf('perdido1');
 check('un anuncio que no aparece en Meta no se asigna solo', !a.productId && a.info && a.info.decision !== 'auto', a);
+
+// ── Buscar un anuncio con el enlace de «Compartir» de Facebook ──
+const find = async (url) => (await call('GET', `/api/athena/ads/find?url=${encodeURIComponent(url)}`, sup)).json;
+let fnd = await find('https://www.facebook.com/share/v/videoreloj/https://www.facebook.com/share/v/videoreloj/');
+check('el enlace de compartir un video encuentra los anuncios de ese video, aunque se pegue dos veces', fnd.ok && [...fnd.links].sort().join() === 'fb.me/reloj3,fb.me/reloj4', fnd);
+fnd = await find('https://www.facebook.com/share/p/polos/');
+check('el de compartir una publicación encuentra su anuncio', fnd.ok && fnd.links.join() === 'fb.me/polo1', fnd);
+fnd = await find('https://www.facebook.com/reel/1625567469091796/');
+check('y también el enlace directo del reel', [...fnd.links].sort().join() === 'fb.me/reloj3,fb.me/reloj4', fnd);
+fnd = await find('https://www.facebook.com/share/v/otro/');
+check('un video que no es de ningún anuncio lo dice', fnd.ok && !fnd.links.length && /Ningún anuncio/.test(fnd.reason), fnd);
+fnd = await find('https://www.google.com/algo');
+check('un enlace que no es de Facebook no se busca', !fnd.ok && !fnd.links.length, fnd);
+const picked = (await call('GET', `/api/athena/ads?links=${encodeURIComponent('fb.me/reloj3,fb.me/reloj4')}`, sup)).json.ads;
+check('la lista trae justo esos anuncios para poder corregirlos', picked.map((x) => x.link).sort().join() === 'fb.me/reloj3,fb.me/reloj4' && picked.every((x) => x.info?.text), picked);
+check('la vendedora no puede buscar anuncios', (await call('GET', `/api/athena/ads/find?url=${encodeURIComponent('https://www.facebook.com/share/v/videoreloj/')}`, await login('vendedora1'))).status === 403);
 
 // ── Aceptar una sugerencia ──
 r = await call('PUT', '/api/athena/ads', sup, { link: 'fb.me/polo1', productId: poloId });

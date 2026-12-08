@@ -31,14 +31,34 @@ export function AthenaCatalog() {
   const [adLine, setAdLine] = useState('');
   const [adProduct, setAdProduct] = useState('');
   const [adPage, setAdPage] = useState('');
+  // Búsqueda por un enlace de Facebook que no es el del clic (compartir el video, el reel, la publicación): la hace el servidor.
+  const [found, setFound] = useState<{ url: string; reason: string; ads: Ad[] } | null>(null);
+  const [finding, setFinding] = useState(false);
+  const fbUrl = /(facebook\.com|fb\.watch)\//i.test(adSearch) && !/fb\.me\//i.test(adSearch) ? adSearch.trim() : '';
+  async function findFacebookAd(url = fbUrl) {
+    if (!url) return;
+    setFinding(true);
+    setError(null);
+    try {
+      const r = await api<{ ok: boolean; reason: string; links: string[] }>('GET', `/api/athena/ads/find?url=${encodeURIComponent(url)}`);
+      const list = r.links.length ? (await api<{ ads: Ad[] }>('GET', `/api/athena/ads?links=${encodeURIComponent(r.links.join(','))}`)).ads : [];
+      setFound({ url, reason: r.reason, ads: list });
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setFinding(false);
+    }
+  }
   const allAds = ads.data?.ads ?? [];
   const suggested = allAds.filter((a) => !a.productId && a.info?.decision === 'sugerido' && a.info.product).length;
   const adLinesOf = (a: Ad) => (a.lines?.length ? a.lines.map((l) => l.name) : a.lineName ? [a.lineName] : []);
   const adLineNames = [...new Set(allAds.flatMap(adLinesOf))].sort((x, y) => x.localeCompare(y));
   const adPageNames = [...new Set(allAds.map((a) => a.page).filter(Boolean))].sort((x, y) => x.localeCompare(y));
   const adFiltering = Boolean(adSearch.trim() || adLine || adProduct || adPage);
-  const shownAds = allAds.filter((a) =>
-    (!adSearch.trim() || a.link.toLowerCase().includes(adSearch.trim().toLowerCase().replace(/^https?:\/\//, '')))
+  const needle = adSearch.trim().toLowerCase().replace(/^https?:\/\//, '');
+  const matches = (a: Ad) => !needle || [a.link, a.info?.text, a.info?.pageName, a.productName].some((x) => (x ?? '').toLowerCase().includes(needle));
+  const shownAds = found && found.url === adSearch.trim() ? found.ads : allAds.filter((a) =>
+    (fbUrl ? true : matches(a))
     && (!adLine || adLinesOf(a).includes(adLine))
     && (!adProduct || (adProduct === '-' ? !a.productId : a.productId === adProduct))
     && (!adPage || a.page === adPage));
@@ -63,7 +83,7 @@ export function AthenaCatalog() {
     setError(null);
     try {
       await api('PUT', '/api/athena/ads', { link, productId: productId || null, page });
-      await Promise.all([ads.reload(), products.reload()]);
+      await Promise.all([ads.reload(), products.reload(), found ? findFacebookAd(found.url) : null]);
     } catch (err) {
       setError((err as Error).message);
     }
@@ -129,7 +149,8 @@ export function AthenaCatalog() {
         <MetaPanel onReviewed={async () => { await Promise.all([ads.reload(), products.reload()]); }} />
         {allAds.length > 0 && (
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', margin: '0 16px 12px' }}>
-            <input aria-label="Buscar anuncio" placeholder="Buscar por enlace" value={adSearch} onChange={(e) => setAdSearch(e.target.value)} style={{ maxWidth: 220 }} />
+            <input aria-label="Buscar anuncio" placeholder="Enlace, texto o página del anuncio" title="Busca por el enlace del anuncio, su texto o su página. También puedes pegar el enlace de Facebook del video o la publicación (el de «Compartir»)." value={adSearch} onChange={(e) => { setAdSearch(e.target.value); setFound(null); }} onKeyDown={(e) => { if (e.key === 'Enter' && fbUrl) void findFacebookAd(); }} style={{ maxWidth: 260 }} />
+            {fbUrl && <button className="btn sm primary" disabled={finding} onClick={() => void findFacebookAd()}>{finding ? 'Buscando…' : 'Buscar este anuncio'}</button>}
             <select aria-label="Filtrar por línea" value={adLine} onChange={(e) => setAdLine(e.target.value)}>
               <option value="">Todas las líneas</option>
               {adLineNames.map((n) => <option key={n} value={n}>{n}</option>)}
@@ -143,11 +164,15 @@ export function AthenaCatalog() {
               <option value="">Todas las páginas</option>
               {adPageNames.map((n) => <option key={n} value={n}>{n}</option>)}
             </select>
-            {adFiltering && <button className="btn sm ghost" onClick={() => { setAdSearch(''); setAdLine(''); setAdProduct(''); setAdPage(''); }}>Quitar filtros</button>}
+            {adFiltering && <button className="btn sm ghost" onClick={() => { setAdSearch(''); setAdLine(''); setAdProduct(''); setAdPage(''); setFound(null); }}>Quitar filtros</button>}
             {adFiltering && <span className="small muted">{shownAds.length} de {allAds.length} anuncios · {shownAds.reduce((n, a) => n + a.chats, 0)} chats · {shownAds.reduce((n, a) => n + a.sales, 0)} ventas</span>}
           </div>
         )}
-        {!ads.data ? <Loading /> : ads.data.ads.length && !shownAds.length ? <Empty>Ningún anuncio coincide con esos filtros.</Empty> : ads.data.ads.length ? (
+        {fbUrl && !found && !finding && <p className="small muted" style={{ margin: '0 16px 12px' }}>Es un enlace de Facebook: pulsa «Buscar este anuncio» para encontrar a qué anuncio del catálogo corresponde. Tarda unos segundos.</p>}
+        {found && found.url === adSearch.trim() && (found.ads.length
+          ? <div className="alert ok" role="status" style={{ margin: '0 16px 12px' }}>Ese enlace es de {found.ads.length === 1 ? 'este anuncio' : `estos ${found.ads.length} anuncios`} (los clientes entran por el enlace corto). Asígnale el producto correcto aquí abajo.</div>
+          : <div className="alert info" role="status" style={{ margin: '0 16px 12px' }}>{found.reason || 'No encontré ese anuncio.'}</div>)}
+        {!ads.data ? <Loading /> : ads.data.ads.length && !shownAds.length ? (found ? null : <Empty>Ningún anuncio coincide con esos filtros.</Empty>) : ads.data.ads.length ? (
           <div className="table-wrap">
             <table>
               <thead><tr><th>Anuncio</th><th>Línea</th><th>Chats</th><th>Ventas</th><th>Último chat</th><th>Producto</th><th>Página</th></tr></thead>
