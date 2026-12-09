@@ -376,7 +376,7 @@ function ProductModal({ product, onClose, onSaved, onChanged }: { product: Produ
       <Field label="Descripción" hint="Para qué sirve, tallas, colores, qué incluye. Athena lo usa tal cual para responder.">
         <textarea maxLength={4000} rows={6} value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} />
       </Field>
-      <Field label="Mensaje de bienvenida de este producto (opcional)" hint="Lo primero que Athena le manda al cliente cuando le presenta este producto, tal cual está aquí (con emojis y saltos de línea), junto con las fotos. Si lo dejas vacío, usa el mensaje general de los ajustes.">
+      <Field label="Mensaje de bienvenida de este producto (opcional)" hint="Lo primero que Athena le manda al cliente cuando le presenta este producto, tal cual está aquí (con emojis y saltos de línea), junto con las fotos. Solo se usa si en los ajustes no hay un mensaje de bienvenida general: si lo hay, ese va primero y este no se manda.">
         <textarea maxLength={1500} rows={6} value={f.welcomeMessage} onChange={(e) => setF({ ...f, welcomeMessage: e.target.value })} placeholder={'Hola, bienvenido 😊\nTenemos disponible una excelente promoción:\n…\n¿En qué ciudad te ubicas?'} />
       </Field>
       <Field label="Ofertas (opcional)" hint="Ej.: 2 por $170.000 · 3 por $240.000. Athena no ofrece descuentos que no estén aquí.">
