@@ -1,0 +1,43 @@
+# Manda cada hora, de 6 am a 10 pm (hora de Colombia), la imagen del reporte de ventas del día al grupo de Telegram:
+# ventas por página de Athena, de los vendedores y el total. Corre en GitHub, así que no depende de ningún computador.
+#
+# El repositorio es público: aquí no hay datos privados y el script no imprime cifras en los registros.
+# Necesita dos secretos (Settings → Secrets and variables → Actions):
+#   TELEGRAM_TOKEN  el token del bot, tal como lo da BotFather.
+#   HOJAS_VENTAS    las dos hojas de respuestas, País y Bogotá primero: «id:pestaña,id».
+#
+# GitHub puede arrancar las tareas programadas con varios minutos de retraso. También se puede lanzar a mano (Run workflow),
+# y se manda un reporte de prueba cada vez que se cambia este archivo o el script en «desarrollo».
+name: Reporte de ventas hora a hora
+
+on:
+  schedule:
+    - cron: '5 11-23 * * *' # 6:05 am a 6:05 pm en Colombia (UTC-5)
+    - cron: '5 0-3 * * *' # 7:05 pm a 10:05 pm en Colombia
+  workflow_dispatch:
+  push:
+    branches: [desarrollo]
+    paths:
+      - .github/workflows/reporte-ventas.yml
+      - .github/scripts/reporte-ventas.py
+
+# Si una corrida se demora, la siguiente espera: nunca salen dos imágenes a la vez.
+concurrency:
+  group: reporte-ventas
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  reporte:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dibujar y mandar el reporte
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          HOJAS_VENTAS: ${{ secrets.HOJAS_VENTAS }}
+          TELEGRAM_CHAT: '-5388473583' # el grupo «Reporte ADS»; sin el token no sirve para nada
+        run: python3 -I .github/scripts/reporte-ventas.py --enviar
