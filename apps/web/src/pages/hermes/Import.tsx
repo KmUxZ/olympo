@@ -26,10 +26,13 @@ export function ImportModal({ onClose, onImported }: { onClose: () => void; onIm
   // Guías de LogiGho que se piden apenas se crean los pedidos: cada una es un envío real, así que se puede apagar.
   const [withGuides, setWithGuides] = useState(true);
   const [guides, setGuides] = useState<Record<string, { ok: boolean; text: string }>>({});
+  // Transportadora para las filas que no traen la suya. Vacío = la de siempre del operador.
+  const [carrier, setCarrier] = useState<'' | 'INTERRAPIDISIMO' | 'ENVIA'>('');
   // Resumen de cómo van a salir las filas listas: por operador, transportadora y línea.
   const ready = (preview?.rows ?? []).filter((r) => r.ok);
   const showRoute = ready.some((r) => r.storeName || r.carrierName);
   const guideCount = ready.filter((r) => r.guide).length;
+  const noCarrier = ready.filter((r) => r.guide && !r.carrierName).length;
   const tally = (pick: (r: PreviewRow) => string, empty: string): [string, number][] => {
     const m = new Map<string, number>();
     for (const r of ready) { const k = pick(r) || empty; m.set(k, (m.get(k) ?? 0) + 1); }
@@ -88,7 +91,7 @@ export function ImportModal({ onClose, onImported }: { onClose: () => void; onIm
     for (const [n, c] of list.entries()) {
       setProgress(`Generando guías: ${n + 1} de ${list.length}…`);
       try {
-        const res = await api<{ state: string; guide: string; message: string }>('POST', `/api/hermes/orders/${c.id}/guide`, {});
+        const res = await api<{ state: string; guide: string; message: string }>('POST', `/api/hermes/orders/${c.id}/guide`, carrier && !preview?.rows.find((r) => r.index === c.index)?.carrierName ? { carrier } : {});
         setGuides((g) => ({ ...g, [c.code]: { ok: true, text: res.guide ? `Guía ${res.guide}` : res.message } }));
       } catch (err) {
         setGuides((g) => ({ ...g, [c.code]: { ok: false, text: (err as Error).message } }));
@@ -211,6 +214,16 @@ export function ImportModal({ onClose, onImported }: { onClose: () => void; onIm
                     {' '}No subas esta misma hoja en LogiGho, porque saldrían guías repetidas.{guideCount < ready.length ? ` Las otras ${(ready.length - guideCount).toLocaleString('es-CO')} fila(s) se crean sin guía.` : ''}
                   </span>
                 </label>
+                {withGuides && noCarrier > 0 && (
+                  <label className="row small" style={{ gap: 8, alignItems: 'center', marginTop: 8, flexWrap: 'wrap' }}>
+                    <span>{noCarrier === guideCount ? 'Transportadora de estas guías' : `Transportadora de las ${noCarrier.toLocaleString('es-CO')} fila(s) que no traen la suya`}</span>
+                    <select aria-label="Transportadora de las guías" value={carrier} disabled={busy} onChange={(e) => setCarrier(e.target.value as typeof carrier)} style={{ width: 'auto' }}>
+                      <option value="">La de siempre del operador</option>
+                      <option value="INTERRAPIDISIMO">Interrapidísimo</option>
+                      <option value="ENVIA">Envía</option>
+                    </select>
+                  </label>
+                )}
               </div>
             ) : (
               <div className="alert" role="note" style={{ margin: 0 }}>

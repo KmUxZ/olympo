@@ -286,6 +286,9 @@ check('un posible repetido no se manda a guía solo: se explica', c20b.guide ===
 r = await guide(c20.id);
 d = await get(c20.id);
 check('la guía del recién importado sale de una, por la tienda de su línea', r.status === 200 && r.json.state === 'creada' && sent.at(-1).body.tiendaId === 501 && d.order.status === 'despachado' && d.order.trackingNumber === r.json.guide, [r.json, d.order.status]);
+// Lo que hace la pantalla cuando se elige la transportadora para las filas que no traen la suya.
+r = await guide(c21.id, { carrier: 'ENVIA' });
+check('la transportadora elegida al importar manda en la fila que no trae la suya', r.status === 200 && sent.at(-1).body.transportadora === 'ENVIA', [r.json, sent.at(-1)?.body?.transportadora]);
 await call('PUT', '/api/hermes/settings', adm, { ...hsBase, confirmationMode: 'obligatoria' });
 
 // ───────── Desconectar ─────────
