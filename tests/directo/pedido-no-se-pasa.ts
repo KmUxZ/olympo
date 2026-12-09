@@ -19,6 +19,10 @@ const deVerdad = [
   'Pedido completo pero pide un color que no está en el catálogo: hay que verificar',
   'El cliente pide una persona',
   'Mandó el comprobante de pago del pedido',
+  // Con el pedido ya registrado, el cliente pide ver lo que le van a mandar: eso lo responde una persona.
+  'Cliente con pedido registrado pide fotos de lo que le van a enviar: las 5 camisetas',
+  'Pedido confirmado; el cliente quiere ver cómo lo empacan',
+  'Pedido registrado: pide video de su pedido antes de que salga',
 ];
 for (const r of deVerdad) check(`«${r.slice(0, 50)}…» sí se pasa`, !onlyOrderReady(r), r);
 

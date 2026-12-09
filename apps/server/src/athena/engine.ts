@@ -155,12 +155,13 @@ export function realReason(reason: string): boolean {
 
 /**
  * El motivo de pasar_a_humano es solo «el pedido está listo»: eso no es razón para pasarla si Athena puede registrarlo.
- * Si trae una razón de verdad (pago por adelantado, pedido programado, reclamo, pide una persona, algo que verificar…), sí se pasa.
+ * Si trae una razón de verdad (pago por adelantado, pedido programado, reclamo, pide una persona, algo que verificar,
+ * fotos de lo que le van a enviar o de cómo lo empacan…), sí se pasa.
  */
 export function onlyOrderReady(reason: string): boolean {
   const t = reason.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
   const ready = /\b(pedido|venta|compra|orden)\b/.test(t) && /(complet|listo|lista|confirm|registr|crear|cread|subir|cerrad|datos|\btotal\b|\$\s?\d)/.test(t);
-  const real = /(adelant|anticip|transfer|nequi|daviplata|bancolombia|consign|tarjeta|\bpse\b|link de pago|enlace de pago|program|quincena|cuando le paguen|fecha|reclam|queja|molest|garantia|devoluc|cambi|ya registrad|comprobante|bloquead|mayor|(pide|quiere|solicita|exige)\w* (hablar|una persona|un asesor|asesor|humano)|verific|disponib|no (esta|aparece|existe) en (el )?catalogo|no se pudo|error|fallo|precio distinto|descuento|lista de envios|no llega|cobertura)/.test(t);
+  const real = /(adelant|anticip|transfer|nequi|daviplata|bancolombia|consign|tarjeta|\bpse\b|link de pago|enlace de pago|program|quincena|cuando le paguen|fecha|reclam|queja|molest|garantia|devoluc|cambi|ya registrad|comprobante|bloquead|mayor|(pide|quiere|solicita|exige)\w* (hablar|una persona|un asesor|asesor|humano)|verific|disponib|no (esta|aparece|existe) en (el )?catalogo|no se pudo|error|fallo|precio distinto|descuento|lista de envios|no llega|cobertura|(pide|quiere|solicita)\w* (ver\b|(las |unas? )?(fotos?|videos?))|(fotos?|videos?) de (lo que|como|su pedido|su paquete|el paquete)|empa[cq])/.test(t);
   return ready && !real;
 }
 
