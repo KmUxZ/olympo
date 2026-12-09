@@ -5,7 +5,7 @@ import { useAuth } from '../../auth';
 import { api, useApi } from '../../lib/api';
 import { Badge, ErrorNote, Field, Loading, PageHero } from '../../components/ui';
 
-interface S { enabled: boolean; assistantName: string; businessAbout: string; tone: string; shippingPolicy: string; paymentPolicy: string; extraRules: string; dataRequest: string; welcomeMessage: string; dailyBudgetUsd: number; replyWaitSeconds: number | null; shippingCost: number; shippingCostBogota: number | null; model: string; boostEnabled: boolean; boostDailyLimit: number; createOrders: boolean; orderDestination: 'hermes' | 'formulario'; formHomeUrl: string; formOfficeUrl: string; formSeller: string; formPage: string }
+interface S { enabled: boolean; assistantName: string; businessAbout: string; tone: string; shippingPolicy: string; paymentPolicy: string; extraRules: string; dataRequest: string; welcomeMessage: string; dailyBudgetUsd: number; replyWaitSeconds: number | null; shippingCost: number; shippingCostBogota: number | null; model: string; boostEnabled: boolean; boostDailyLimit: number; createOrders: boolean; orderDestination: 'hermes' | 'formulario'; formHomeUrl: string; formOfficeUrl: string; formSeller: string; formPage: string; formHomeSheetUrl: string; formOfficeSheetUrl: string }
 interface FormsCheck { forms: { kind: 'domicilio' | 'oficina'; ok: boolean; title: string; problems: string[] }[]; categories: string[]; pages: string[] }
 const MODEL_LABEL: Record<string, string> = {
   'claude-opus-5-5': 'Claude Opus 5.5 · el más capaz (recomendado)',
@@ -145,6 +145,10 @@ export function AthenaSettings() {
                 <div className="row" style={{ flexWrap: 'wrap', alignItems: 'flex-start' }}>
                   <div className="grow"><Field label="Formulario de País y Bogotá" hint="El enlace que abren las vendedoras para ventas a domicilio."><input maxLength={300} value={f.formHomeUrl} onChange={(e) => set('formHomeUrl', e.target.value)} placeholder="https://forms.gle/…" /></Field></div>
                   <div className="grow"><Field label="Formulario de oficina (opcional)" hint="Para clientes que recogen en una oficina de la transportadora."><input maxLength={300} value={f.formOfficeUrl} onChange={(e) => set('formOfficeUrl', e.target.value)} placeholder="https://forms.gle/…" /></Field></div>
+                </div>
+                <div className="row" style={{ flexWrap: 'wrap', alignItems: 'flex-start' }}>
+                  <div className="grow"><Field label="Hoja de respuestas de País y Bogotá (opcional)" hint="El enlace de la hoja de cálculo donde caen las ventas, copiado estando en la pestaña de respuestas. Antes de registrar, Athena mira si ese celular ya tiene un pedido de los últimos 7 días; si lo tiene, no sube otro y le pasa el chat a una persona. La hoja debe estar compartida como «Cualquier persona con el enlace: lector»."><input maxLength={300} value={f.formHomeSheetUrl} onChange={(e) => set('formHomeSheetUrl', e.target.value)} placeholder="https://docs.google.com/spreadsheets/d/…" /></Field></div>
+                  <div className="grow"><Field label="Hoja de respuestas de oficina (opcional)" hint="La misma comprobación para las ventas que se recogen en oficina."><input maxLength={300} value={f.formOfficeSheetUrl} onChange={(e) => set('formOfficeSheetUrl', e.target.value)} placeholder="https://docs.google.com/spreadsheets/d/…" /></Field></div>
                 </div>
                 <div className="row" style={{ flexWrap: 'wrap', alignItems: 'flex-start' }}>
                   <div className="grow"><Field label="Nombre en «Vendedor»" hint="Debe existir como opción en los formularios."><input required maxLength={60} value={f.formSeller} onChange={(e) => set('formSeller', e.target.value)} /></Field></div>

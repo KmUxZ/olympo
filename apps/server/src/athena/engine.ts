@@ -12,6 +12,7 @@ import type { CatalogPhoto, Knowledge, Tools, Turn } from './brain.ts';
 import { categoriesOf, missingForForm, sendSale } from './form-orders.ts';
 import type { FormConfig } from './form-orders.ts';
 import { FormError } from './gforms.ts';
+import { priorSale } from './sheet-check.ts';
 import { spendOf, usageMeta } from './health.ts';
 import { pickModel } from './model-select.ts';
 import { notify } from './alerts.ts';
@@ -76,6 +77,8 @@ export async function settingsOf(companyId: string) {
     formOfficeId: (r.form_office_id as string) ?? '',
     formSeller: (r.form_seller as string) ?? 'Athena',
     formPage: (r.form_page as string) ?? '',
+    formHomeSheetUrl: (r.form_home_sheet_url as string) ?? '',
+    formOfficeSheetUrl: (r.form_office_sheet_url as string) ?? '',
   };
 }
 
@@ -142,7 +145,7 @@ async function knowledgeOf(companyId: string, lineId: string | null = null): Pro
   ]);
   const hermes = company.products.includes('hermes');
   // Con destino «formulario» las ventas se registran en el formulario del equipo y no dependen de Hermes.
-  const form: FormConfig | null = s.orderDestination === 'formulario' && s.formHomeId ? { homeId: s.formHomeId, officeId: s.formOfficeId, seller: s.formSeller, page: s.formPage } : null;
+  const form: FormConfig | null = s.orderDestination === 'formulario' && s.formHomeId ? { homeId: s.formHomeId, officeId: s.formOfficeId, seller: s.formSeller, page: s.formPage, homeSheet: s.formHomeSheetUrl, officeSheet: s.formOfficeSheetUrl } : null;
   // Si el formulario no se puede leer ahora, se sigue sin la lista: el envío volverá a comprobarlo.
   const categories = form ? await categoriesOf(form).catch(() => [] as string[]) : [];
   return {
@@ -455,6 +458,17 @@ function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: n
           // La «Página» sale del producto que se vendió. Si no se sabe cuál fue, no se registra a ciegas con otra página.
           const where = await salePage(c, d, form.page);
           if ('ask' in where) return `No se registró todavía: falta saber cuál producto del catálogo compra, porque de eso depende dónde se anota la venta. Guarda producto_catalogo con guardar_datos, con exactamente uno de estos nombres: ${where.ask.join(' | ')}. Después registra el pedido de una vez. Si por la conversación ya sabes cuál es, no se lo preguntes al cliente.`;
+          // Antes de subirla se mira la hoja: si ese celular ya tiene un pedido de los últimos días (de un vendedor o de Athena
+          // en otro chat), no se sube otro. Lo revisa una persona; si después de revisarlo le devuelve el chat, ya se registra.
+          if (!dry && (form.homeSheet || form.officeSheet)) {
+            const reviewed = (await db.query(`SELECT 1 FROM athena_messages WHERE conversation_id = $1 AND role = 'sistema' AND body LIKE '%ya tiene un pedido en la hoja%' LIMIT 1`, [c.id])).rows.length > 0;
+            const prior = reviewed ? null : await priorSale({ home: form.homeSheet ?? '', office: form.officeSheet ?? '' }, [contactPhone(c, d), c.phone, d.celular2 ?? '']);
+            if (prior) {
+              const value = Number(prior.value) > 0 ? `, por ${cop(Number(prior.value))}` : '';
+              await handoff(c, `Este celular ya tiene un pedido en la hoja de ${prior.sheet === 'oficina' ? 'oficina' : 'País y Bogotá'} (lo subió ${prior.seller || 'alguien del equipo'} el ${prior.when}${value}). Athena no registró otro: revisar si es la misma venta o una compra nueva. Los datos de este pedido están en la conversación`);
+              return 'No se registró otro pedido: este cliente ya tiene uno registrado hace poco. La conversación se pasó a una persona para revisarlo. Dile al cliente, en una frase, que alguien del equipo le confirma su pedido en un momento. No le digas que quedó registrado ni le mandes el resumen.';
+            }
+          }
           const sale = await sendSale({ ...form, page: where.page }, contactPhone(c, d), d, dry, ship());
           c.order_code = c.is_shadow ? 'SOMBRA' : c.is_test ? 'PRUEBA' : 'FORMULARIO';
           await db.query(`UPDATE athena_conversations SET order_code = $2 WHERE id = $1`, [c.id, c.order_code]);

@@ -7,6 +7,7 @@ import { auditBy, badRequest, guard, notFound, parse } from '../core/http.ts';
 import type { Ctx } from '../core/http.ts';
 import { aiReady } from './brain.ts';
 import { checkForms } from './form-orders.ts';
+import { recentSales, sheetRefOf } from './sheet-check.ts';
 import { FormError, isFormUrl, resolveFormId } from './gforms.ts';
 import * as engine from './engine.ts';
 import * as shadow from './shadow.ts';
@@ -92,6 +93,9 @@ export function athenaRoutes(app: FastifyInstance): void {
         formOfficeUrl: z.string().trim().max(300).optional(),
         formSeller: z.string().trim().min(1).max(60).optional(),
         formPage: z.string().trim().max(80).optional(),
+        /** Hojas de respuestas de cada formulario: Athena las consulta para no registrar dos veces la venta de un celular. */
+        formHomeSheetUrl: z.string().trim().max(300).optional(),
+        formOfficeSheetUrl: z.string().trim().max(300).optional(),
       }),
       req.body,
     );
@@ -110,6 +114,21 @@ export function athenaRoutes(app: FastifyInstance): void {
         throw badRequest(err instanceof FormError ? `Formulario ${label}: ${err.message}` : `No se pudo abrir el formulario ${label}.`, 'formulario_no_disponible');
       }
     }
+    // Las hojas de respuestas: se comprueba que el enlace sea de una hoja de Google y que se pueda leer con el enlace.
+    const sheets = { home: b.formHomeSheetUrl ?? prev.formHomeSheetUrl, office: b.formOfficeSheetUrl ?? prev.formOfficeSheetUrl };
+    for (const [key, label, before] of [['home', 'de País y Bogotá', prev.formHomeSheetUrl], ['office', 'de oficina', prev.formOfficeSheetUrl]] as const) {
+      const url = sheets[key];
+      if (!url || url === before) continue;
+      const ref = sheetRefOf(url);
+      if (!ref) throw badRequest(`El enlace de la hoja ${label} no es de una hoja de cálculo de Google.`, 'hoja_no_valida');
+      try {
+        await recentSales(ref, 1, true);
+      } catch (err) {
+        throw badRequest(err instanceof Error && err.message === 'hoja_sin_columnas'
+          ? `La hoja ${label} se abrió, pero no tiene las columnas «Vendedor» y «Celular 1». Copia el enlace estando en la pestaña de las respuestas.`
+          : `La hoja ${label} no se pudo leer. Compártela como «Cualquier persona con el enlace: lector» y copia el enlace estando en la pestaña de las respuestas.`, 'hoja_no_legible');
+      }
+    }
     if (dest === 'formulario' && !form.homeId) throw badRequest('Para enviar las ventas al formulario, pega primero el enlace del formulario de País y Bogotá.', 'falta_formulario');
     await db.query(
       `INSERT INTO athena_settings (company_id, enabled, assistant_name, business_about, tone, shipping_policy, payment_policy, extra_rules, model, create_orders)
@@ -121,6 +140,7 @@ export function athenaRoutes(app: FastifyInstance): void {
       `UPDATE athena_settings SET order_destination = $2, form_home_url = $3, form_home_id = $4, form_office_url = $5, form_office_id = $6, form_seller = $7, form_page = $8, data_request = $9, shipping_cost = $10, welcome_message = $11, daily_budget_usd = $12, reply_wait_seconds = $13 WHERE company_id = $1`,
       [req.ctx.companyId, dest, form.homeUrl, form.homeId, form.officeUrl, form.officeId, b.formSeller ?? prev.formSeller, b.formPage ?? prev.formPage, b.dataRequest ?? prev.dataRequest, b.shippingCost ?? prev.shippingCost, b.welcomeMessage ?? prev.welcomeMessage, b.dailyBudgetUsd ?? prev.dailyBudgetUsd, b.replyWaitSeconds === undefined ? prev.replyWaitSeconds : b.replyWaitSeconds],
     );
+    await db.query(`UPDATE athena_settings SET form_home_sheet_url = $2, form_office_sheet_url = $3 WHERE company_id = $1`, [req.ctx.companyId, sheets.home, sheets.office]);
     await db.query(`UPDATE athena_settings SET boost_enabled = $2, boost_daily_limit = $3, shipping_cost_bogota = $4 WHERE company_id = $1`,
       [req.ctx.companyId, b.boostEnabled ?? prev.boostEnabled, b.boostDailyLimit ?? prev.boostDailyLimit, b.shippingCostBogota === undefined ? prev.shippingCostBogota : b.shippingCostBogota]);
     shadow.forgetReplyWait();

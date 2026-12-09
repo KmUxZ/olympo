@@ -6,7 +6,8 @@ import { resolveCity } from './cities.ts';
 import { buildAnswers, FormError, mapRoles, pickOption, readForm, submitForm } from './gforms.ts';
 import type { FormInfo, Role } from './gforms.ts';
 
-export interface FormConfig { homeId: string; officeId: string; seller: string; page: string }
+/** homeSheet y officeSheet: enlaces de las hojas de respuestas, para no registrar dos veces la venta de un mismo celular. */
+export interface FormConfig { homeId: string; officeId: string; seller: string; page: string; homeSheet?: string; officeSheet?: string }
 export interface FormDraft {
   nombre?: string; direccion?: string; barrio?: string; ciudad?: string; departamento?: string; productos?: string; total?: number; indicaciones?: string;
   /** Cómo lo recibe: en su dirección o en una oficina de la transportadora. */

@@ -14,6 +14,9 @@ const fixture = (name) => readFileSync(fileURLToPath(new URL(`../fixtures/${name
 // ── Google imitado ──
 const HOME = 'FORMULARIO-PAIS-DE-PRUEBA-0001', OFFICE = 'FORMULARIO-OFICINA-DE-PRUEBA-01';
 const posts = []; let reject = false; let flaky = 0; let fakeOk = false;
+const SHEET_HOME = 'HOJA-DE-VENTAS-PAIS-DE-PRUEBA-01', SHEET_OFFICE = 'HOJA-DE-VENTAS-OFICINA-PRUEBA-1';
+const sheetHits = []; let sheetDown = false; let officeSheetDown = false;
+const sheetCsv = '"Marca temporal","VENDEDOR:","PÁGINA:","CELULAR 1:","CELULAR 2:","VALOR DE VENTA: (SIN PUNTOS)"\n"7/12/2026 15:20:11","Carolina","tienda 35","3007779001","","116800"\n"7/12/2026 16:02:40","Juan David","tienda 35","3110000000","3007779003","97800"\n';
 createServer((req, res) => {
   let body = '';
   req.on('data', (d) => (body += d));
@@ -26,6 +29,14 @@ createServer((req, res) => {
       // Responde 200 pero devuelve el formulario con errores: tampoco guardó.
       if (fakeOk) { res.writeHead(200, { 'content-type': 'text/html' }); return res.end('<html><div>Esta pregunta es obligatoria</div></html>'); }
       posts.push({ id: m[1], a: Object.fromEntries(new URLSearchParams(body)) }); res.writeHead(reject ? 400 : 200); return res.end('ok');
+    }
+    // Hojas de respuestas: la consulta de las ventas de los últimos días, como CSV.
+    const g = /^\/spreadsheets\/d\/([^/]+)\/gviz\/tq\?(.*)$/.exec(req.url ?? '');
+    if (g && req.method === 'GET') {
+      sheetHits.push({ id: g[1], q: Object.fromEntries(new URLSearchParams(g[2])) });
+      if (sheetDown || (g[1] === SHEET_OFFICE && officeSheetDown)) { res.writeHead(302, { location: 'https://accounts.google.com/' }); return res.end(); }
+      res.writeHead(200, { 'content-type': 'text/csv; charset=utf-8' });
+      return res.end(g[1] === SHEET_HOME ? sheetCsv : '"Marca temporal","VENDEDOR","CELULAR 1 (SIN PUNTOS NI ESPACIOS)","CELULAR 2","VALOR VENTA"\n');
     }
     res.writeHead(404); res.end();
   });
@@ -254,6 +265,37 @@ check('sin mensaje general, se usa la bienvenida del producto en el catálogo', 
 await call('PUT', '/api/athena/settings', adm, { ...settings, orderDestination: 'formulario', welcomeMessage: 'Hola, bienvenido 😊\n🩲 12 bóxer por $99.900\n\n¿En qué ciudad te ubicas?📍' });
 await call('DELETE', `/api/athena/products/${r.json.id}`, sup);
 check('guardar otros ajustes no borra el mensaje', (await call('PUT', '/api/athena/settings', adm, { ...settings, orderDestination: 'formulario' })).status === 200 && (await call('GET', '/api/athena/settings', adm)).json.settings.dataRequest.startsWith('Regálame:'));
+
+// ── No registrar dos veces la venta de un mismo celular: se consulta la hoja de respuestas ──
+const sheetUrl = (id, gid) => `https://docs.google.com/spreadsheets/d/${id}/edit?gid=${gid}#gid=${gid}`;
+const withForm = { ...settings, orderDestination: 'formulario' };
+check('un enlace que no es de una hoja de Google se rechaza', (await call('PUT', '/api/athena/settings', adm, { ...withForm, formHomeSheetUrl: 'https://sitio-malo.example/spreadsheets/d/' + SHEET_HOME + '/edit' })).json.error?.code === 'hoja_no_valida');
+sheetDown = true;
+check('una hoja que no se puede leer con el enlace se rechaza', (await call('PUT', '/api/athena/settings', adm, { ...withForm, formHomeSheetUrl: sheetUrl(SHEET_HOME, 42) })).json.error?.code === 'hoja_no_legible');
+sheetDown = false;
+r = await call('PUT', '/api/athena/settings', adm, { ...withForm, formHomeSheetUrl: sheetUrl(SHEET_HOME, 42), formOfficeSheetUrl: sheetUrl(SHEET_OFFICE, 7) });
+check('guarda las dos hojas y las lee por su pestaña', r.status === 200 && (await call('GET', '/api/athena/settings', adm)).json.settings.formHomeSheetUrl === sheetUrl(SHEET_HOME, 42) && sheetHits.some((h) => h.id === SHEET_HOME && h.q.gid === '42' && /^select \* where A >= datetime '\d{4}-\d\d-\d\d \d\d:\d\d:\d\d'$/.test(h.q.tq)), [r.json, sheetHits.at(-1)]);
+// La hoja de oficina deja de poderse leer: no debe frenar las ventas.
+officeSheetDown = true;
+let yaEnviadas = posts.length;
+s = await say('3007779000', 'quiero dos buzos para cartagena');
+await say('3007779000', 'sí');
+check('un celular sin pedido en la hoja se registra normal, aunque una hoja no se pueda leer', posts.length === yaEnviadas + 1, [posts.length, yaEnviadas, (await conv(s.conversationId)).messages.slice(-3)]);
+yaEnviadas = posts.length;
+s = await say('3007779001', 'quiero dos buzos para cartagena');
+await say('3007779001', 'sí');
+d = await conv(s.conversationId);
+check('si el celular ya tiene un pedido en la hoja, no se registra otro y pasa a una persona', posts.length === yaEnviadas && d.conversation.status === 'humano' && d.conversation.orderCode === '' && d.messages.some((m) => m.role === 'sistema' && m.body.includes('ya tiene un pedido en la hoja de País y Bogotá') && m.body.includes('Carolina') && m.body.includes('$116.800')), [posts.length, yaEnviadas, d.conversation, d.messages.slice(-3)]);
+s = await say('3007779003', 'quiero dos buzos para cartagena');
+await say('3007779003', 'sí');
+d = await conv(s.conversationId);
+check('también lo encuentra por el segundo celular del pedido anterior', posts.length === yaEnviadas && d.conversation.status === 'humano' && d.messages.some((m) => m.role === 'sistema' && m.body.includes('Juan David')), [posts.length, yaEnviadas, d.messages.slice(-2)]);
+// La persona lo revisa y le devuelve el chat a Athena: ahí sí se registra (era una compra nueva).
+s = await say('3007779001', 'hola');
+await call('POST', `/api/athena/conversations/${s.conversationId}/takeover`, sup, { human: false });
+await say('3007779001', 'sí');
+d = await conv(s.conversationId);
+check('después de que una persona lo revisa y lo devuelve, Athena sí lo registra', posts.length === yaEnviadas + 1 && d.conversation.orderCode === 'FORMULARIO', [posts.length, yaEnviadas, d.conversation, d.messages.slice(-3)]);
 
 // ── Volver a Hermes ──
 await call('PUT', '/api/athena/settings', adm, { ...settings, orderDestination: 'hermes' });
