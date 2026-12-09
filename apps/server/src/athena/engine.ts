@@ -13,8 +13,8 @@ import { categoriesOf, missingForForm, sendSale } from './form-orders.ts';
 import type { FormConfig } from './form-orders.ts';
 import { FormError } from './gforms.ts';
 import { priorSale } from './sheet-check.ts';
-import { spendOf, usageMeta } from './health.ts';
-import { pickModel } from './model-select.ts';
+import { recordSpend, spendOf, usageMeta } from './health.ts';
+import { BASE_MODEL, pickModel } from './model-select.ts';
 import { notify } from './alerts.ts';
 
 export interface Conversation {
@@ -59,7 +59,8 @@ export async function settingsOf(companyId: string) {
     shippingPolicy: (r.shipping_policy as string) ?? '',
     paymentPolicy: (r.payment_policy as string) ?? '',
     extraRules: (r.extra_rules as string) ?? '',
-    model: (r.model as string) ?? 'claude-opus-5-5',
+    // Sin modelo escogido se usa el económico: el más caro nunca entra por descuido.
+    model: (r.model as string) ?? BASE_MODEL,
     createOrders: (r.create_orders as boolean) ?? true,
     dataRequest: (r.data_request as string) ?? '',
     welcomeMessage: (r.welcome_message as string) ?? '',
@@ -217,6 +218,21 @@ async function adState(c: Conversation): Promise<string> {
  * Fotos del catálogo para comparar, solo cuando el último mensaje del cliente trae una foto: hasta dos por producto y seis en total,
  * para que el costo y la demora no se disparen.
  */
+/**
+ * La consulta a la IA de un turno. Lo que cuesta queda en el mensaje de Athena cuando hay respuesta; cuando no la hay
+ * (Athena no escribió nada, o la consulta falló a medias) se anota aparte, para que el gasto del día esté completo.
+ */
+async function askAI(companyId: string, ...args: Parameters<typeof replyWithAI>): Promise<Awaited<ReturnType<typeof replyWithAI>>> {
+  try {
+    const out = await replyWithAI(...args);
+    if (!out.reply) await recordSpend(companyId, 'sin_respuesta', args[1], out.usage);
+    return out;
+  } catch (err) {
+    await recordSpend(companyId, 'fallida', args[1], (err as { usage?: { input: number; output: number; cached: number; write: number } } | null)?.usage);
+    throw err;
+  }
+}
+
 async function catalogRefs(companyId: string, history: Turn[], lineId: string | null = null): Promise<CatalogPhoto[]> {
   const last = history.at(-1);
   if (!last || last.role !== 'cliente' || !last.photos?.length) return [];
@@ -718,7 +734,7 @@ export function handleInbound(companyId: string, conversationId: string, text: s
           for (const t of history) if (t.photoIds?.length) t.photos = t.photoIds.flatMap((id) => stored.rows.filter((r) => r.id === id).map((r) => ({ mime: r.mime, data: r.data })));
         }
         const state = `Teléfono del cliente: ${c.phone}\nDatos guardados: ${JSON.stringify(c.draft)}\n${c.order_code ? `Pedido ya creado: ${c.order_code}` : 'Aún no hay pedido creado.'}${await adState(c)}`;
-        out = await replyWithAI(k, model, history, state, tools, await catalogRefs(companyId, history, c.line_id));
+        out = await askAI(companyId, k, model, history, state, tools, await catalogRefs(companyId, history, c.line_id));
       } else {
         out = await replyWithScript(k, text, first, tools);
       }
@@ -757,7 +773,7 @@ export function shadowReply(companyId: string, conversationId: string, at: Date)
     const state = `Teléfono del cliente: ${c.phone || 'no disponible'}\nDatos guardados: ${JSON.stringify(c.draft)}\n${c.order_code ? `Pedido ya registrado: ${c.order_code}` : 'Aún no hay pedido creado.'}${await adState(c)}${welcomed}`;
     try {
       const use = await modelFor(c, model, boost, history);
-      const out = await replyWithAI(k, use.model, history, state, tools, await catalogRefs(companyId, history, c.line_id));
+      const out = await askAI(companyId, k, use.model, history, state, tools, await catalogRefs(companyId, history, c.line_id));
       if (!out.reply) return false;
       await addMessage(c, 'athena', out.reply, k.assistantName, { mode: 'ia', shadow: true, turn, ...usageMeta(out.usage, use.model), ...use.meta });
       return true;
@@ -824,7 +840,7 @@ export function liveReply(companyId: string, conversationId: string, at: Date): 
       try {
         const asked = Date.now();
         const use = await modelFor(c, model, boost, history);
-        const out = await replyWithAI(k, use.model, history, state, tools, await catalogRefs(companyId, history, c.line_id));
+        const out = await askAI(companyId, k, use.model, history, state, tools, await catalogRefs(companyId, history, c.line_id));
         aiMs = Date.now() - asked;
         reply = out.reply;
         if (reply) await addMessage(c, 'athena', reply, k.assistantName, { mode: 'ia', turn, ...usageMeta(out.usage, use.model), ...use.meta });
@@ -956,7 +972,7 @@ export function instruct(companyId: string, conversationId: string, instruction:
       if (!history.some((t) => t.role === 'cliente')) return { ok: false, error: 'El cliente todavía no ha escrito en esta conversación.' };
       const state = `Teléfono del cliente: ${c.phone || 'no disponible'}\nDatos guardados: ${JSON.stringify(c.draft)}\n${c.order_code ? `Pedido ya registrado: ${c.order_code}` : 'Aún no hay pedido creado.'}${await adState(c)}\nIndicación del equipo (es una orden interna, no la escribió el cliente): ${instruction}\nCúmplela ahora con lo que ya sabes de la conversación y escríbele al cliente lo que corresponda, sin mencionar que te lo indicaron.`;
       try {
-        const out = await replyWithAI(k, model, history, state, tools);
+        const out = await askAI(companyId, k, model, history, state, tools);
         if (out.reply) await addMessage(c, 'athena', out.reply, k.assistantName, { mode: 'ia', ...usageMeta(out.usage, model) });
         if (c.is_live) await deliver(c, started);
         return { ok: true, reply: out.reply };

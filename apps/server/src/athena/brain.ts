@@ -450,12 +450,15 @@ export async function replyWithAI(k: Knowledge, model: string, history: Turn[], 
     if (shown[i].role !== 'cliente') continue;
     for (let j = (shown[i].photos ?? []).length - 1; j >= 0; j--) if (seen.size < MAX_SEEN_PHOTOS) seen.add(`${i}|${j}`);
   }
+  // Las marcas de caché solo abaratan la consulta. Si la IA llegara a rechazarlas, se sigue sin ellas.
+  let cacheOn = true;
   const build = (withPhotos: boolean): Anthropic.Beta.BetaMessageParam[] => {
     const out: Anthropic.Beta.BetaMessageParam[] = shown.map((t, i) => {
       const photos = withPhotos && t.role === 'cliente' ? (t.photos ?? []).filter((_, j) => seen.has(`${i}|${j}`)) : [];
       if (!photos.length) return { role: t.role === 'cliente' ? 'user' : 'assistant', content: !withPhotos && t.role === 'cliente' && t.photos?.length ? `${t.body} (el cliente mandó una foto que no se pudo abrir)` : t.body };
       return { role: 'user', content: [...photos.map((p) => ({ type: 'image' as const, source: typeof p === 'string' ? { type: 'url' as const, url: p } : { type: 'base64' as const, media_type: p.mime as 'image/jpeg' | 'image/png' | 'image/webp', data: p.data } })), { type: 'text' as const, text: t.body }] };
     });
+    if (cacheOn) markCache(out);
     if (withPhotos && refs.length) {
       out.push({ role: 'user', content: [
         { type: 'text', text: 'Fotos de referencia de tu catálogo. No las mandó el cliente: son para que compares con ellas la foto que él envió.' },
@@ -470,6 +473,8 @@ export async function replyWithAI(k: Knowledge, model: string, history: Turn[], 
 
   const usage = { input: 0, output: 0, cached: 0, write: 0 };
   const said: string[] = [];
+  let stepMark: Anthropic.Beta.BetaToolResultBlockParam | null = null;
+  try {
   for (let step = 0; step < 6; step++) {
     const ask = () => client!.beta.messages.create({
       model,
@@ -488,6 +493,12 @@ export async function replyWithAI(k: Knowledge, model: string, history: Turn[], 
       if (!withPhotos || step > 0 || !(err instanceof Anthropic.BadRequestError)) throw err;
       withPhotos = false;
       messages = build(false);
+      return ask();
+    }).catch((err) => {
+      // Una consulta rechazada se repite una vez sin las marcas de caché: responderle al cliente va primero.
+      if (!cacheOn || !(err instanceof Anthropic.BadRequestError)) throw err;
+      cacheOn = false;
+      for (const m of messages) if (Array.isArray(m.content)) for (const block of m.content) delete (block as { cache_control?: unknown }).cache_control;
       return ask();
     });
     usage.input += response.usage.input_tokens;
@@ -520,10 +531,37 @@ export async function replyWithAI(k: Knowledge, model: string, history: Turn[], 
       }
       results.push({ type: 'tool_result', tool_use_id: call.id, content, is_error: failed });
     }
-    // Todos los resultados van en un solo mensaje.
+    // Todos los resultados van en un solo mensaje. El siguiente paso vuelve a mandar todo lo anterior: se marca hasta aquí
+    // para que lo lea de la caché, y se quita la marca del paso anterior (hay un máximo de marcas por consulta).
+    if (stepMark) delete stepMark.cache_control;
+    stepMark = results.at(-1) ?? null;
+    if (stepMark && cacheOn) stepMark.cache_control = { type: 'ephemeral' };
     messages.push({ role: 'user', content: results });
   }
   throw new Error('Athena no llegó a una respuesta en los pasos permitidos.');
+  } catch (err) {
+    // Lo que alcanzó a gastar la consulta antes de fallar viaja con el error, para que quede en el gasto del día.
+    if (err && typeof err === 'object') (err as { usage?: typeof usage }).usage = usage;
+    throw err;
+  }
+}
+
+/**
+ * Marca el historial del chat para la caché: lo que ya se envió en la consulta anterior (el paso anterior de esta misma
+ * respuesta, o el mensaje anterior del cliente si fue hace menos de cinco minutos) se cobra a precio de lectura.
+ * La marca va en el último bloque del último turno; un texto vacío no se puede marcar, y entonces no se marca nada.
+ */
+function markCache(messages: Anthropic.Beta.BetaMessageParam[]): void {
+  const last = messages.at(-1);
+  if (!last) return;
+  if (typeof last.content === 'string') {
+    if (last.content.trim()) last.content = [{ type: 'text', text: last.content, cache_control: { type: 'ephemeral' } }];
+    return;
+  }
+  const block = (last.content ?? []).at(-1);
+  if (!block || (block.type !== 'text' && block.type !== 'image')) return;
+  if (block.type === 'text' && !block.text.trim()) return;
+  block.cache_control = { type: 'ephemeral' };
 }
 
 const plain = (s: string) => s.toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu, '');

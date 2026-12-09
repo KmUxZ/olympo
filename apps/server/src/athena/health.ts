@@ -17,7 +17,20 @@ export function costUsd(model: string, u: { input: number; output: number; cache
 
 /** Lo que se guarda con cada respuesta de la IA: los tokens y su costo estimado. */
 export const usageMeta = (usage: { input: number; output: number; cached: number; write?: number } | undefined, model: string): Record<string, unknown> =>
-  usage ? { usage, cost: costUsd(model, usage) } : {};
+  usage ? { usage, cost: costUsd(model, usage), model } : {};
+
+/**
+ * Anota una consulta a la IA que no queda en un mensaje del chat (el producto de un anuncio, una respuesta que falló,
+ * un turno sin respuesta), para que cuente en el gasto del día. Nunca lanza: anotar el gasto no puede tumbar una respuesta.
+ */
+export async function recordSpend(companyId: string, kind: 'anuncio' | 'fallida' | 'sin_respuesta', model: string, usage: { input: number; output: number; cached: number; write?: number } | undefined): Promise<void> {
+  if (!usage || !(usage.input || usage.output || usage.cached || usage.write)) return;
+  try {
+    await db.query(`INSERT INTO athena_ai_spend (company_id, kind, model, cost, usage) VALUES ($1, $2, $3, $4, $5::jsonb)`, [companyId, kind, model, costUsd(model, usage), JSON.stringify(usage)]);
+  } catch {
+    // el gasto de esta consulta queda sin anotar
+  }
+}
 
 /** Segundos sin leer una línea (o fallando) a partir de los cuales se avisa. */
 const staleSeconds = () => Math.max(1, Number(process.env.ATHENA_STALE_SECONDS) || 300);
@@ -38,7 +51,8 @@ export async function spendOf(companyId: string): Promise<{ spendTodayUsd: numbe
   const since = startOfLocalDay(company?.timezone || 'America/Bogota');
   const [spent, settings] = await Promise.all([
     db.query<{ usd: string | null }>(`SELECT coalesce((SELECT sum((meta->>'cost')::numeric) FROM athena_messages WHERE company_id = $1 AND created_at >= $2 AND meta ? 'cost'), 0)
-            + coalesce((SELECT sum(cost) FROM athena_lesson_runs WHERE company_id = $1 AND created_at >= $2), 0) AS usd`, [companyId, since]),
+            + coalesce((SELECT sum(cost) FROM athena_lesson_runs WHERE company_id = $1 AND created_at >= $2), 0)
+            + coalesce((SELECT sum(cost) FROM athena_ai_spend WHERE company_id = $1 AND created_at >= $2), 0) AS usd`, [companyId, since]),
     db.query<{ daily_budget_usd: string }>(`SELECT daily_budget_usd FROM athena_settings WHERE company_id = $1`, [companyId]),
   ]);
   const spendTodayUsd = Math.round(Number(spent.rows[0]?.usd ?? 0) * 1e4) / 1e4;

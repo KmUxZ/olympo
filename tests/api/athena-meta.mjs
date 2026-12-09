@@ -124,6 +124,8 @@ createServer((req, res) => {
   req.on('data', (d) => (body += d));
   req.on('end', () => {
     const b = JSON.parse(body || '{}');
+    // El último turno del historial llega como un bloque marcado para la caché: aquí se lee como texto, igual que los demás.
+    for (const m of b.messages ?? []) if (Array.isArray(m.content) && m.content.length === 1 && m.content[0].type === 'text') { m.cached = Boolean(m.content[0].cache_control); m.content = m.content[0].text; }
     seen.push(b);
     res.setHeader('content-type', 'application/json');
     const out = (text) => res.end(JSON.stringify({ id: 'msg_test', type: 'message', role: 'assistant', model: 'claude-haiku-5-5', content: [{ type: 'text', text }], stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 100, output_tokens: 20 } }));
@@ -177,6 +179,7 @@ check('al conectar, revisa de una vez los anuncios que estaban sin producto', aw
 m = await meta();
 check('lee los anuncios de todas las cuentas, pasando de página', m.ads === 7, m);
 check('el permiso va en la cabecera, nunca en la dirección', leaked.length === 0, leaked);
+check('lo que cuesta decidir el producto de cada anuncio cuenta en el gasto de la IA de hoy', (await call('GET', '/api/athena/health', sup)).json.spendTodayUsd > 0, (await call('GET', '/api/athena/health', sup)).json);
 
 // ── Lo que decidió con cada anuncio ──
 let a = await adOf('boxer1');

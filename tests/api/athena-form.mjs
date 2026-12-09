@@ -65,6 +65,8 @@ createServer((req, res) => {
   req.on('data', (d) => (body += d));
   req.on('end', () => {
     const b = JSON.parse(body || '{}');
+    // El último turno del historial llega como un bloque marcado para la caché: aquí se lee como texto, igual que los demás.
+    for (const m of b.messages ?? []) if (Array.isArray(m.content) && m.content.length === 1 && m.content[0].type === 'text') { m.cached = Boolean(m.content[0].cache_control); m.content = m.content[0].text; }
     seen.push(b);
     const msg = (content, stop) => ({ id: 'msg_test', type: 'message', role: 'assistant', model: 'claude-opus-5-5', content, stop_reason: stop, stop_sequence: null, usage: { input_tokens: 100, output_tokens: 20 } });
     const last = b.messages.at(-1);

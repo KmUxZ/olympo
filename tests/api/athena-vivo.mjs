@@ -69,6 +69,8 @@ createServer((req, res) => {
   req.on('data', (d) => (body += d));
   req.on('end', async () => {
     const b = JSON.parse(body || '{}');
+    // El último turno del historial llega como un bloque marcado para la caché: aquí se lee como texto, igual que los demás.
+    for (const m of b.messages ?? []) if (Array.isArray(m.content) && m.content.length === 1 && m.content[0].type === 'text') { m.cached = Boolean(m.content[0].cache_control); m.content = m.content[0].text; }
     seen.push(b);
     const msg = (content, stop) => ({ id: 'msg_test', type: 'message', role: 'assistant', model: 'claude-haiku-5-5', content, stop_reason: stop, stop_sequence: null, usage: { input_tokens: 100, output_tokens: 20 } });
     const tool = (name, input) => msg([{ type: 'tool_use', id: `toolu_${seen.length}`, name, input }], 'tool_use');
@@ -79,6 +81,8 @@ createServer((req, res) => {
     if (Array.isArray(last.content) && last.content[0]?.type === 'tool_result') return res.end(JSON.stringify(msg([{ type: 'text', text: `RESULTADO: ${last.content[0].content}` }], 'end_turn')));
     const said = b.messages.filter((x) => x.role === 'user' && typeof x.content === 'string' && !x.content.startsWith('<estado>')).at(-1)?.content ?? '';
     if (typeof last.content === 'string' && last.content.includes('Indicación del equipo') && /registra la venta/i.test(last.content)) return res.end(JSON.stringify(tool('crear_pedido', {})));
+    // Una IA que no acepta las marcas de caché en los mensajes: rechaza la consulta que las trae.
+    if (/rechaza la caché/i.test(said) && b.messages.some((m) => m.cached)) { res.statusCode = 400; return res.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'cache_control no aceptado' } })); }
     if (/despacio/i.test(said)) await wait(1500);
     const out = /^s[ií]$/i.test(said.trim()) ? tool('crear_pedido', {})
       : /nota interna/i.test(said) ? msg([{ type: 'text', text: '<bienvenida producto="Camisetas Básicas">\nHola, bienvenido 😊\n¿En qué ciudad te ubicas? 📍\n</bienvenida>\n\n---\n\nNota para el equipo: por error llamé a pasar_a_humano con un motivo inválido, así que la conversación quedó transferida.' }], 'end_turn')
@@ -292,6 +296,15 @@ await Promise.all([poll(), poll(), poll()]);
 await poll();
 check('dos lecturas a la vez responden una sola vez', sentTo(C3).length === 1, sentTo(C3));
 
+// ── Si la IA rechaza las marcas de caché, Athena responde igual, sin ellas ──
+{
+  const CX = `${PAGE}_573009990077`;
+  write(CX, 'rechaza la caché por favor', null);
+  await poll();
+  check('una consulta rechazada por las marcas de caché se repite sin ellas y el cliente recibe su respuesta', sentTo(CX).some((x) => String(x.message ?? '').includes('RESPUESTA a: rechaza la caché')), sentTo(CX));
+}
+
+
 // ── Horario ──
 const hour = (plus) => { const p = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Bogota', hourCycle: 'h23', hour: '2-digit' }).format(new Date(Date.now() + plus * 3600_000)); return `${String(Number(p)).padStart(2, '0')}:00`; };
 r = await call('PUT', '/api/athena/live', adm, { enabled: true, from: hour(3), to: hour(5) });
@@ -494,6 +507,17 @@ await wait(1100);
 write(C5, 'hola', null);
 await poll();
 check('apagada, no le escribe a nadie: ni a los chats que atendía ni a los nuevos', sentTo(C3).length === sentC3 && sentTo(C5).length === 0, [sentTo(C3).slice(sentC3), sentTo(C5)]);
+
+// ── Caché: el historial y los pasos de una misma respuesta se marcan para no pagarlos dos veces a precio lleno ──
+{
+  const replies = seen.filter((b) => !JSON.stringify(b.system ?? '').includes('filtro del equipo') && Array.isArray(b.tools));
+  const marks = (b) => JSON.stringify(b).split('"cache_control"').length - 1 + b.messages.filter((m) => m.cached).length;
+  const first = replies.filter((b) => typeof b.messages.at(-1).content === 'string' && b.messages.at(-1).content.startsWith('<estado>') && !JSON.stringify(b.messages).includes('rechaza la caché'));
+  check('en cada consulta el historial del chat va marcado para la caché, y el estado (que cambia siempre) no', first.length > 5 && first.every((b) => b.messages.at(-2)?.cached === true && !b.messages.at(-1).cached), first.filter((b) => b.messages.at(-2)?.cached !== true).map((b) => b.messages.slice(-2)).slice(0, 2));
+  const steps = replies.filter((b) => Array.isArray(b.messages.at(-1).content) && b.messages.at(-1).content[0]?.type === 'tool_result');
+  check('al seguir después de usar una herramienta, lo anterior va marcado para leerlo de la caché', steps.length > 2 && steps.every((b) => b.messages.at(-1).content.at(-1).cache_control?.type === 'ephemeral'), steps.slice(0, 1).map((b) => b.messages.at(-1)));
+  check('ninguna consulta pasa del máximo de marcas de caché que acepta la IA', replies.every((b) => marks(b) <= 4), replies.map(marks).filter((n) => n > 4));
+}
 
 console.log(f ? `\n${f} FALLARON` : '\nTODO OK');
 process.exit(f ? 1 : 0);

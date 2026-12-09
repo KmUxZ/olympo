@@ -57,6 +57,8 @@ createServer((req, res) => {
   req.on('data', (d) => (body += d));
   req.on('end', async () => {
     const b = JSON.parse(body || '{}');
+    // El último turno del historial llega como un bloque marcado para la caché: aquí se lee como texto, igual que los demás.
+    for (const m of b.messages ?? []) if (Array.isArray(m.content) && m.content.length === 1 && m.content[0].type === 'text') { m.cached = Boolean(m.content[0].cache_control); m.content = m.content[0].text; }
     seen.push(b);
     const said = b.messages.filter((x) => x.role === 'user' && typeof x.content === 'string' && !x.content.startsWith('<estado>')).at(-1)?.content ?? '';
     // Una respuesta lenta, para ver cuántas se atienden a la vez.

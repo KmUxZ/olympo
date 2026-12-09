@@ -21,6 +21,8 @@ if (AI) {
     req.on('data', (d) => (body += d));
     req.on('end', () => {
       const b = JSON.parse(body || '{}');
+      // El último turno del historial llega como un bloque marcado para la caché: aquí se lee como texto, igual que los demás.
+      for (const m of b.messages ?? []) if (Array.isArray(m.content) && m.content.length === 1 && m.content[0].type === 'text') { m.cached = Boolean(m.content[0].cache_control); m.content = m.content[0].text; }
       seen.push({ url: req.url, beta: req.headers['anthropic-beta'], key: req.headers['x-api-key'], body: b });
       res.setHeader('content-type', 'application/json');
       if (failNext) { failNext = false; res.statusCode = 400; return res.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'fallo de prueba' } })); }

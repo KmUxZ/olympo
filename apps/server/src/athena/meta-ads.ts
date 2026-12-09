@@ -9,7 +9,7 @@ import { db } from '../db/db.ts';
 import { audit } from '../core/http.ts';
 import { decryptSecret, encryptSecret } from '../core/secrets.ts';
 import { aiReady, matchAdToProduct } from './brain.ts';
-import { costUsd, spendOf } from './health.ts';
+import { costUsd, recordSpend, spendOf } from './health.ts';
 import { BASE_MODEL } from './model-select.ts';
 import { assignAd, isAssigned } from './ads.ts';
 
@@ -468,6 +468,7 @@ async function decide(companyId: string, link: string, ad: Found, autoAssign: bo
   )).rows;
   const m = await matchAdToProduct(BASE_MODEL, { pageName: ad.pageName, text: ad.body }, products.map((p) => ({ name: p.name, price: p.price, offers: p.offers, description: p.description, pages: pagesOf(p), draft: !p.active })));
   const cost = costUsd(BASE_MODEL, m.usage);
+  await recordSpend(companyId, 'anuncio', BASE_MODEL, m.usage);
   const product = m.product ? products[m.product - 1] : undefined;
   if (product) {
     // La página tiene que ser una de las del producto; si no, queda la principal.
