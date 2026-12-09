@@ -1,25 +1,17 @@
-# Manda cada hora, de 6 am a 10 pm (hora de Colombia), la imagen del reporte de ventas del día al grupo de Telegram:
-# ventas por página de Athena, de los vendedores y el total. Corre en GitHub, así que no depende de ningún computador.
+# Respaldo manual del reporte de ventas: dibuja la imagen del día (ventas por página de Athena, de los vendedores y el
+# total) y la manda al grupo de Telegram. Solo corre cuando alguien lo lanza a mano (Run workflow).
+#
+# El reporte de cada hora y el comando /reporte del grupo ya no salen de aquí: los manda el servidor de OLYMPO
+# (apps/server/src/athena/sales-report.ts), porque GitHub arrancaba las tareas programadas con horas de retraso.
 #
 # El repositorio es público: aquí no hay datos privados y el script no imprime cifras en los registros.
 # Necesita dos secretos (Settings → Secrets and variables → Actions):
 #   TELEGRAM_TOKEN  el token del bot, tal como lo da BotFather.
 #   HOJAS_VENTAS    las dos hojas de respuestas, País y Bogotá primero: «id:pestaña,id».
-#
-# GitHub puede arrancar las tareas programadas con varios minutos de retraso. También se puede lanzar a mano (Run workflow),
-# y se manda un reporte de prueba cada vez que se cambia este archivo o el script en «desarrollo».
-name: Reporte de ventas hora a hora
+name: Reporte de ventas (respaldo manual)
 
 on:
-  schedule:
-    - cron: '5 11-23 * * *' # 6:05 am a 6:05 pm en Colombia (UTC-5)
-    - cron: '5 0-3 * * *' # 7:05 pm a 10:05 pm en Colombia
   workflow_dispatch:
-  push:
-    branches: [desarrollo]
-    paths:
-      - .github/workflows/reporte-ventas.yml
-      - .github/scripts/reporte-ventas.py
 
 # Si una corrida se demora, la siguiente espera: nunca salen dos imágenes a la vez.
 concurrency:

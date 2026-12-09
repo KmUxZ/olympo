@@ -1,6 +1,6 @@
 # Reporte de ventas del día por página: Athena, vendedores y total.
 # Lee las dos hojas de respuestas del formulario (País y Bogotá, y Oficina) tal como las ve cualquiera con el enlace.
-# Corre cada hora en GitHub (.github/workflows/reporte-ventas.yml). El repositorio es público, así que aquí no va
+# El de cada hora lo manda el servidor (apps/server/src/athena/sales-report.ts); este queda para sacarlo a mano. El repositorio es público, así que aquí no va
 # ningún dato privado: las hojas y el token del bot llegan por secretos de GitHub (HOJAS_VENTAS y TELEGRAM_TOKEN)
 # o, en un computador, por archivos de la carpeta data/reportes, que no se sube. En GitHub tampoco se imprimen cifras.
 # Uso: python -I reporte-ventas.py                      → ventas de hoy (hora de Colombia), en texto
@@ -182,6 +182,8 @@ def telegram(metodo, campos=None, foto=None):
 def leer_reportes(texto):
     """Suma por página las líneas «VENTAS <página>: <número>»; puede venir más de una en la misma línea."""
     cuenta = collections.Counter()
+    # El comando no es parte del reporte: pegado al número de la línea anterior, esa línea se perdía.
+    texto = re.sub(r'/ventas(@\w+)?', ' ', texto, flags=re.I)
     for trozo in re.split(r'\bVENTAS?\b', ' '.join(texto.upper().split()))[1:]:
         m = re.fullmatch(r'\s*([^:\d]+?)\s*:?\s*(\d{1,4})?\s*', trozo)
         if not m or not m.group(2):
@@ -221,7 +223,10 @@ if archivo_reportes:
     with open(archivo_reportes, encoding='utf-8-sig') as f:
         reportado, hora_reporte = leer_reportes(f.read()), 'prueba'
 elif (imagen or enviar) and dia == ahora.date() and privado('TELEGRAM_TOKEN', 'telegram-token.txt') and privado('TELEGRAM_CHAT', 'telegram-chat.txt'):
-    reportado, hora_reporte = reportes_del_grupo(privado('TELEGRAM_CHAT', 'telegram-chat.txt'))
+    try:
+        reportado, hora_reporte = reportes_del_grupo(privado('TELEGRAM_CHAT', 'telegram-chat.txt'))
+    except SystemExit:
+        pass  # el servidor de OLYMPO está leyendo el grupo: este reporte sale sin la columna «Reportado»
 tr = sum(reportado.values())
 if reportado and not EN_GITHUB:
     print(f'\nReportado por los vendedores ({hora_reporte}): {tr}')

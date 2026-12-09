@@ -33,3 +33,12 @@ services:
       # Credencial de la IA de Athena. Se pega a mano en el panel de Render cuando se vaya a conectar.
       - key: ANTHROPIC_API_KEY
         sync: false
+      # Reporte de ventas en el grupo de Telegram (cada hora y con /reporte). Se pegan a mano en el panel de Render;
+      # si falta alguna, el reporte queda apagado. TELEGRAM_TOKEN: el token del bot. TELEGRAM_CHAT: el número del grupo.
+      # HOJAS_VENTAS: las dos hojas de respuestas, País y Bogotá primero: «id:pestaña,id».
+      - key: TELEGRAM_TOKEN
+        sync: false
+      - key: TELEGRAM_CHAT
+        sync: false
+      - key: HOJAS_VENTAS
+        sync: false

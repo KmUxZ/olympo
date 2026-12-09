@@ -12,6 +12,7 @@ import { sweep as sweepFollowups } from '../athena/followups.ts';
 import { sendAlerts } from '../athena/alerts.ts';
 import { tick as metaAdsTick } from '../athena/meta-ads.ts';
 import { pollInbound } from '../hermes/inbound.ts';
+import { hourlyTick as salesReportTick, listen as listenSalesReport } from '../athena/sales-report.ts';
 
 /**
  * Turnos ya cerrados cuyo resumen se calculó con una regla anterior del «tiempo activo»: se recalculan una vez,
@@ -93,11 +94,14 @@ export function startJobs(log: { error: (o: unknown, msg?: string) => void }): (
     setInterval(safe('aprendizajes de Athena', learnTick), 10 * 60_000),
     setInterval(safe('cola de envíos de Hermes', deliverQueued), 5_000),
     setInterval(safe('consulta de mensajes de Hermes', pollInbound), 60_000),
+    setInterval(safe('reporte de ventas', salesReportTick), 60_000),
   ];
   setTimeout(safe('cierre automático', autoCloseStaleShifts), 5_000);
   // Al arrancar, Athena en vivo vuelve a mirar las últimas horas: recoge a quien quedó esperando durante el reinicio.
   setTimeout(safe('repaso de Athena en vivo', () => db.query(`UPDATE athena_lines SET shadow_cursor = LEAST(shadow_cursor, now() - ($1 || ' milliseconds')::interval) WHERE live_enabled AND shadow_enabled`, [String(LIVE_BACKLOG_MS)])), 8_000);
   setTimeout(safe('depuración', purgeOldActivity), 15_000);
   setTimeout(safe('resúmenes de turnos', refreshOldSummaries), 20_000);
-  return () => timers.forEach(clearInterval);
+  // Reporte de ventas: escucha /reporte y /ventas en el grupo de Telegram. Apagado si no está configurado.
+  const stopSalesReport = listenSalesReport(log);
+  return () => { timers.forEach(clearInterval); stopSalesReport(); };
 }
