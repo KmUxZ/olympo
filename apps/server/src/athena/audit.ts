@@ -120,17 +120,19 @@ export async function auditSales(companyId: string, days: number) {
   });
 
   const byDay = new Map<string, { day: string; total: number; rojo: number; amarillo: number; value: number }>();
-  for (const s of out) {
+  // Las marcadas como repetidas ya no cuentan como venta: salen de los totales y quedan solo en «Revisadas».
+  const counted = out.filter((s) => s.verdict !== 'repetida');
+  for (const s of counted) {
     const day = dayOf(new Date(s.soldAt));
     const b = byDay.get(day) ?? { day, total: 0, rojo: 0, amarillo: 0, value: 0 };
     b.total++; b.value += s.total;
     if (s.level !== 'ok') b[s.level]++;
     byDay.set(day, b);
   }
-  const count = (l: AuditLevel) => out.filter((s) => s.level === l).length;
+  const count = (l: AuditLevel) => counted.filter((s) => s.level === l).length;
   return {
     days, sheets: state,
-    summary: { total: out.length, rojo: count('rojo'), amarillo: count('amarillo'), ok: count('ok'), pending: out.filter((s) => s.level !== 'ok' && !s.verdict).length, notInSheet: out.filter((s) => s.inSheet === false).length },
+    summary: { total: counted.length, rojo: count('rojo'), amarillo: count('amarillo'), ok: count('ok'), pending: counted.filter((s) => s.level !== 'ok' && !s.verdict).length, notInSheet: counted.filter((s) => s.inSheet === false).length, repeated: out.length - counted.length },
     byDay: [...byDay.values()].sort((a, b) => b.day.localeCompare(a.day)),
     sales: out,
   };

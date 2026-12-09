@@ -384,7 +384,8 @@ export function athenaRoutes(app: FastifyInstance): void {
       if (q.view === 'bot') where += ` AND c.status = 'bot'`;
       if (q.view === 'cerrada') where += ` AND c.status = 'cerrada'`;
       // Ventas: las conversaciones reales en las que Athena dejó un pedido registrado.
-      if (q.view === 'venta') where += ` AND c.order_code <> ''`;
+      // Las que el auditor marcó como repetidas no cuentan como venta.
+      if (q.view === 'venta') where += ` AND c.order_code <> '' AND NOT EXISTS (SELECT 1 FROM athena_sale_reviews rv WHERE rv.conversation_id = c.id AND rv.verdict = 'repetida')`;
     }
     if (q.q) {
       params.push(`%${q.q.toLowerCase()}%`);
@@ -407,7 +408,7 @@ export function athenaRoutes(app: FastifyInstance): void {
                 (count(*) FILTER (WHERE NOT is_test AND NOT is_shadow AND attention))::int AS attention,
                 (count(*) FILTER (WHERE NOT is_test AND NOT is_shadow AND status = 'bot'))::int AS bot,
                 (count(*) FILTER (WHERE NOT is_test AND NOT is_shadow AND status = 'cerrada'))::int AS closed,
-                (count(*) FILTER (WHERE NOT is_test AND NOT is_shadow AND order_code <> ''))::int AS orders,
+                (count(*) FILTER (WHERE NOT is_test AND NOT is_shadow AND order_code <> '' AND NOT EXISTS (SELECT 1 FROM athena_sale_reviews rv WHERE rv.conversation_id = athena_conversations.id AND rv.verdict = 'repetida')))::int AS orders,
                 (count(*) FILTER (WHERE NOT is_test AND NOT is_shadow))::int AS total,
                 (count(*) FILTER (WHERE is_shadow))::int AS shadow,
                 (count(*) FILTER (WHERE is_test))::int AS tests

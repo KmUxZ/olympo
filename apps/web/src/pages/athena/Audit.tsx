@@ -1,5 +1,5 @@
 // Athena · auditoría de ventas: las ventas que Athena registró, con las señales de las que hay que revisar.
-// Rojo = casi seguro repetida; amarillo = rara. Quien revisa deja dicho si está bien o es repetida.
+// Rojo = casi seguro repetida; amarillo = rara. Quien revisa deja dicho si está bien o es repetida; las repetidas dejan de contar como venta.
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, useApi } from '../../lib/api';
@@ -12,7 +12,7 @@ interface Flag { code: string; level: 'rojo' | 'amarillo'; text: string }
 interface Sale { id: string; customerName: string; phone: string; lineName: string | null; soldAt: string; total: number; products: string; city: string; level: Level; flags: Flag[]; inSheet: boolean | null; verdict: Verdict; reviewedBy: string }
 interface Audit {
   days: number; sheets: { home: SheetState; office: SheetState };
-  summary: { total: number; rojo: number; amarillo: number; ok: number; pending: number; notInSheet: number };
+  summary: { total: number; rojo: number; amarillo: number; ok: number; pending: number; notInSheet: number; repeated: number };
   byDay: { day: string; total: number; rojo: number; amarillo: number; value: number }[];
   sales: Sale[];
 }
@@ -33,9 +33,10 @@ export function AthenaAudit() {
   const sales = a?.sales ?? [];
   const groups: Record<Tab, Sale[]> = {
     revisar: sales.filter((s) => s.level !== 'ok' && !s.verdict),
-    rojo: sales.filter((s) => s.level === 'rojo'),
-    amarillo: sales.filter((s) => s.level === 'amarillo'),
-    ok: sales.filter((s) => s.level === 'ok'),
+    // Las repetidas ya no cuentan como venta: solo se ven en «Revisadas».
+    rojo: sales.filter((s) => s.level === 'rojo' && s.verdict !== 'repetida'),
+    amarillo: sales.filter((s) => s.level === 'amarillo' && s.verdict !== 'repetida'),
+    ok: sales.filter((s) => s.level === 'ok' && s.verdict !== 'repetida'),
     revisadas: sales.filter((s) => s.verdict),
   };
   const TABS: { key: Tab; label: string; empty: string }[] = [
@@ -66,8 +67,8 @@ export function AthenaAudit() {
       <PageHero
         tone="athena"
         title="Auditoría de ventas"
-        subtitle="Revisa las ventas que registró Athena y señala las que parecen repetidas o raras. Rojo: un vendedor ya la había cerrado o subido. Amarillo: conviene abrir el chat."
-        kpis={[{ label: 'Ventas de Athena', value: a?.summary.total ?? '—' }, { label: 'Rojas', value: a?.summary.rojo ?? '—' }, { label: 'Amarillas', value: a?.summary.amarillo ?? '—' }, { label: 'Por revisar', value: a?.summary.pending ?? '—' }]}
+        subtitle="Revisa las ventas que registró Athena y señala las que parecen repetidas o raras. Rojo: un vendedor ya la había cerrado o subido. Amarillo: conviene abrir el chat. Las que marques como repetidas dejan de contar como venta de Athena."
+        kpis={[{ label: 'Ventas de Athena', value: a?.summary.total ?? '—' }, { label: 'Rojas', value: a?.summary.rojo ?? '—' }, { label: 'Amarillas', value: a?.summary.amarillo ?? '—' }, { label: 'Por revisar', value: a?.summary.pending ?? '—' }, { label: 'Repetidas (no cuentan)', value: a?.summary.repeated ?? '—' }]}
       />
       <ErrorNote error={error ?? data.error} />
       {sheetProblems.length > 0 && (
