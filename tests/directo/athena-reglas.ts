@@ -1,5 +1,5 @@
 // Athena · frenos que no dependen de la IA: no pasar un chat solo por un color y repasar las tallas de un pedido.
-const { onlyColorDoubt, sizesIn, sizesNotSaid, SELLER_CLOSED } = await import('../../apps/server/src/athena/engine.ts');
+const { onlyColorDoubt, sizesIn, sizesNotSaid, SELLER_CLOSED, promisesAnswer, isCaseReason } = await import('../../apps/server/src/athena/engine.ts');
 let f = 0; const check = (n: string, c: boolean, x: unknown = '') => { console.log(`${c ? 'OK  ' : 'FAIL'} ${n} ${c ? '' : JSON.stringify(x).slice(0, 400)}`); if (!c) f++; };
 
 // Motivos reales con los que Athena pasaba chats justo después de la bienvenida.
@@ -22,6 +22,13 @@ check('entiende las tallas dichas con palabras', sizesNotSaid(['m', 'l', '40'], 
 check('y no confunde la L de otra palabra', JSON.stringify(sizesNotSaid(['l'], 'la quiero lila')) === JSON.stringify(['l']));
 
 check('reconoce la confirmación del vendedor', SELLER_CLOSED.test('✨ Confirmación de tu pedido ✨') && SELLER_CLOSED.test('¡Gracias por tu compra!') && !SELLER_CLOSED.test('Hola, ¿qué talla usas?'));
+
+// Frases reales con las que Athena dejó a un cliente esperando sin pasar el chat.
+check('«dame un momentico y ya te confirmo» es dejar al cliente esperando a una persona', promisesAnswer('Dame un momentico y ya te confirmo 😊') && promisesAnswer('Ya le confirmo tu consulta, dame un momento 😊') && promisesAnswer('Disculpa la demora, ya te escribe una persona del equipo para revisar tu caso 🙏') && promisesAnswer('Lamento la molestia 🙏 Ya le confirmo a alguien del equipo para que te ayude'));
+check('una respuesta de venta normal no lo es', !promisesAnswer('Hola 😊 ¿En qué te puedo ayudar?') && !promisesAnswer('Claro, el envío a Medellín vale $12.000 y te llega en 2 a 4 días. ¿Qué talla usas?') && !promisesAnswer('¡Listo! Tu pedido quedó registrado: 5 camisetas talla M. Total a pagar al recibir: $99.900'));
+check('ni el resumen largo de un pedido, aunque traiga la frase', !promisesAnswer(`Ya te confirmo tu pedido ✨ ${'5 camisetas básicas talla M, colores surtidos. '.repeat(6)}`));
+check('una queja o una novedad de un pedido ya hecho es un caso para una persona', isCaseReason('El cliente dice que le mandaron la talla equivocada. Es un reclamo por un pedido anterior') && isCaseReason('Cliente que ya compró escribe por su pedido: dice que aún no le ha llegado') && isCaseReason('El cliente está molesto y pide un reembolso de su dinero'));
+check('una venta por cerrar no', !isCaseReason('El cliente quiere pagar por transferencia') && !isCaseReason('El cliente pide una persona') && !isCaseReason('Pedido listo para crear: los datos están en la conversación'));
 
 console.log(f ? `\n${f} FALLARON` : '\nTODO OK');
 process.exit(f ? 1 : 0);

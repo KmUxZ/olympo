@@ -87,6 +87,7 @@ createServer((req, res) => {
     const out = /^s[ií]$/i.test(said.trim()) ? tool('crear_pedido', {})
       : /nota interna/i.test(said) ? msg([{ type: 'text', text: '<bienvenida producto="Camisetas Básicas">\nHola, bienvenido 😊\n¿En qué ciudad te ubicas? 📍\n</bienvenida>\n\n---\n\nNota para el equipo: por error llamé a pasar_a_humano con un motivo inválido, así que la conversación quedó transferida.' }], 'end_turn')
       : /sin motivo/i.test(said) ? tool('pasar_a_humano', { motivo: ' - ' })
+      : /momentico/i.test(said) ? msg([{ type: 'text', text: 'Dame un momentico y ya te confirmo 😊' }], 'end_turn')
       : /asesor/i.test(said) ? tool('pasar_a_humano', { motivo: 'El cliente pide una persona' })
       : /fotos/i.test(said) ? tool('enviar_fotos', { producto: 'Camisetas Básicas' })
       : /pedido para (bogot|medell)/i.test(said) ? tool('guardar_datos', { nombre: 'Ana Ruiz', productos: '5 camisetas', total: 99900, categoria: 'camisetas basicas', entrega: 'domicilio', ciudad: /bogot/i.test(said) ? 'Bogotá' : 'Medellín', direccion: 'carrera 15 # 20-19', barrio: 'Centro' })
@@ -249,6 +250,27 @@ check('lo que escribe una persona desde OLYMPO sale por WhatsApp', r.status === 
 await poll();
 d = await conv(c2.id);
 check('y su eco no se duplica en la conversación', d.messages.filter((m) => m.body === 'Hola, soy Greycel, ya te atiendo').length === 1, d.messages.map((m) => [m.role, m.body]));
+
+// ── Una queja: un solo mensaje y pasa a una persona ──
+{
+  const CN = `${PAGE}_573001117788`;
+  write(CN, 'me llegó mal el pedido, un momentico', null);
+  await poll();
+  const cn = await byPhone('3001117788', 'persona');
+  let dn = cn ? await conv(cn.id) : { messages: [] };
+  check('si Athena le dice al cliente que ya le confirma y no pasó el chat, el chat se pasa solo a una persona', Boolean(cn) && cn.attention === true && sentTo(CN).length === 1 && sentTo(CN)[0].message.startsWith('Dame un momentico') && dn.messages.some((m) => m.role === 'sistema' && m.body.includes('Athena le dijo al cliente que ya le confirmaba')), [cn?.status, sentTo(CN), dn.messages.map((m) => [m.role, m.body])]);
+  write(CN, 'sigo esperando un momentico', null);
+  await poll();
+  check('y ahí ya no le vuelve a responder', sentTo(CN).length === 1, sentTo(CN));
+  if (cn) {
+    r = await call('POST', `/api/athena/conversations/${cn.id}/takeover`, sup, { human: false });
+    await poll();
+    write(CN, 'otro momentico, nadie me responde', null);
+    await poll();
+    dn = await conv(cn.id);
+    check('si vuelve a manos de Athena y nadie del equipo le ha escrito, lo pasa otra vez sin repetirle el mismo mensaje', r.status === 200 && dn.conversation.status === 'humano' && sentTo(CN).length === 1 && dn.messages.some((m) => m.role === 'sistema' && m.body.includes('no le repitió')), [r.status, dn.conversation.status, sentTo(CN), dn.messages.map((m) => [m.role, m.body])]);
+  }
+}
 
 // ── Un cliente antiguo vuelve a escribir ──
 const CV = `${PAGE}_573001119900`;

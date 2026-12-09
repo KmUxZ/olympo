@@ -785,6 +785,42 @@ export function shadowReply(companyId: string, conversationId: string, at: Date)
   });
 }
 
+/**
+ * ¿La respuesta le dice al cliente que espere a que le confirmen? («Dame un momentico y ya te confirmo», «ya te escribe
+ * una persona del equipo»…). Es la frase con la que Athena deja un chat para una persona, así que solo vale en frases cortas.
+ */
+export function promisesAnswer(reply: string): boolean {
+  const t = reply.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  if (t.length > 220) return false;
+  return /\b(dame|deme|regalame|permiteme|esperame|espera) un (momentico|momentito|momento|segundo|segundito|minuto|minutico)\b|\bya (te|le|les) (confirmo|confirmamos|confirman|averiguo|reviso|revisamos|verifico|escribe|escriben|atiende|atienden|estan atendiendo|ayudan)\b|\bya le (confirmo|escribo|aviso) a (alguien|una|un|la)\b|\b(alguien|una persona|una companera|un companero|un asesor|una asesora) del equipo\b|\ben un momento (te|le) (confirm|escrib|respond|atiend)/.test(t);
+}
+
+/**
+ * Cierra el turno de un chat en vivo antes de enviarle la respuesta al cliente. Devuelve lo que sí se le manda.
+ * - Si Athena le dijo al cliente que ya le confirmaba y no pasó el chat, se pasa aquí: si no, el cliente se queda esperando
+ *   y Athena le sigue contestando lo mismo.
+ * - Si el chat se pasó en este turno y lo último que el cliente tiene de la tienda ya era ese aviso (nadie del equipo le
+ *   ha escrito desde entonces), no se le repite: se pasa en silencio.
+ */
+async function settleHandoff(c: Conversation, reply: string, wasBot: boolean, hadOrder: string, waiting: boolean): Promise<string> {
+  if (!reply || c.is_shadow) return reply;
+  if (c.status === 'bot' && c.order_code === hadOrder && promisesAnswer(reply)) {
+    const last = (await db.query<{ body: string }>(`SELECT body FROM athena_messages WHERE conversation_id = $1 AND role = 'cliente' ORDER BY created_at DESC, id DESC LIMIT 1`, [c.id])).rows[0]?.body ?? '';
+    await handoff(c, `Athena le dijo al cliente que ya le confirmaba. Lo último que escribió: «${last.replace(/\s+/g, ' ').slice(0, 120)}»`);
+  }
+  if (wasBot && c.status === 'humano' && waiting) {
+    await addMessage(c, 'sistema', 'Athena no le repitió al cliente que ya le confirman: ese aviso ya lo tenía y sigue esperando a una persona.');
+    return '';
+  }
+  return reply;
+}
+
+/** ¿Lo último que el cliente tiene de la tienda es el aviso de que ya le confirman, sin que nadie del equipo le haya escrito después? */
+async function waitingForPerson(c: Conversation): Promise<boolean> {
+  const last = (await db.query<{ role: string; body: string }>(`SELECT role, body FROM athena_messages WHERE conversation_id = $1 AND role IN ('athena', 'persona') AND created_at > now() - interval '3 days' ORDER BY created_at DESC, id DESC LIMIT 1`, [c.id])).rows[0];
+  return last?.role === 'athena' && promisesAnswer(last.body);
+}
+
 /** Línea del estado que le dice a Athena que este cliente ya compró antes de esta conversación. */
 function boughtState(c: Conversation): string {
   if (!c.prior_sale_at || c.order_code) return '';
@@ -841,10 +877,13 @@ export function liveReply(companyId: string, conversationId: string, at: Date): 
       try {
         const asked = Date.now();
         const use = await modelFor(c, model, boost, history);
+        const hadOrder = c.order_code;
+        const waiting = await waitingForPerson(c);
         const out = await askAI(companyId, k, use.model, history, state, tools, await catalogRefs(companyId, history, c.line_id));
         aiMs = Date.now() - asked;
-        reply = out.reply;
+        reply = await settleHandoff(c, out.reply, true, hadOrder, waiting);
         if (reply) await addMessage(c, 'athena', reply, k.assistantName, { mode: 'ia', turn, ...usageMeta(out.usage, use.model), ...use.meta });
+        else if (out.reply) await recordSpend(companyId, 'sin_respuesta', use.model, out.usage); // se pasó en silencio: el gasto se cuenta igual
         else await addMessage(c, 'sistema', 'Athena no escribió respuesta en este turno.', '', { turn });
       } catch (err) {
         // Si Athena falla no se le inventa nada al cliente: la conversación pasa a una persona.
@@ -985,4 +1024,10 @@ export function instruct(companyId: string, conversationId: string, instruction:
       await db.query(`UPDATE athena_conversations SET reply_lock = NULL WHERE id = $1`, [c.id]);
     }
   });
+}
+
+/** ¿El motivo con el que Athena pasó un chat es una queja o una novedad de un pedido ya hecho (y no una venta por cerrar)? */
+export function isCaseReason(reason: string): boolean {
+  const t = reason.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
+  return /(reclam|queja|molest|reembols|devoluc|devolver|garantia|estafa|equivocad|incomplet|danad|no (le|me) ha llegado|no ha (llegado|recibido)|sin recibir|ya compro|pedido (anterior|ya)|por su pedido|estado de(l| su) (envio|pedido)|cancelar)/.test(t);
 }

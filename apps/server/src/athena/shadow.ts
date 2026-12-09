@@ -887,6 +887,16 @@ async function sweepChat(s: ShadowRow, ch: pancake.Channel, externalId: string, 
   if (conv?.reply_lock && new Date(conv.reply_lock).getTime() > Date.now()) return 'nada';
   // Athena lo dejó para una persona por un motivo (pidió un asesor, un reclamo, un fallo): no lo retoma sola.
   if (conv?.status === 'humano' && conv.handoff_reason) return 'persona';
+  // Athena ya pasó este chat por una queja o una novedad de un pedido en estos días: aunque después lo hayan cerrado o
+  // devuelto, lo que el cliente escriba ahora es de ese mismo caso. No lo retoma ni le repite que ya le confirman.
+  if (conv && !conv.is_shadow && conv.status !== 'bot') {
+    const passed = (await db.query<{ body: string }>(`SELECT body FROM athena_messages WHERE conversation_id = $1 AND role = 'sistema' AND body LIKE 'Athena pasó la conversación a una persona:%' AND created_at > now() - interval '3 days' ORDER BY created_at DESC, id DESC LIMIT 1`, [conv.id])).rows[0];
+    const reason = passed?.body.slice(passed.body.indexOf(':') + 1).trim() ?? '';
+    if (reason && engine.isCaseReason(reason)) {
+      await db.query(`UPDATE athena_conversations SET status = 'humano', attention = true, handoff_reason = $2 WHERE id = $1 AND status <> 'humano'`, [conv.id, reason.slice(0, 300)]);
+      return 'persona';
+    }
+  }
   if (await hermesOwns(s, externalId)) return 'nada';
   if (s.only_products?.length) {
     // Línea que solo atiende ciertos productos: el chat tiene que haber llegado por el anuncio de uno de ellos.
