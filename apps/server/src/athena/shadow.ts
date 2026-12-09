@@ -24,6 +24,8 @@ const MAX_TURNS_PER_RUN = 3;
  * desde el último mensaje del cliente, WhatsApp ya no deja escribirle libremente.
  */
 export const SWEEP_LOOKBACK_MS = 23 * 60 * 60_000;
+/** Días en que un chat donde un vendedor cerró la venta no entra al barrido. */
+const SELLER_CLOSED_DAYS = 3;
 /** El barrido solo toma chats en los que el cliente lleva al menos este rato esperando: si escribió hace nada, la vendedora aún puede responder. */
 const sweepMinWaitMs = () => Math.max(0, Number(process.env.ATHENA_SWEEP_MIN_WAIT_MS ?? 30 * 60_000) || 0);
 
@@ -855,6 +857,8 @@ async function sweepChat(s: ShadowRow, ch: pancake.Channel, externalId: string, 
     const known = tags ?? (await pancake.conversationTags(ch, externalId, last.at!)) ?? [];
     if (known.some((t) => ` ${plainTag(t)} `.includes(` ${want} `))) return 'nada';
   }
+  // Un vendedor ya le cerró la venta en estos días («Confirmación de tu pedido»…): el «ok, gracias» del cliente no es un chat sin atender.
+  if (dated.some((m) => m.sender === 'equipo' && m.human && m.at && Date.now() - m.at.getTime() < SELLER_CLOSED_DAYS * 86_400_000 && engine.SELLER_CLOSED.test(m.text ?? ''))) return 'nada';
   const conv = (await db.query<engine.Conversation & { reply_lock: Date | null; handoff_reason: string }>(`SELECT * FROM athena_conversations WHERE company_id = $1 AND external_id = $2`, [s.company_id, externalId])).rows[0];
   if (conv?.quiet_at) return 'nada';
   // Athena ya lo está respondiendo ahora mismo.

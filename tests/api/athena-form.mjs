@@ -297,6 +297,18 @@ await say('3007779001', 'sí');
 d = await conv(s.conversationId);
 check('después de que una persona lo revisa y lo devuelve, Athena sí lo registra', posts.length === yaEnviadas + 1 && d.conversation.orderCode === 'FORMULARIO', [posts.length, yaEnviadas, d.conversation, d.messages.slice(-3)]);
 
+// ── Si una persona del equipo ya le confirmó el pedido al cliente en el chat, Athena no lo registra otra vez ──
+yaEnviadas = posts.length;
+s = await say('3007779005', 'quiero dos buzos para cartagena');
+await call('POST', `/api/athena/conversations/${s.conversationId}/message`, sup, { body: '✨ Confirmación de tu pedido ✨ Producto: 2 Buzos. Valor: $97.800. Pago contra entrega' });
+await call('POST', `/api/athena/conversations/${s.conversationId}/takeover`, sup, { human: false });
+await say('3007779005', 'sí');
+d = await conv(s.conversationId);
+check('no registra una venta que una persona ya le había confirmado al cliente', posts.length === yaEnviadas && d.conversation.orderCode === '' && d.messages.some((m) => m.role === 'sistema' && m.body.startsWith('Athena no registró la venta: una persona del equipo ya le había confirmado este pedido')), d.messages.slice(-5).map((m) => `${m.role}: ${m.body.slice(0, 110)}`));
+await say('3007779005', 'sí');
+d = await conv(s.conversationId);
+check('y si insiste, tampoco; la nota queda una sola vez', posts.length === yaEnviadas && d.messages.filter((m) => m.role === 'sistema' && m.body.startsWith('Athena no registró la venta')).length === 1, d.messages.slice(-4));
+
 // ── Volver a Hermes ──
 await call('PUT', '/api/athena/settings', adm, { ...settings, orderDestination: 'hermes' });
 r = await call('GET', '/api/athena/settings', adm);

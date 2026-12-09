@@ -89,6 +89,8 @@ write(C, 'Hola, info', null, ago(200)); write(C, 'Claro, ¿qué talla?', 'Caroli
 write(D, 'Hola, tienen tallas grandes?', null, ago(25 * 60));
 write(E, 'Ya me llegó, gracias', null, ago(120)); tagsOf[E] = [{ id: 7, text: 'venta' }];
 write(F, 'Hola', null, ago(250)); write(F, 'quiero hablar con un asesor', null, ago(240));
+const G = `${PAGE}_573002220007`; // la vendedora ya le cerró la venta y el cliente solo respondió «ok, gracias»
+write(G, 'Quiero 5 camisetas', null, ago(200)); write(G, '✨ Confirmación de tu pedido ✨ Producto: 5 Camisetas básicas. Valor: $99.900. Pago contra entrega', 'Carolina', ago(180)); write(G, 'Okey gracias', null, ago(170));
 
 // ── La línea en vivo, con la etiqueta de venta ──
 let r = await call('POST', '/api/athena/lines', adm, { name: 'Turnos', pageId: PAGE, token: TOKEN, enabled: true, liveEnabled: true, quietTag: 'venta' });
@@ -125,6 +127,7 @@ check('retoma el chat que llevaba horas esperando y le responde por WhatsApp', s
 check('y le pide a la IA que se disculpe por la demora', /disculpa breve por la demora/.test(askedAbout('trabajan en Cali')), askedAbout('trabajan en Cali').slice(0, 600));
 check('lee lo que habló la vendedora para seguir el hilo', askedAbout('trabajan en Cali').includes('Valen $39.900'));
 check('no toca el que lleva pocos minutos, el que respondió la vendedora, el de más de un día ni el de la etiqueta de venta', !sentTo(B).length && !sentTo(C).length && !sentTo(D).length && !sentTo(E).length, sent.map((s) => s.conv));
+check('ni el chat donde la vendedora ya le había confirmado el pedido al cliente', !sentTo(G).length, sentTo(G));
 check('ni el que Athena dejó para una persona', sentTo(F).length === fSent && (await conv(fConv.id)).conversation?.status === 'humano');
 check('cuenta lo que hizo', r.json.taken === 1 && /retomó 1 chat/.test(r.json.status) && /1 esperan? a una persona/.test(r.json.status), r.json);
 const a = (await inbox()).find((c) => c.phone.endsWith('3002220001'));

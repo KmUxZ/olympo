@@ -100,6 +100,12 @@ export const isBogota = (city: string) => /\bbogota\b/.test(city.toLowerCase().n
 
 /** Veces seguidas que guardar_datos devolvió que algo falta o está mal, por conversación. Se olvida al reiniciar. */
 const dataTrouble = new Map<string, number>();
+/**
+ * Frases con las que un vendedor le cierra la venta al cliente («Confirmación de tu pedido», «Gracias por tu compra»…).
+ * Un chat donde una persona ya escribió eso tiene su venta hecha: Athena no la registra otra vez ni lo retoma en el barrido.
+ */
+export const SELLER_CLOSED = /confirmaci[oó]n de (tu|su|el) pedido|gracias por (tu|su) compra|(tu|su|el) pedido (ya )?(qued[oó]|queda|fue|est[aá]) (registrado|agendado|confirmado|montado|despachado)/i;
+
 /** Veces que Athena quiso pasar a una persona un pedido que ella misma puede registrar, por conversación. */
 const orderHandoffs = new Map<string, number>();
 
@@ -441,6 +447,22 @@ function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: n
           c.order_code = /^Athena creó el pedido (\S+) en Hermes/.exec(recent.body)?.[1] ?? 'FORMULARIO';
           await db.query(`UPDATE athena_conversations SET order_code = $2 WHERE id = $1 AND order_code = ''`, [c.id, c.order_code]);
           return 'Esta venta ya quedó registrada hace un rato en esta conversación: no se registra otra vez. No le vuelvas a confirmar el pedido al cliente. Si quiere agregar o cambiar algo, usa pasar_a_humano con el motivo «Cambio en una venta ya registrada» y lo que pide.';
+        }
+      }
+      // Si un vendedor ya le confirmó el pedido al cliente en este chat, la venta ya está hecha: no se registra de nuevo.
+      if (!c.is_test && !c.is_shadow) {
+        const byPerson = (await db.query<{ body: string; created_at: Date }>(
+          `SELECT body, created_at FROM athena_messages WHERE conversation_id = $1 AND role = 'persona' AND created_at > now() - interval '7 days' ORDER BY created_at DESC LIMIT 300`,
+          [c.id],
+        )).rows.find((m) => SELLER_CLOSED.test(m.body));
+        if (byPerson) {
+          const note = 'Athena no registró la venta: una persona del equipo ya le había confirmado este pedido al cliente';
+          const noted = (await db.query(`SELECT 1 FROM athena_messages WHERE conversation_id = $1 AND role = 'sistema' AND body LIKE $2 LIMIT 1`, [c.id, `${note}%`])).rows.length > 0;
+          if (!noted) {
+            const hours = Math.max(1, Math.round((Date.now() - new Date(byPerson.created_at).getTime()) / 3_600_000));
+            await addMessage(c, 'sistema', `${note} en este chat (hace ${hours} h). Si es una compra nueva, regístrala a mano.`);
+          }
+          return 'No se registró: una persona del equipo ya le confirmó este pedido al cliente en esta conversación, así que la venta ya está hecha. No lo registres, no le pidas datos y no le mandes otro resumen ni otra confirmación. Responde solo lo que el cliente escribió, en una frase. Si quiere cambiar algo del pedido o hacer otra compra distinta, usa pasar_a_humano con el motivo y lo que pide.';
         }
       }
       const d = c.draft;
