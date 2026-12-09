@@ -539,7 +539,7 @@ export function athenaRoutes(app: FastifyInstance): void {
     token: z.string().trim().min(10).max(500).optional(),
     /** Leer la línea (modo sombra). */
     enabled: z.boolean().optional(),
-    dailyLimit: z.number().int().min(1).max(500).optional(),
+    dailyLimit: z.number().int().min(1).max(5000).optional(),
     /** Responderles de verdad a los clientes. */
     liveEnabled: z.boolean().optional(),
     from: hhmm.optional(),
@@ -682,7 +682,7 @@ export function athenaRoutes(app: FastifyInstance): void {
 
   /** Conecta la página (solo lectura) y enciende o apaga la sombra. */
   app.put('/api/athena/shadow', guard('admin'), async (req) => {
-    const b = parse(z.object({ pageId: z.string().trim().min(3).max(80), token: z.string().trim().min(10).max(500).optional(), enabled: z.boolean(), dailyLimit: z.number().int().min(1).max(500).default(50) }), req.body);
+    const b = parse(z.object({ pageId: z.string().trim().min(3).max(80), token: z.string().trim().min(10).max(500).optional(), enabled: z.boolean(), dailyLimit: z.number().int().min(1).max(5000).default(50) }), req.body);
     const first = await firstLineId(req.ctx.companyId);
     // Apagar la sombra apaga también el en vivo: sin lectura no hay a quién responder.
     await saveLine(req.ctx, first, { ...b, ...(first ? {} : { name: 'Línea principal' }), ...(b.enabled ? {} : { liveEnabled: false }) });

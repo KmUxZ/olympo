@@ -332,7 +332,7 @@ function LineCard({ line, problem, canEdit, pages, products, open, onChanged, on
             <Field label="Barrido de chats sin responder" hint="Horas en que Athena retoma los chats donde el cliente lleva más de 30 minutos esperando y nadie le contestó (hasta 23 horas atrás). Ej.: 06:00, 10:00, 14:00, 18:00, 22:00. Vacío = sin barrido.">
               <input value={f.sweep} maxLength={120} placeholder="06:00, 10:00, 14:00" style={{ width: 260 }} onChange={(e) => set('sweep', e.target.value)} />
             </Field>
-            <Field label="Chats nuevos por día" hint="Tope para controlar el gasto."><input type="number" min={1} max={500} style={{ width: 120 }} value={f.dailyLimit} onChange={(e) => set('dailyLimit', Math.max(1, Math.min(500, Math.round(Number(e.target.value) || 1))))} /></Field>
+            <Field label="Chats nuevos por día" hint="Tope para controlar el gasto."><input type="number" min={1} max={5000} style={{ width: 120 }} value={f.dailyLimit} onChange={(e) => set('dailyLimit', Math.max(1, Math.min(500, Math.round(Number(e.target.value) || 1))))} /></Field>
           </div>
           <div className="field" role="group" aria-label="Páginas que atiende esta línea">
             <span>Páginas que atiende esta línea (opcional){f.formPages.length ? ` · ${f.formPages.length} marcada${f.formPages.length === 1 ? '' : 's'}` : ''}</span>
