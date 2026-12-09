@@ -84,6 +84,7 @@ NAV.athena = [
     items: [
       { label: 'Conversaciones', icon: 'message', to: '/athena/conversaciones', roles: ['admin', 'supervisor'], badge: 'athenaAttention' },
       { label: 'Catálogo y respuestas', icon: 'box', to: '/athena/catalogo', roles: ['admin', 'supervisor'] },
+      { label: 'Auditoría de ventas', icon: 'shield', to: '/athena/auditoria', roles: ['admin', 'supervisor'] },
       { label: 'Aprendizajes', icon: 'star', to: '/athena/aprendizajes', roles: ['admin', 'supervisor'] },
       { label: 'Ajustes de Athena', icon: 'settings', to: '/athena/ajustes', roles: ['admin', 'supervisor'], badge: 'athenaWarnings' },
     ],

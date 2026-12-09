@@ -39,6 +39,7 @@ const AthenaChats = lazy(() => import('./pages/athena/Chats').then((m) => ({ def
 const AthenaCatalog = lazy(() => import('./pages/athena/Catalog').then((m) => ({ default: m.AthenaCatalog })));
 const AthenaSettings = lazy(() => import('./pages/athena/Settings').then((m) => ({ default: m.AthenaSettings })));
 const AthenaLearning = lazy(() => import('./pages/athena/Learning').then((m) => ({ default: m.AthenaLearning })));
+const AthenaAudit = lazy(() => import('./pages/athena/Audit').then((m) => ({ default: m.AthenaAudit })));
 const ZeusCustomers = lazy(() => import('./pages/zeus/Customers').then((m) => ({ default: m.ZeusCustomers })));
 const ZeusRepurchase = lazy(() => import('./pages/zeus/Repurchase').then((m) => ({ default: m.ZeusRepurchase })));
 const ZeusFollowups = lazy(() => import('./pages/zeus/Followups').then((m) => ({ default: m.ZeusFollowups })));
@@ -123,6 +124,7 @@ function App() {
             <Route path="/athena/conversaciones" element={<Only roles={['admin', 'supervisor']}><AthenaChats /></Only>} />
             <Route path="/athena/catalogo" element={<Only roles={['admin', 'supervisor']}><AthenaCatalog /></Only>} />
             <Route path="/athena/aprendizajes" element={<Only roles={['admin', 'supervisor']}><AthenaLearning /></Only>} />
+            <Route path="/athena/auditoria" element={<Only roles={['admin', 'supervisor']}><AthenaAudit /></Only>} />
             <Route path="/athena/ajustes" element={<Only roles={['admin', 'supervisor']}><AthenaSettings /></Only>} />
           </>
         )}

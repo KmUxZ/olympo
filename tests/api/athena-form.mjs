@@ -329,6 +329,34 @@ await say('3007779102', 'sí');
 d = await conv(s.conversationId);
 check('y después del repaso sí registra la venta', posts.length === yaEnviadas + 1 && d.conversation.orderCode === 'FORMULARIO', [posts.length, yaEnviadas, lastBot(d)]);
 
+// ── Auditor de ventas: señala las ventas de Athena que un vendedor también subió a la hoja ──
+officeSheetDown = false;
+// Un vendedor sube ahora mismo a la hoja un pedido de un cliente al que Athena ya le registró la venta.
+const co = new Date(Date.now() - 5 * 3_600_000);
+extraRows = `"${co.getUTCDate()}/${co.getUTCMonth() + 1}/${co.getUTCFullYear()} ${co.getUTCHours()}:${String(co.getUTCMinutes()).padStart(2, '0')}:${String(co.getUTCSeconds()).padStart(2, '0')}","Carolina","tienda 35","3007770005","","97800"
+`;
+r = await call('GET', '/api/athena/audit?days=2', sup);
+let au = r.json;
+const first = au.sales?.find((x) => x.phone.endsWith('3007770005'));
+check('el auditor lista las ventas que registró Athena y lee las dos hojas', r.status === 200 && au.summary.total === au.sales.length && au.sales.length >= 2 && au.sheets.home === 'ok' && au.sheets.office === 'ok' && au.byDay.length >= 1 && au.byDay.reduce((n, x) => n + x.total, 0) === au.sales.length, [au.sheets, au.sales.map((x) => [x.phone, x.level, x.flags.map((y) => y.code).join('+')])]);
+check('marca en rojo la venta cuyo celular tiene otro pedido de un vendedor en la hoja', first?.level === 'rojo' && first.flags.some((x) => x.code === 'ya_en_hoja' && x.level === 'rojo' && /Carolina/.test(x.text) && /País y Bogotá/.test(x.text) && /\$\s?97\.800/.test(x.text)), first);
+check('y no marca así las ventas de otros celulares que no están repetidos', au.sales.some((x) => !x.flags.some((y) => y.code === 'ya_en_hoja')) && au.summary.rojo + au.summary.amarillo + au.summary.ok === au.summary.total, au.sales.map((x) => [x.phone, x.level, x.flags.map((y) => y.code)]));
+const pendientes = au.summary.pending;
+r = await call('PUT', `/api/athena/audit/${first.id}`, sup, { verdict: 'repetida' });
+au = (await call('GET', '/api/athena/audit?days=2', sup)).json;
+check('quien revisa deja dicho que es repetida y sale de las pendientes', r.status === 200 && au.sales.find((x) => x.id === first.id)?.verdict === 'repetida' && au.sales.find((x) => x.id === first.id)?.reviewedBy === 'Supervisora Demo' && au.summary.pending === pendientes - 1, [r.json, au.summary, pendientes]);
+await call('PUT', `/api/athena/audit/${first.id}`, sup, { verdict: '' });
+au = (await call('GET', '/api/athena/audit?days=2', sup)).json;
+check('la revisión se puede quitar', au.sales.find((x) => x.id === first.id)?.verdict === '' && au.summary.pending === pendientes, au.summary);
+check('una venta que no existe no se puede revisar', (await call('PUT', '/api/athena/audit/00000000-0000-4000-8000-000000000000', sup, { verdict: 'ok' })).status === 404);
+check('un veredicto inventado no se acepta', (await call('PUT', `/api/athena/audit/${first.id}`, sup, { verdict: 'tal vez' })).status === 400);
+check('la vendedora no ve el auditor', (await call('GET', '/api/athena/audit', await login('vendedora1'))).status === 403);
+// Con la hoja caída el auditor sigue mostrando las ventas, avisa que no la pudo leer y no inventa repetidos.
+sheetDown = true;
+au = (await call('GET', '/api/athena/audit?days=3', sup)).json;
+check('si la hoja no se puede leer lo dice y no marca repetidos por hoja', au.sheets.home === 'no_legible' && au.sales.length >= 2 && !au.sales.some((x) => x.flags.some((y) => y.code === 'ya_en_hoja')) && au.sales.every((x) => x.inSheet === null), [au.sheets, au.summary]);
+sheetDown = false;
+
 // ── Volver a Hermes ──
 await call('PUT', '/api/athena/settings', adm, { ...settings, orderDestination: 'hermes' });
 r = await call('GET', '/api/athena/settings', adm);

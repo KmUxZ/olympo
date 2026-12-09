@@ -40,7 +40,8 @@ const initials = (name: string) => name.split(/\s+/).filter(Boolean).slice(0, 2)
 export function AthenaChats() {
   const { me } = useAuth();
   const [view, setView] = useState('');
-  const [search, setSearch] = useState('');
+  // Desde Auditoría se llega con el celular en el enlace: la bandeja abre ya filtrada por ese cliente.
+  const [search, setSearch] = useState(() => new URLSearchParams(window.location.search).get('q') ?? '');
   // Las líneas escogidas se recuerdan en este computador: al volver a la bandeja siguen las mismas.
   const [picked, setPicked] = useState<string[]>(() => { try { const v = JSON.parse(localStorage.getItem(LINES_KEY) ?? '[]'); return Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []; } catch { return []; } });
   useEffect(() => { try { localStorage.setItem(LINES_KEY, JSON.stringify(picked)); } catch { /* sin almacenamiento */ } }, [picked]);

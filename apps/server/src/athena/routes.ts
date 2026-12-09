@@ -15,6 +15,7 @@ import { healthOf, speedOf } from './health.ts';
 import * as alerts from './alerts.ts';
 import * as followups from './followups.ts';
 import * as learning from './learning.ts';
+import { auditSales, reviewSale } from './audit.ts';
 import * as pancake from '../hermes/pancake.ts';
 import { assignAd } from './ads.ts';
 import * as metaAds from './meta-ads.ts';
@@ -432,6 +433,20 @@ export function athenaRoutes(app: FastifyInstance): void {
       },
       messages: messages.rows,
     };
+  });
+
+  // ───────── Auditor de ventas ─────────
+  /** Las ventas que Athena registró en los últimos días, con las señales de las que hay que revisar. */
+  app.get('/api/athena/audit', guard('admin', 'supervisor'), async (req) => {
+    const q = parse(z.object({ days: z.coerce.number().int().min(1).max(14).default(2) }), req.query);
+    return auditSales(req.ctx.companyId, q.days);
+  });
+  /** Quien revisa deja dicho si la venta está bien o es repetida. */
+  app.put('/api/athena/audit/:id', guard('admin', 'supervisor'), async (req) => {
+    const { id } = parse(idParam, req.params);
+    const b = parse(z.object({ verdict: z.enum(['', 'ok', 'repetida']) }), req.body);
+    if (!(await reviewSale(req.ctx.companyId, id, b.verdict, req.ctx.name))) throw notFound('Venta no encontrada.');
+    return { ok: true };
   });
 
   // ───────── Salud: gasto de la IA y líneas caídas ─────────
