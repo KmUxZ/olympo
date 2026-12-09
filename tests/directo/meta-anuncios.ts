@@ -1,6 +1,6 @@
 // Lectura de anuncios de Meta: a dónde lleva el enlace corto, cómo se cruza con el anuncio y cómo se lee la respuesta de la IA.
 // Los números son los de anuncios reales (solo números de publicaciones, sin datos de clientes).
-const { storyFromUrl, closestStory } = await import('../../apps/server/src/athena/meta-ads.ts');
+const { storyFromUrl, closestStory, igCodeOf } = await import('../../apps/server/src/athena/meta-ads.ts');
 const { parseAdMatch } = await import('../../apps/server/src/athena/brain.ts');
 let f = 0; const check = (n: string, c: boolean, x: unknown = '') => { console.log(`${c ? 'OK  ' : 'FAIL'} ${n} ${c ? '' : JSON.stringify(x).slice(0, 400)}`); if (!c) f++; };
 
@@ -18,6 +18,8 @@ check('un reel: solo el número del video, sin página', s?.pageId === '' && s.s
 s = storyFromUrl('https://www.facebook.com/watch/?v=1154741510778127');
 check('un video suelto (watch?v=)', s?.pageId === '' && s.storyId === '1154741510778127', s);
 check('una dirección que no es de una publicación no se toma', storyFromUrl('https://www.facebook.com/login/') === null && storyFromUrl('no es una dirección') === null);
+
+check('el código de una publicación de Instagram, con o sin la cuenta delante, y de un reel', igCodeOf('instagram.com/p/DfxIfZpsTTP') === 'DfxIfZpsTTP' && igCodeOf('https://www.instagram.com/tienda.co/p/Db8u0-VB_M/?x=1') === 'Db8u0-VB_M' && igCodeOf('https://www.instagram.com/reel/Cabc123/') === 'Cabc123' && igCodeOf('https://www.instagram.com/tienda.co/') === '' && igCodeOf('fb.me/abc') === '');
 
 // ── El anuncio que le corresponde ──
 // En los anuncios de Nacional, el número del anuncio en Meta es el del enlace más 6.000.000, con la misma terminación.

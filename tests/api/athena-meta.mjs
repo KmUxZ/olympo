@@ -19,16 +19,25 @@ const creatives = {
   111: [
     { id: 'c1', body: '🔥 Combo 12 bóxers + 12 medias gratis por $99.900', title: 'Chatea con nosotros', effective_object_story_id: 'P1_122150809407477746' },
     { id: 'c2', body: 'Polos del verde: 1 por $69.900, 2 por $89.900', title: 'Chatea con nosotros', effective_object_story_id: 'P2_122153628051477746' },
+    // Anuncio de Instagram: el cliente llega con el enlace de la publicación de Instagram, no con uno corto.
+    { id: 'c7', body: 'Bóxers en Instagram: 12 + 12 medias', title: '', effective_object_story_id: 'P1_122160000000111111', instagram_permalink_url: 'https://www.instagram.com/p/DfxIgPrueba_1/' },
     { id: 'c0', body: '', title: '', effective_object_story_id: 'P1_122100000000477746', object_story_spec: { page_id: 'P1', video_data: { message: 'Bóxers viejos' } } },
   ],
   222: [
-    { id: 'c3', body: 'Reloj inteligente resistente al agua a solo $79.900. 2 por $139.900', effective_object_story_id: 'P3_1154741510778127' },
-    { id: 'c5', body: 'Reloj inteligente: el más vendido, $79.900', effective_object_story_id: 'P3_1154741510778999' },
+    { id: 'c3', body: 'Reloj inteligente resistente al agua a solo $79.900. 2 por $139.900', effective_object_story_id: '30003_1154741510778127' },
+    { id: 'c5', body: 'Reloj inteligente: el más vendido, $79.900', effective_object_story_id: '30003_1154741510778999' },
     // Anuncio de video con varios textos: el texto no viene en «body» y el enlace lleva el número del video.
-    { id: 'c6', body: '', effective_object_story_id: 'P3_1167486115858509', object_story_spec: { page_id: 'P3', video_data: { video_id: '1148361861446988' } }, asset_feed_spec: { bodies: [{ text: 'Reloj inteligente sumergible, $79.900' }, { text: 'Otro texto' }], videos: [{ video_id: '1625567469091796' }] } },
+    { id: 'c6', body: '', effective_object_story_id: '30003_1167486115858509', object_story_spec: { page_id: '30003', video_data: { video_id: '1148361861446988' } }, asset_feed_spec: { bodies: [{ text: 'Reloj inteligente sumergible, $79.900' }, { text: 'Otro texto' }], videos: [{ video_id: '1625567469091796' }] } },
   ],
 };
-const pagesOf = { 111: [{ id: 'P1', name: 'King Boxer Oficial' }, { id: 'P2', name: 'Verdolaga Sport' }], 222: [{ id: 'P3', name: 'Gadgets Store' }] };
+// La cuenta 222 no entrega la lista de sus páginas: el nombre se le pregunta a Meta por el número de la página.
+const pagesOf = { 111: [{ id: 'P1', name: 'King Boxer Oficial' }, { id: 'P2', name: 'Verdolaga Sport' }] };
+const nodes = {
+  '/30003': { name: 'Gadgets Store' },
+  // Un código de publicación (pfbid…): Meta dice a qué publicación corresponde.
+  '/61500000000001_pfbid0CodigoBoxer': { id: 'P1_122150809407477746' },
+};
+const metaAsked = [];
 createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
   const reply = (status, json) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(json)); };
@@ -38,9 +47,10 @@ createServer((req, res) => {
   if (path === '/me') return reply(200, { id: '900', name: 'Dueño Prueba' });
   if (path === '/me/adaccounts') return reply(200, { data: [{ account_id: '111', id: 'act_111' }, { account_id: '222', id: 'act_222' }] });
   if (path === '/debug_token') return reply(200, { data: { expires_at: Math.floor(Date.now() / 1000) + 50 * 86400 } });
+  if (nodes[path]) { metaAsked.push(path); return reply(200, nodes[path]); }
   const m = /^\/act_(\d+)\/(adcreatives|promote_pages)$/.exec(path);
-  if (!m) return reply(404, { error: { message: 'no existe', code: 803 } });
-  if (m[2] === 'promote_pages') return reply(200, { data: pagesOf[m[1]] ?? [] });
+  if (!m) { metaAsked.push(path); return reply(404, { error: { message: 'no existe', code: 803 } }); }
+  if (m[2] === 'promote_pages') return pagesOf[m[1]] ? reply(200, { data: pagesOf[m[1]] }) : reply(400, { error: { message: 'sin permiso para las páginas', code: 100 } });
   // De a dos por página, para que se lea más de una.
   const all = creatives[m[1]] ?? [];
   const from = Number(url.searchParams.get('after') || 0);
@@ -57,6 +67,8 @@ const SHORT = {
   perdido1: 'https://www.facebook.com/story.php?story_fbid=pfbid0abcdef&id=61599999999999',
   reloj3: 'https://www.facebook.com/reel/1625567469091796/',
   reloj4: 'https://www.facebook.com/story.php?story_fbid=1148361861446988&id=61500000000003',
+  codigo1: 'https://www.facebook.com/61500000000001/posts/pfbid0CodigoBoxer/',
+  tarde1: 'https://www.facebook.com/story.php?story_fbid=122177000001333333&id=61594332388056',
   boxer2:'https://www.facebook.com/story.php?story_fbid=122150900001477746&id=61594332388056',
   // Enlaces de «Compartir» de Facebook: no son los del clic, pero llevan al video o a la publicación del anuncio.
   'share/v/videoreloj/': 'https://www.facebook.com/61500000000003/videos/1625567469091796/?rdid=abc&share_url=x',
@@ -100,7 +112,7 @@ createServer((req, res) => {
   });
 }).listen(4199, '127.0.0.1');
 const write = (conv, message, code) => {
-  (convs[conv] ??= []).unshift({ id: `m_${++seq}`, message, attachments: code ? [{ type: 'ad_click', url: `https://fb.me/${code}` }] : undefined, inserted_at: stamp(), from: { id: 'cliente', name: 'Cliente' } });
+  (convs[conv] ??= []).unshift({ id: `m_${++seq}`, message, attachments: code ? [{ type: 'ad_click', url: code.startsWith('http') ? code : `https://fb.me/${code}` }] : undefined, inserted_at: stamp(), from: { id: 'cliente', name: 'Cliente' } });
   updated[conv] = new Date();
 };
 
@@ -148,10 +160,10 @@ check('la descripción de un producto acepta hasta 4.000 letras', long.status < 
 const line = (await call('POST', '/api/athena/lines', adm, { name: 'Tienda', pageId: PG, token: TOKEN, adsOnly: true })).json;
 check('la línea queda leyendo anuncios', line.adsOnly === true, line);
 await wait(1100);
-const chats = { boxer1: '573001000001', polo1: '573001000002', reloj1: '573001000003', reloj2: '573001000004', perdido1: '573001000005', reloj3: '573001000006', reloj4: '573001000007' };
+const chats = { boxer1: '573001000001', polo1: '573001000002', reloj1: '573001000003', reloj2: '573001000004', perdido1: '573001000005', reloj3: '573001000006', reloj4: '573001000007', codigo1: '573001000010', tarde1: '573001000011', 'https://www.instagram.com/p/DfxIgPrueba_1/': '573001000012' };
 for (const [code, phone] of Object.entries(chats)) write(`${PG}_${phone}`, 'Hola, quiero información', code);
 await poll();
-check('sin Meta conectado, los anuncios quedan sin asignar y sin leer', (await ads()).length === 7 &&(await ads()).every((a) => !a.productId && !a.info), await ads());
+check('sin Meta conectado, los anuncios quedan sin asignar y sin leer', (await ads()).length === 10 &&(await ads()).every((a) => !a.productId && !a.info), await ads());
 
 // ── Conectar Meta ──
 let m = await meta();
@@ -163,7 +175,7 @@ r = await call('PUT', '/api/athena/meta', adm, { token: GOOD });
 check('con un permiso bueno queda conectado, con sus cuentas y la fecha en que vence, sin devolver el permiso', r.status === 200 && r.json.meta.connected && r.json.meta.accounts === 2 && r.json.meta.userName === 'Dueño Prueba' && r.json.meta.expiresAt && !JSON.stringify(r.json).includes(GOOD), r.json);
 check('al conectar, revisa de una vez los anuncios que estaban sin producto', await until(async () => { const x = await meta(); return !x.reviewing && /Revisados/.test(x.status); }), await meta());
 m = await meta();
-check('lee los anuncios de todas las cuentas, pasando de página', m.ads === 6, m);
+check('lee los anuncios de todas las cuentas, pasando de página', m.ads === 7, m);
 check('el permiso va en la cabecera, nunca en la dirección', leaked.length === 0, leaked);
 
 // ── Lo que decidió con cada anuncio ──
@@ -181,7 +193,16 @@ for (const code of ['reloj3', 'reloj4']) {
   a = await adOf(code);
   check(`un anuncio de video con varios textos se encuentra por el número del video (${code}) y se lee su texto`, a.productId === drafts[0]?.id && a.info.text.includes('sumergible') && a.info.pageName === 'Gadgets Store', a);
 }
+// ── Instagram, códigos de publicación y páginas sin lista ──
+a = (await ads()).find((x) => x.link === 'instagram.com/p/DfxIgPrueba_1');
+check('un anuncio de Instagram se encuentra por el código de su publicación y queda asignado', a?.productId === boxerId && a.info.decision === 'auto' && a.info.text.includes('Instagram'), a);
+a = await adOf('codigo1');
+check('un enlace que lleva a un código de publicación (pfbid) se le pregunta a Meta y queda asignado', a.productId === boxerId && a.info.decision === 'auto' && metaAsked.includes('/61500000000001_pfbid0CodigoBoxer'), [a, metaAsked]);
+check('si la cuenta no entrega sus páginas, el nombre se le pregunta a Meta por el número', metaAsked.includes('/30003') && (await adOf('reloj1')).info.pageName === 'Gadgets Store', metaAsked);
+a = await adOf('tarde1');
+check('un anuncio que todavía no está en Meta no se asigna: solo se sabe la página', !a.productId && a.info.status === 'sin_texto' && !a.info.text, a);
 a = await adOf('perdido1');
+check('al que lleva a un código que Meta no reconoce se le anota lo que Meta respondió, y se pregunta una sola vez', /Al preguntarle a Meta/.test(a.info.reason) && metaAsked.filter((x) => x.includes('pfbid0abcdef')).length === 2, [a.info.reason, metaAsked]);
 check('un anuncio que no aparece en Meta no se asigna solo', !a.productId && a.info && a.info.decision !== 'auto', a);
 
 // ── Buscar un anuncio con el enlace de «Compartir» de Facebook ──
@@ -218,6 +239,13 @@ const asked = seen.slice(before).find((b) => !b.system?.[0]?.text?.startsWith('O
 check('Athena busca el anuncio nuevo en Meta y, antes de responder, ya sabe que es del combo de bóxers', toC.length === 1 && JSON.stringify(asked ?? {}).includes('Producto del anuncio por el que llegó el cliente: Combo de bóxers'), [toC, JSON.stringify(asked ?? {}).slice(0, 300)]);
 check('y el anuncio queda asignado', (await adOf('boxer2'))?.productId === boxerId, await adOf('boxer2'));
 check('a la IA le llega el catálogo con los borradores marcados', matches.some((x) => x.includes('Reloj inteligente (borrador, aún no se vende)')), matches.at(-1));
+
+// ── Un anuncio que no se encontró se vuelve a buscar solo, pasado un rato ──
+creatives[111].unshift({ id: 'c8', body: 'Bóxers de temporada: combo 12 + 12', title: '', effective_object_story_id: 'P1_122177000007333333' });
+await wait(1500);
+write(`${PG}_573001000011`, 'sigo esperando', 'tarde1');
+await poll();
+check('el anuncio que no estaba en Meta se vuelve a buscar y queda asignado', await until(async () => (await adOf('tarde1'))?.productId === boxerId), await adOf('tarde1'));
 
 // ── Solo sugerir ──
 check('solo el administrador cambia si asigna solo', (await call('PATCH', '/api/athena/meta', sup, { autoAssign: false })).status === 403);

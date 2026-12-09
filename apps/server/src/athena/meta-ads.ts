@@ -134,7 +134,7 @@ async function isConnected(companyId: string): Promise<boolean> {
 // ───────── Lectura de los anuncios ─────────
 
 interface Creative {
-  id: string; body?: string; title?: string; video_id?: string; effective_object_story_id?: string; object_story_id?: string;
+  id: string; body?: string; title?: string; video_id?: string; effective_object_story_id?: string; object_story_id?: string; instagram_permalink_url?: string;
   object_story_spec?: { page_id?: string; link_data?: { message?: string; name?: string }; video_data?: { message?: string; title?: string; video_id?: string }; photo_data?: { caption?: string } };
   /** Anuncios con varios textos o videos, que Meta va rotando. */
   asset_feed_spec?: { bodies?: { text?: string }[]; titles?: { text?: string }[]; videos?: { video_id?: string }[] };
@@ -145,6 +145,37 @@ const textOf = (c: Creative) => (c.body || c.object_story_spec?.link_data?.messa
 const titleOf = (c: Creative) => (c.title || c.object_story_spec?.link_data?.name || c.object_story_spec?.video_data?.title || c.asset_feed_spec?.titles?.find((t) => t.text?.trim())?.text || '').trim();
 /** Los videos del anuncio: el enlace corto de un anuncio de video suele llevar el número del video. */
 const videosOf = (c: Creative) => [...new Set([c.video_id, c.object_story_spec?.video_data?.video_id, ...(c.asset_feed_spec?.videos ?? []).map((v) => v.video_id)].filter((v): v is string => Boolean(v && /^\d+$/.test(v))))].slice(0, 50);
+
+/** El código de una publicación de Instagram: «instagram.com/p/CÓDIGO», también con la cuenta delante o como reel. */
+export function igCodeOf(raw: string): string {
+  return /instagram\.com\/(?:[\w.]+\/)?(?:p|reel|reels|tv)\/([\w-]+)/i.exec(raw ?? '')?.[1] ?? '';
+}
+
+const CREATIVE_FIELDS = 'id,body,title,video_id,effective_object_story_id,object_story_id,object_story_spec,asset_feed_spec';
+
+/** Nombra las páginas de los anuncios que aún no tienen nombre, preguntándole a Meta una por una. Devuelve lo que quedó pendiente. */
+async function namePages(companyId: string, token: string): Promise<{ left: number; why: string }> {
+  const missing = (await db.query<{ page_id: string }>(
+    `SELECT DISTINCT c.page_id FROM athena_meta_creatives c
+      WHERE c.company_id = $1 AND c.page_id ~ '^[0-9]+$'
+        AND NOT EXISTS (SELECT 1 FROM athena_meta_pages p WHERE p.company_id = c.company_id AND p.page_id = c.page_id AND p.name <> '') LIMIT 80`,
+    [companyId],
+  )).rows.map((r) => r.page_id);
+  let left = missing.length, fails = 0, why = '';
+  for (const id of missing) {
+    // Si Meta no deja leer el nombre de las páginas, no se insiste con las demás.
+    if (fails >= 4) break;
+    try {
+      const page = await graph<{ name?: string }>(token, `/${id}`, { fields: 'name' });
+      if (!page.name) { fails++; continue; }
+      await db.query(`INSERT INTO athena_meta_pages (company_id, page_id, name) VALUES ($1, $2, $3) ON CONFLICT (company_id, page_id) DO UPDATE SET name = $3`, [companyId, id, page.name.slice(0, 120)]);
+      left--; fails = 0;
+    } catch (err) {
+      fails++; why = (err as Error).message.slice(0, 140);
+    }
+  }
+  return { left, why };
+}
 
 const syncing = new Map<string, Promise<number>>();
 /**
@@ -164,33 +195,46 @@ export function syncCreatives(companyId: string, quick = false): Promise<number>
       const ids = accounts.map((a) => String(a.account_id ?? a.id ?? '').replace(/^act_/, '')).filter(Boolean);
       const known = new Set((await db.query<{ creative_id: string }>(`SELECT creative_id FROM athena_meta_creatives WHERE company_id = $1`, [companyId])).rows.map((r) => r.creative_id));
       const first = known.size === 0;
+      // El enlace de Instagram de cada anuncio es un dato aparte: si Meta no lo entrega con este permiso, se lee lo demás.
+      let fields = `${CREATIVE_FIELDS},instagram_permalink_url`;
+      if (ids.length) {
+        try { await graph(token, `/act_${ids[0]}/adcreatives`, { fields: 'id,instagram_permalink_url', limit: '1' }); } catch { fields = CREATIVE_FIELDS; }
+      }
+      let pagesWhy = '';
       const queue = [...ids];
       const worker = async () => {
         for (let id = queue.shift(); id; id = queue.shift()) {
           // Los más recientes salen primero: en una lectura normal se para al llegar a los que ya se conocían.
-          const list = await every<Creative>(token, `/act_${id}/adcreatives`, { fields: 'id,body,title,video_id,effective_object_story_id,object_story_id,object_story_spec,asset_feed_spec', limit: '100' }, quick ? 1 : first ? 40 : 10, (batch) => !first && batch.every((c) => known.has(c.id)));
+          const list = await every<Creative>(token, `/act_${id}/adcreatives`, { fields, limit: '100' }, quick ? 1 : first ? 40 : 10, (batch) => !first && batch.every((c) => known.has(c.id)));
           for (const c of list) {
             const story = c.effective_object_story_id || c.object_story_id || '';
             const [pageId, storyId] = story.includes('_') ? [story.slice(0, story.indexOf('_')), story.slice(story.indexOf('_') + 1)] : [c.object_story_spec?.page_id ?? '', story];
             const videos = videosOf(c);
-            if (!storyId && !videos.length) continue;
+            const ig = igCodeOf(c.instagram_permalink_url ?? '');
+            if (!storyId && !videos.length && !ig) continue;
             if (!known.has(c.id)) added++;
             known.add(c.id);
             await db.query(
-              `INSERT INTO athena_meta_creatives (company_id, creative_id, account_id, page_id, story_id, body, title, video_ids) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-               ON CONFLICT (company_id, creative_id) DO UPDATE SET page_id = $4, story_id = $5, body = $6, title = $7, video_ids = $8, seen_at = now()`,
-              [companyId, c.id, id, pageId || (c.object_story_spec?.page_id ?? ''), storyId, textOf(c).slice(0, 4000), titleOf(c).slice(0, 300), videos],
+              `INSERT INTO athena_meta_creatives (company_id, creative_id, account_id, page_id, story_id, body, title, video_ids, ig_code) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+               ON CONFLICT (company_id, creative_id) DO UPDATE SET page_id = $4, story_id = $5, body = $6, title = $7, video_ids = $8, ig_code = $9, seen_at = now()`,
+              [companyId, c.id, id, pageId || (c.object_story_spec?.page_id ?? ''), storyId, textOf(c).slice(0, 4000), titleOf(c).slice(0, 300), videos, ig],
             );
           }
           if (quick) continue;
           // El nombre de cada página que publica en esa cuenta.
-          const pages = await every<{ id?: string; name?: string }>(token, `/act_${id}/promote_pages`, { fields: 'id,name', limit: '100' }, 3).catch(() => []);
+          const pages = await every<{ id?: string; name?: string }>(token, `/act_${id}/promote_pages`, { fields: 'id,name', limit: '100' }, 3).catch((err) => { pagesWhy = (err as Error).message.slice(0, 140); return []; });
           for (const p of pages) if (p.id) await db.query(`INSERT INTO athena_meta_pages (company_id, page_id, name) VALUES ($1, $2, $3) ON CONFLICT (company_id, page_id) DO UPDATE SET name = $3`, [companyId, p.id, (p.name ?? '').slice(0, 120)]);
         }
       };
       await Promise.all(Array.from({ length: Math.min(4, ids.length) }, worker));
+      // Las páginas que la lista de cada cuenta no trajo se le preguntan a Meta por su número.
+      const unnamed = quick ? { left: 0, why: '' } : await namePages(companyId, token);
       await db.query(`UPDATE athena_meta SET accounts = $2${quick ? '' : ', synced_at = now()'} WHERE company_id = $1`, [companyId, ids.length]);
-      await noteResult(companyId, null, quick ? undefined : `Anuncios leídos: ${known.size.toLocaleString('es-CO')} en ${ids.length} cuenta(s).`);
+      const extra = [
+        fields === CREATIVE_FIELDS ? 'Meta no entregó el enlace de Instagram de los anuncios.' : '',
+        unnamed.left ? `${unnamed.left} página(s) sin nombre${unnamed.why || pagesWhy ? ` (${unnamed.why || pagesWhy})` : ''}.` : '',
+      ].filter(Boolean).join(' ');
+      await noteResult(companyId, null, quick ? undefined : `Anuncios leídos: ${known.size.toLocaleString('es-CO')} en ${ids.length} cuenta(s).${extra ? ` ${extra}` : ''}`);
     } catch (err) {
       await noteResult(companyId, err);
       if (err instanceof MetaError && err.kind === 'permiso') connectedCache.delete(companyId);
@@ -270,7 +314,7 @@ export function closestStory<T extends { story_id: string }>(storyId: string, li
   return best;
 }
 
-interface Found { status: 'leido' | 'sin_texto' | 'no_encontrado'; pageName: string; body: string }
+interface Found { status: 'leido' | 'sin_texto' | 'no_encontrado'; pageName: string; body: string; /** Lo que respondió Meta al preguntarle por un enlace que no se pudo cruzar. */ note?: string }
 
 async function lookup(companyId: string, story: { pageId: string; storyId: string }): Promise<{ page_id: string; story_id: string; video_ids: string[]; body: string; title: string } | null> {
   const rows = (await db.query<{ page_id: string; story_id: string; video_ids: string[]; body: string; title: string; video: boolean }>(
@@ -283,15 +327,63 @@ async function lookup(companyId: string, story: { pageId: string; storyId: strin
   return rows.find((r) => r.story_id === story.storyId) ?? rows.find((r) => r.video) ?? closestStory(story.storyId, rows);
 }
 
+type AdRow = { page_id: string; story_id: string; video_ids: string[]; body: string; title: string };
+/** El anuncio de una publicación de Instagram, por su código. */
+async function lookupIg(companyId: string, code: string): Promise<AdRow | null> {
+  return (await db.query<AdRow>(`SELECT page_id, story_id, video_ids, body, title FROM athena_meta_creatives WHERE company_id = $1 AND ig_code = $2 ORDER BY seen_at DESC LIMIT 1`, [companyId, code])).rows[0] ?? null;
+}
+
+/**
+ * Un enlace que no se pudo cruzar con los números de los anuncios: el que lleva a un código de publicación (pfbid…) o a un
+ * reel cuyo video no está entre los del anuncio. Se le pregunta a Meta a qué publicación corresponde, una sola vez por
+ * enlace; si lo dice, se recuerda. Lo que Meta responda queda anotado para saber por qué no se encontró.
+ */
+async function askMeta(companyId: string, link: string, story: { pageId: string; storyId: string }): Promise<{ pageId: string; storyId: string } | null> {
+  const row = (await db.query<{ meta_note: string }>(`SELECT meta_note FROM athena_ad_links WHERE company_id = $1 AND link = $2`, [companyId, link])).rows[0];
+  if (!row || row.meta_note) return null;
+  const token = await tokenOf(companyId);
+  if (!token) return null;
+  const coded = /^pfbid/i.test(story.storyId);
+  // La publicación de un código; o la publicación a la que pertenece un video.
+  const tries: [string, string][] = coded
+    ? [...(story.pageId ? [[`/${story.pageId}_${story.storyId}`, 'id'] as [string, string]] : []), [`/${story.storyId}`, 'id']]
+    : [[`/${story.storyId}`, 'post_id']];
+  let note = '';
+  for (const [path, fields] of tries) {
+    try {
+      const r = await graph<{ id?: string; post_id?: string }>(token, path, { fields });
+      const id = String((coded ? r.id : r.post_id) ?? '');
+      const post = id.includes('_') ? id.slice(id.indexOf('_') + 1) : id;
+      if (/^\d{8,}$/.test(post) && post !== story.storyId) {
+        const next = { pageId: id.includes('_') ? id.slice(0, id.indexOf('_')) : story.pageId, storyId: post };
+        await db.query(`UPDATE athena_ad_links SET story_id = $3, meta_note = 'resuelto' WHERE company_id = $1 AND link = $2`, [companyId, link, next.storyId]);
+        return next;
+      }
+      note = 'Meta no dijo a qué publicación corresponde.';
+    } catch (err) {
+      note = (err as Error).message.slice(0, 200);
+    }
+  }
+  await db.query(`UPDATE athena_ad_links SET meta_note = $3 WHERE company_id = $1 AND link = $2`, [companyId, link, note || 'sin respuesta']);
+  return null;
+}
+
 /** Qué dice un anuncio y desde qué página se publica. */
 async function readAd(companyId: string, link: string): Promise<Found> {
-  const story = await linkStory(companyId, link);
+  // Los anuncios de Instagram no pasan por un enlace corto: se cruzan por el código de la publicación.
+  const ig = /^instagram\.com\//i.test(link) ? igCodeOf(link) : '';
+  let story = ig ? { pageId: '', storyId: '' } : await linkStory(companyId, link);
   if (!story) return { status: 'no_encontrado', pageName: '', body: '' };
-  let found = await lookup(companyId, story);
+  const find = (s: { pageId: string; storyId: string }) => (ig ? lookupIg(companyId, ig) : lookup(companyId, s));
+  let found = await find(story);
   if (!found) {
     // Puede ser un anuncio que salió hace poco: se traen los más recientes y se busca otra vez.
     await syncCreatives(companyId, true);
-    found = await lookup(companyId, story);
+    found = await find(story);
+  }
+  if (!found && !ig) {
+    const asked = await askMeta(companyId, link, story).catch(() => null);
+    if (asked) { story = asked; found = await lookup(companyId, story); }
   }
   const pageName = async (id: string) => (await db.query<{ name: string }>(`SELECT name FROM athena_meta_pages WHERE company_id = $1 AND (page_id = $2 OR alias_id = $2) AND name <> '' LIMIT 1`, [companyId, id])).rows[0]?.name ?? '';
   if (found) {
@@ -301,7 +393,8 @@ async function readAd(companyId: string, link: string): Promise<Found> {
     return { status: body ? 'leido' : 'sin_texto', pageName: await pageName(found.page_id), body };
   }
   const name = story.pageId ? await pageName(story.pageId) : '';
-  return { status: name ? 'sin_texto' : 'no_encontrado', pageName: name, body: '' };
+  const note = ig ? '' : (await db.query<{ meta_note: string }>(`SELECT meta_note FROM athena_ad_links WHERE company_id = $1 AND link = $2`, [companyId, link])).rows[0]?.meta_note ?? '';
+  return { status: name ? 'sin_texto' : 'no_encontrado', pageName: name, body: '', note: note === 'resuelto' ? '' : note };
 }
 
 /** A qué publicación lleva un enlace de anuncio. Se recuerda: el enlace de un anuncio no cambia de publicación. */
@@ -361,7 +454,7 @@ export interface Outcome { decision: 'auto' | 'sugerido' | 'nuevo' | 'nada'; pro
 interface Decision { decision: Outcome['decision']; productId: string | null; productName: string; page: string; confidence: string; reason: string; cost: number; /** No se pudo revisar por ahora: se intenta otra vez después. */ retry: boolean }
 async function decide(companyId: string, link: string, ad: Found, autoAssign: boolean): Promise<Decision> {
   const none = (reason: string, retry = false): Decision => ({ decision: 'nada', productId: null, productName: '', page: '', confidence: '', reason, cost: 0, retry });
-  if (ad.status === 'no_encontrado') return none('No se encontró el anuncio en las cuentas de Meta conectadas.');
+  if (ad.status === 'no_encontrado') return none(`No se encontró el anuncio en las cuentas de Meta conectadas.${ad.note ? ` Al preguntarle a Meta por el enlace: ${ad.note}` : ''}`);
   if (!aiReady()) return none('La IA no está conectada.', true);
   if ((await spendOf(companyId)).overBudget) return none('Se alcanzó el límite de gasto de la IA de hoy: se revisa mañana.', true);
   const products = (await db.query<Candidate>(
@@ -413,6 +506,9 @@ function serial<T>(key: string, fn: () => Promise<T>): Promise<T> {
   return next;
 }
 
+/** Cada cuánto se vuelve a buscar un anuncio que no se encontró en Meta (hasta 4 veces). */
+const RETRY_SECONDS = Number(process.env.ATHENA_AD_RETRY_SECONDS) || 5 * 3600;
+
 const inFlight = new Map<string, Promise<Outcome | null>>();
 /**
  * Averigua de qué producto es un anuncio y, según lo seguro que esté, lo asigna, lo sugiere o crea un borrador.
@@ -425,8 +521,10 @@ export function processAd(companyId: string, link: string, force = false): Promi
   const job = (async (): Promise<Outcome | null> => {
     const meta = (await db.query<{ auto_assign: boolean }>(`SELECT auto_assign FROM athena_meta WHERE company_id = $1 AND failing_since IS NULL`, [companyId])).rows[0];
     if (!meta || (await isAssigned(companyId, link))) return null;
-    const prev = (await db.query<{ status: string; tries: number; decision: string }>(`SELECT status, tries, decision FROM athena_ad_info WHERE company_id = $1 AND link = $2`, [companyId, link])).rows[0];
-    if (prev && !force && (prev.status !== 'error' || prev.tries >= 4)) return null;
+    const prev = (await db.query<{ status: string; tries: number; decision: string; old: boolean }>(`SELECT status, tries, decision, checked_at < now() - make_interval(secs => $3) AS old FROM athena_ad_info WHERE company_id = $1 AND link = $2`, [companyId, link, RETRY_SECONDS])).rows[0];
+    // Lo que falló se reintenta; lo que no se encontró o solo se supo la página, también, pero dejando pasar unas horas (puede ser un anuncio recién creado).
+    const again = prev && prev.tries < 4 && (prev.status === 'error' || (['no_encontrado', 'sin_texto'].includes(prev.status) && ['nada', 'sugerido'].includes(prev.decision) && prev.old));
+    if (prev && !force && !again) return null;
     let ad: Found;
     try {
       ad = await readAd(companyId, link);
@@ -478,7 +576,8 @@ async function pendingLinks(companyId: string, limit: number, retryOnly = false)
        LEFT JOIN athena_ad_info i ON i.company_id = a.company_id AND i.link = a.link
       WHERE a.company_id = $1 AND a.seen_at >= now() - interval '30 days'
         AND NOT EXISTS (SELECT 1 FROM athena_products p WHERE p.company_id = a.company_id AND p.ad_links ? a.link)
-        AND (i.link IS NULL OR (i.status = 'error' AND i.tries < 4) ${retryOnly ? '' : "OR i.decision = 'nada'"})
+        AND (i.link IS NULL OR (i.status = 'error' AND i.tries < 4)
+             OR (i.status IN ('no_encontrado', 'sin_texto') AND i.decision IN ('nada', 'sugerido') AND i.tries < 4 AND i.checked_at < now() - make_interval(secs => ${RETRY_SECONDS})) ${retryOnly ? '' : "OR i.decision = 'nada'"})
       GROUP BY a.link ORDER BY max(a.seen_at) DESC LIMIT $2`,
     [companyId, limit],
   )).rows.map((r) => r.link);
@@ -525,7 +624,7 @@ export async function tick(): Promise<void> {
     if (reviewing.has(r.company_id)) continue;
     try {
       if (r.stale) await syncCreatives(r.company_id);
-      for (const link of await pendingLinks(r.company_id, 10, true)) await processAd(r.company_id, link).catch(() => null);
+      for (const link of await pendingLinks(r.company_id, 20, true)) await processAd(r.company_id, link).catch(() => null);
     } catch {
       // queda anotado en el estado de la conexión
     }
