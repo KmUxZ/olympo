@@ -55,6 +55,7 @@ export const SUITES = [
   { name: 'athena-anuncios-previos', kind: 'api', file: 'athena-anuncios-previos.mjs', what: 'Athena: al conectar una línea lee los anuncios de los últimos 7 días' },
   { name: 'tope-diario', kind: 'directo', file: 'tope-diario.ts', what: 'Athena: el tope de chats por día cuenta desde la medianoche de Colombia' },
   { name: 'barrido-horas', kind: 'directo', file: 'barrido-horas.ts', what: 'Barrido por turnos: a qué hora le toca a cada línea' },
+  { name: 'athena-reglas', kind: 'directo', file: 'athena-reglas.ts', what: 'Athena · frenos sin IA: no pasar un chat por un color y repasar las tallas del pedido' },
   { name: 'pedido-no-se-pasa', kind: 'directo', file: 'pedido-no-se-pasa.ts', what: 'Athena registra el pedido listo en vez de pasarlo a una persona' },
   { name: 'solo-gracias', kind: 'directo', file: 'solo-gracias.ts', what: 'Athena no repite la despedida cuando el cliente solo vuelve a agradecer' },
   { name: 'producto-vendido', kind: 'directo', file: 'producto-vendido.ts', what: 'La venta se registra con el producto que pidió el cliente, no con uno parecido' },

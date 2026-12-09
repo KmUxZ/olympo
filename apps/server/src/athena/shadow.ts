@@ -556,6 +556,27 @@ function currentSession(dated: pancake.RemoteMessage[]): pancake.RemoteMessage[]
   return dated;
 }
 
+/** Días hacia atrás en que una venta confirmada cuenta para saber que el cliente ya compró. */
+const PRIOR_SALE_DAYS = 60;
+
+/**
+ * Anota en la conversación cuándo se le confirmó a este cliente su último pedido: un vendedor se lo cerró en el chat
+ * («Confirmación de tu pedido»…) o Athena se lo registró en una conversación anterior. Así Athena no lo trata como cliente nuevo.
+ */
+async function notePriorSale(conv: engine.Conversation, dated: pancake.RemoteMessage[], from: number): Promise<void> {
+  const since = Date.now() - PRIOR_SALE_DAYS * 86_400_000;
+  // Del equipo: lo que escribió una persona, o lo que salió antes de la conversación de ahora (la confirmación de Athena de otro día).
+  const bySeller = [...dated].reverse().find((m) => m.sender === 'equipo' && m.at && m.at.getTime() >= since && (m.human || m.at.getTime() < from) && engine.SELLER_CLOSED.test(m.text ?? ''))?.at ?? null;
+  const own = from
+    ? (await db.query<{ at: Date | null }>(`SELECT max(created_at) AS at FROM athena_messages WHERE conversation_id = $1 AND role = 'sistema' AND (body LIKE 'Athena registró la venta%' OR body LIKE 'Athena creó el pedido%') AND created_at < $2 AND created_at >= $3`, [conv.id, new Date(from), new Date(since)])).rows[0]?.at ?? null
+    : null;
+  const at = [bySeller, own ? new Date(own) : null].filter((d): d is Date => Boolean(d)).sort((a, b) => b.getTime() - a.getTime())[0] ?? null;
+  const had = conv.prior_sale_at ? new Date(conv.prior_sale_at).getTime() : 0;
+  if ((at?.getTime() ?? 0) === had) return;
+  await db.query(`UPDATE athena_conversations SET prior_sale_at = $2 WHERE id = $1`, [conv.id, at]);
+  conv.prior_sale_at = at;
+}
+
 async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string, adopting = false, knownTags?: string[]): Promise<number | null> {
   if (s.collect_only && !adopting) return collectAds(s, ch, externalId);
   if (!adopting && (await isTeamPhone(s.company_id, externalId))) return null;
@@ -653,6 +674,7 @@ async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string, ado
       await engine.addMessage(conv, 'sistema', 'El cliente llegó por un producto que Athena no atiende en esta línea: Athena no responde y el chat queda para el equipo.');
     }
     const from = conv.live_from ? new Date(conv.live_from).getTime() : 0;
+    await notePriorSale(conv, dated, from);
     const made = await ingestLive(s, conv, dated.filter((m) => m.at!.getTime() >= from), adopting, Boolean(quiet) || dropped);
     if (quiet) await applyQuiet(s, conv, quiet);
     return made;

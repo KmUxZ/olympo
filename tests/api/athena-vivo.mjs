@@ -474,6 +474,17 @@ await call('PUT', '/api/athena/followups', adm, FU('RETOMA UNO', 'RETOMA DOS', f
 await wait(3500);
 check('apagadas, no sale ninguna', (await runFollow()) === 0 && retomas(F1, 'RETOMA DOS') === 1);
 
+// ── Cliente que ya compró: vuelve a escribir días después y Athena sabe que no es un cliente nuevo ──
+const P1 = `${PAGE}_573001118801`, P2 = `${PAGE}_573001118802`;
+const daysAgo = (d, min = 0) => new Date(Date.now() - d * 86_400_000 + min * 60_000);
+write(P1, 'Quiero 5 camisetas', null, daysAgo(3)); write(P1, '✨ Confirmación de tu pedido ✨ Producto: 5 Camisetas básicas. Valor: $99.900', 'Carolina', daysAgo(3, 5)); write(P1, 'Buenas, el pedido todavía nada', null);
+write(P2, 'precio?', null, daysAgo(3)); write(P2, 'Valen $39.900', 'Carolina', daysAgo(3, 5)); write(P2, 'Buenas, me cuentas otra vez de las camisetas', null);
+await wait(1100);
+await poll();
+const told = (text) => seen.filter((b) => JSON.stringify(b.messages).includes(text)).map((b) => JSON.stringify(b.messages)).join(' ');
+check('al cliente que un vendedor ya le había confirmado un pedido, Athena lo recibe sabiendo que ya compró', /Este cliente YA COMPRÓ: se le confirmó un pedido hace [23] días/.test(told('el pedido todavía nada')), told('el pedido todavía nada').slice(-700));
+check('y al que solo había preguntado, lo atiende como cliente nuevo', told('otra vez de las camisetas').length > 0 && !/YA COMPRÓ/.test(told('otra vez de las camisetas')), told('otra vez de las camisetas').slice(-500));
+
 const sentC3 = sentTo(C3).length;
 r = await call('PUT', '/api/athena/live', adm, { enabled: false, from: '', to: '' });
 check('se apaga', r.status === 200 && r.json.liveEnabled === false, r.json);

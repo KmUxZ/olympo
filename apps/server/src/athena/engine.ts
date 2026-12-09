@@ -42,6 +42,8 @@ export interface Conversation {
   line_id: string | null;
   /** En vivo: desde cuándo cuenta la conversación. Lo anterior es de otra ocasión y Athena no lo toma como contexto. */
   live_from: Date | null;
+  /** Cuándo se le confirmó su último pedido antes de esta conversación (un vendedor o Athena). Vacío = cliente nuevo. */
+  prior_sale_at?: Date | null;
 }
 interface Draft { nombre?: string; direccion?: string; barrio?: string; ciudad?: string; departamento?: string; productos?: string; total?: number; indicaciones?: string; entrega?: 'domicilio' | 'oficina'; oficina?: string; categoria?: string; celular?: string; celular2?: string; /** Producto del catálogo que compra, por su nombre. */ producto_catalogo?: string }
 
@@ -108,6 +110,38 @@ export const SELLER_CLOSED = /confirmaci[oó]n de (tu|su|el) pedido|gracias por 
 
 /** Veces que Athena quiso pasar a una persona un pedido que ella misma puede registrar, por conversación. */
 const orderHandoffs = new Map<string, number>();
+/** Veces que Athena quiso pasar el chat solo por un color, modelo o diseño que no está escrito en el catálogo, por conversación. */
+const colorHandoffs = new Map<string, number>();
+/** Conversaciones en las que ya se le pidió a Athena repasar las tallas antes de registrar. */
+const sizesChecked = new Set<string>();
+
+/**
+ * El motivo de pasar_a_humano es solo que el color, el modelo o el diseño que pide el cliente «no está escrito en el catálogo»
+ * o que hay que «verificar» si lo hay. Eso no se pasa: los colores y los diseños se aceptan y se anotan en el pedido.
+ */
+export function onlyColorDoubt(reason: string): boolean {
+  const t = reason.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const about = /\b(color|colores|modelo|modelos|diseno|disenos|estampado|referencia|referencias|blanc[oa]s?|negr[oa]s?|roj[oa]s?|azul(es)?|verdes?|gris(es)?|beige|rosad[oa]s?|lila|morad[oa]s?|amarill[oa]s?|cafe)\b/.test(t);
+  const doubt = /(no (esta|estan|aparece|aparecen|figura|indica|dice|especifica|menciona)\w*( \w+){0,4} (en )?(el )?catalogo|catalogo no (indica|dice|especifica|menciona|trae|tiene)|hay que (verificar|confirmar)|verificar (si|el|los|la|dispon)|confirmar (si|el|los|la|dispon)\w*( \w+){0,3} (color|colores|modelo|disponib))/.test(t);
+  const real = /(reclam|queja|molest|garantia|devoluc|cambi|despach|recibi|llego|no le ha llegado|guia|cancel|adelant|anticip|transfer|nequi|daviplata|comprobante|program|quincena|fecha|(pide|quiere|solicita|exige)\w* (hablar|una persona|un asesor|asesor|humano)|ya (compro|tiene|habia)|pedido (anterior|ya)|no se pudo|error|fallo|cobertura|lista de envios|otro producto|no (es|son) (del|de este) catalogo)/.test(t);
+  return about && doubt && !real;
+}
+
+const SIZE_WORDS: Record<string, RegExp> = { xs: /\b(xs|extra ?pequen\w*)\b/, s: /\b(s|small|pequen\w*|chica)\b/, m: /\b(m|medium|median\w*)\b/, l: /\b(l|large|grande)\b/, xl: /\b(xl|extra ?grande|extra ?large)\b/, xxl: /\b(xxl|2xl|doble ?xl)\b/, xxxl: /\b(xxxl|3xl|triple ?xl)\b/ };
+/** Las tallas que aparecen en el texto del pedido («2 camisetas talla M y 1 talla 40» → m, 40). */
+export function sizesIn(products: string): string[] {
+  const out = new Set<string>();
+  const t = products.toLowerCase();
+  for (const m of t.matchAll(/tallas?\s*:?\s*((?:(?:\d{2}|x{0,3}[sl]|m|\dxl)\b(?:\s*(?:,|y|e|-|\/)\s*)?)+)/g)) {
+    for (const size of m[1].split(/\s*(?:,|\by\b|\be\b|-|\/)\s*|\s+/).filter(Boolean)) out.add(size === '2xl' ? 'xxl' : size === '3xl' ? 'xxxl' : size);
+  }
+  return [...out];
+}
+/** De esas tallas, las que el cliente nunca escribió. */
+export function sizesNotSaid(sizes: string[], customerText: string): string[] {
+  const t = customerText.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  return sizes.filter((size) => !(SIZE_WORDS[size] ?? new RegExp(`\\b${size}\\b`)).test(t));
+}
 
 // Palabras de relleno que a veces pone la IA cuando no tiene un motivo: «placeholder», «test», «n/a»…
 const FILLER = /^(placeholder|place holder|test|testing|prueba|motivo|reason|ninguno|ninguna|nada|none|n\/?a|null|undefined|todo|tbd|pendiente|x+)$/i;
@@ -468,6 +502,16 @@ function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: n
       const d = c.draft;
       const left = pending(d);
       if (left.length) return `No se puede crear todavía. Falta o hay que corregir: ${left.join('; ')}.`;
+      // Pedido con varias tallas distintas: antes de registrar, una sola vez, Athena las repasa contra lo que escribió el cliente.
+      const sizes = sizesIn(d.productos ?? '');
+      if (!c.is_shadow && sizes.length >= 2 && !sizesChecked.has(c.id)) {
+        if (sizesChecked.size > 5000) sizesChecked.clear();
+        sizesChecked.add(c.id);
+        const said = (await db.query<{ body: string }>(`SELECT body FROM athena_messages WHERE conversation_id = $1 AND role = 'cliente' AND created_at >= coalesce($2::timestamptz, '-infinity'::timestamptz) ORDER BY created_at DESC, id DESC LIMIT 40`, [c.id, c.live_from])).rows.map((m) => m.body);
+        const missing = sizesNotSaid(sizes, said.join(' \n '));
+        const withSizes = said.filter((b) => /\b(tallas?|xs|s|m|l|xl|xxl|\d{2})\b/i.test(b)).slice(0, 6).reverse().map((b) => `«${b.replace(/\s+/g, ' ').slice(0, 200)}»`).join(' · ');
+        return `Todavía no se registró: este pedido lleva varias tallas (${sizes.map((x) => x.toUpperCase()).join(', ')}) y hay que repasarlas antes. En productos quedó: «${d.productos}».${missing.length ? ` OJO: la talla ${missing.map((x) => x.toUpperCase()).join(', ')} no la escribió el cliente en ningún mensaje.` : ''}${withSizes ? ` Lo que escribió el cliente sobre tallas: ${withSizes}.` : ''} Compara prenda por prenda con la ÚLTIMA lista que él mandó: cada prenda con SU talla y su color, tantas prendas como pidió, sin poner la misma talla a todas ni tallas que él no dijo. Si productos está exactamente como él lo pidió, llama crear_pedido otra vez sin cambiar nada. Si no, corrígelo con guardar_datos y después llama crear_pedido. Si de verdad no se sabe qué talla va con cuál prenda, pregúntaselo al cliente en una sola frase antes de registrar. No le cuentes al cliente este repaso.`;
+      }
       if (floor > 0 && (d.total ?? 0) < floor) {
         await handoff(c, `El total anotado ($${(d.total ?? 0).toLocaleString('es-CO')}) está por debajo de los precios del catálogo: revisar antes de crear el pedido`);
         return 'El valor del pedido no coincide con los precios del catálogo, así que no se creó. La conversación se pasó a una persona: dile al cliente que alguien del equipo le confirma el valor y el pedido.';
@@ -585,6 +629,12 @@ function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: n
         return left.length
           ? `No se pasó la conversación: el pedido lo registras tú, no una persona. Solo falta: ${left.join('; ')}. Pregúntale al cliente solo eso, en una frase y sin volver a pedir lo que ya dio; cuando lo tengas, guárdalo con guardar_datos y usa crear_pedido. Si además preguntó algo que no sabes, díselo en pocas palabras y sigue.`
           : 'No se pasó la conversación: el pedido lo registras tú, no una persona. Los datos ya están completos: usa crear_pedido ahora mismo y después mándale al cliente el resumen como confirmación. Si además preguntó algo que no sabes, díselo en pocas palabras en ese mismo mensaje.';
+      }
+      // Un color, un modelo o un diseño que «no está escrito en el catálogo» no es motivo: se acepta y se anota. Si insiste, se respeta.
+      if (!c.order_code && onlyColorDoubt(reason) && (colorHandoffs.get(c.id) ?? 0) < 2) {
+        if (colorHandoffs.size > 5000) colorHandoffs.clear();
+        colorHandoffs.set(c.id, (colorHandoffs.get(c.id) ?? 0) + 1);
+        return 'No se pasó la conversación: un color, un modelo o un diseño que no está escrito en el catálogo NO se le consulta a nadie. Sí se maneja: dile al cliente que sí, anótalo en productos tal como él lo pidió y sigue con la venta (pregúntale el dato que falte o pídele los datos del envío). No le digas «dame un momentico», ni que lo vas a confirmar o verificar.';
       }
       orderHandoffs.delete(c.id);
       await handoff(c, reason.trim().slice(0, 200));
@@ -718,6 +768,13 @@ export function shadowReply(companyId: string, conversationId: string, at: Date)
   });
 }
 
+/** Línea del estado que le dice a Athena que este cliente ya compró antes de esta conversación. */
+function boughtState(c: Conversation): string {
+  if (!c.prior_sale_at || c.order_code) return '';
+  const days = Math.floor((Date.now() - new Date(c.prior_sale_at).getTime()) / 86_400_000);
+  return `\nEste cliente YA COMPRÓ: se le confirmó un pedido ${days <= 0 ? 'hoy' : days === 1 ? 'ayer' : `hace ${days} días`}. No es un cliente nuevo.`;
+}
+
 /** Cuántas fotos de un producto se le envían de verdad al cliente: en WhatsApp cada foto es un mensaje. */
 const LIVE_PHOTOS = 35;
 /** Cuántas fotos van en cada mensaje de WhatsApp. Con 1 se mandan de a una, como antes. */
@@ -762,7 +819,7 @@ export function liveReply(companyId: string, conversationId: string, at: Date): 
       const history = (await db.query(`SELECT role, body, meta->'photos' AS photos FROM athena_messages WHERE conversation_id = $1 AND role <> 'sistema' AND created_at >= coalesce($2::timestamptz, '-infinity'::timestamptz) ORDER BY created_at, id`, [c.id, c.live_from])).rows as Turn[];
       // Si el cliente lleva un rato esperando (el barrido por turnos, un chat que se le pasó a Athena), que lo note y se disculpe.
       const late = began - at.getTime() >= LATE_REPLY_MS ? `\nEl cliente escribió hace ${waitedFor(began - at.getTime())} y nadie le había respondido: empieza con una disculpa breve por la demora y sigue con lo que preguntó.` : '';
-      const state = `Teléfono del cliente: ${c.phone || 'no disponible'}\nDatos guardados: ${JSON.stringify(c.draft)}\n${c.order_code ? `Pedido ya registrado: ${c.order_code}` : 'Aún no hay pedido creado.'}${await adState(c)}${late}`;
+      const state = `Teléfono del cliente: ${c.phone || 'no disponible'}\nDatos guardados: ${JSON.stringify(c.draft)}\n${c.order_code ? `Pedido ya registrado: ${c.order_code}` : 'Aún no hay pedido creado.'}${await adState(c)}${late}${boughtState(c)}`;
       let reply = '';
       try {
         const asked = Date.now();

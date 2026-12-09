@@ -16,6 +16,7 @@ const HOME = 'FORMULARIO-PAIS-DE-PRUEBA-0001', OFFICE = 'FORMULARIO-OFICINA-DE-P
 const posts = []; let reject = false; let flaky = 0; let fakeOk = false;
 const SHEET_HOME = 'HOJA-DE-VENTAS-PAIS-DE-PRUEBA-01', SHEET_OFFICE = 'HOJA-DE-VENTAS-OFICINA-PRUEBA-1';
 const sheetHits = []; let sheetDown = false; let officeSheetDown = false;
+let extraRows = ''; // filas que la prueba le agrega a la hoja de País y Bogotá
 const sheetCsv = '"Marca temporal","VENDEDOR:","PÁGINA:","CELULAR 1:","CELULAR 2:","VALOR DE VENTA: (SIN PUNTOS)"\n"7/12/2026 15:20:11","Carolina","tienda 35","3007779001","","116800"\n"7/12/2026 16:02:40","Juan David","tienda 35","3110000000","3007779003","97800"\n';
 createServer((req, res) => {
   let body = '';
@@ -36,7 +37,7 @@ createServer((req, res) => {
       sheetHits.push({ id: g[1], q: Object.fromEntries(new URLSearchParams(g[2])) });
       if (sheetDown || (g[1] === SHEET_OFFICE && officeSheetDown)) { res.writeHead(302, { location: 'https://accounts.google.com/' }); return res.end(); }
       res.writeHead(200, { 'content-type': 'text/csv; charset=utf-8' });
-      return res.end(g[1] === SHEET_HOME ? sheetCsv : '"Marca temporal","VENDEDOR","CELULAR 1 (SIN PUNTOS NI ESPACIOS)","CELULAR 2","VALOR VENTA"\n');
+      return res.end(g[1] === SHEET_HOME ? sheetCsv + extraRows : '"Marca temporal","VENDEDOR","CELULAR 1 (SIN PUNTOS NI ESPACIOS)","CELULAR 2","VALOR VENTA"\n');
     }
     res.writeHead(404); res.end();
   });
@@ -72,6 +73,8 @@ createServer((req, res) => {
     const said = b.messages.filter((x) => x.role === 'user' && typeof x.content === 'string' && !x.content.startsWith('<estado>')).at(-1)?.content ?? '';
     const hit = SCRIPT.find(([re]) => re.test(said));
     const out = /^s[ií]$/i.test(said.trim()) ? msg([{ type: 'tool_use', id: `toolu_${seen.length}`, name: 'crear_pedido', input: {} }], 'tool_use')
+      : /en rojo/i.test(said) ? msg([{ type: 'tool_use', id: `toolu_${seen.length}`, name: 'pasar_a_humano', input: { motivo: 'El cliente pregunta si los buzos vienen en rojo. El color rojo no está escrito en el catálogo, hay que confirmarlo' } }], 'tool_use')
+      : /dos tallas/i.test(said) ? msg([{ type: 'tool_use', id: `toolu_${seen.length}`, name: 'guardar_datos', input: { ...base, productos: '1 buzo talla M y 1 buzo talla XL', entrega: 'domicilio', ciudad: 'Cartagena', direccion: 'carrera 15 # 20-19', barrio: 'Remanso' } }], 'tool_use')
       : hit && hit[1] === null ? msg([{ type: 'tool_use', id: `toolu_${seen.length}`, name: 'enviar_fotos', input: { producto: 'buzo' } }], 'tool_use')
       : hit ? msg([{ type: 'tool_use', id: `toolu_${seen.length}`, name: 'guardar_datos', input: hit[1] }], 'tool_use')
       : msg([{ type: 'text', text: '¡Hola! ¿En qué te ayudo?' }], 'end_turn');
@@ -308,6 +311,23 @@ check('no registra una venta que una persona ya le había confirmado al cliente'
 await say('3007779005', 'sí');
 d = await conv(s.conversationId);
 check('y si insiste, tampoco; la nota queda una sola vez', posts.length === yaEnviadas && d.messages.filter((m) => m.role === 'sistema' && m.body.startsWith('Athena no registró la venta')).length === 1, d.messages.slice(-4));
+
+// ── Un color que no está escrito en el catálogo no saca al cliente de la venta ──
+s = await say('3007779101', 'los tienen en rojo?');
+d = await conv(s.conversationId);
+check('Athena no pasa el chat a una persona solo por un color que no está en el catálogo', d.conversation.status === 'bot' && !d.conversation.handoffReason && /No se pasó la conversación: un color/.test(lastBot(d)), [d.conversation.status, lastBot(d)]);
+
+// ── Pedido con varias tallas: antes de registrar se repasan contra lo que escribió el cliente ──
+yaEnviadas = posts.length;
+s = await say('3007779102', 'quiero dos tallas: una M y una L');
+await say('3007779102', 'sí');
+d = await conv(s.conversationId);
+// Lo que la herramienta le respondió a la IA (al cliente no le llega: es un repaso interno).
+const repaso = JSON.stringify(seen.filter((b) => Array.isArray(b.messages.at(-1).content) && b.messages.at(-1).content[0]?.type === 'tool_result').at(-1)?.messages.at(-1).content ?? '');
+check('con varias tallas no registra a la primera: pide repasarlas y avisa la que el cliente no escribió', posts.length === yaEnviadas && d.conversation.orderCode === '' && /Todavía no se registró/.test(repaso) && /la talla XL no la escribió el cliente/.test(repaso) && /una M y una L/.test(repaso), repaso.slice(-600));
+await say('3007779102', 'sí');
+d = await conv(s.conversationId);
+check('y después del repaso sí registra la venta', posts.length === yaEnviadas + 1 && d.conversation.orderCode === 'FORMULARIO', [posts.length, yaEnviadas, lastBot(d)]);
 
 // ── Volver a Hermes ──
 await call('PUT', '/api/athena/settings', adm, { ...settings, orderDestination: 'hermes' });
