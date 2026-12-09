@@ -71,15 +71,15 @@ const FORM_NEEDS = (k: Knowledge) => `- Necesitas: nombre completo; qué product
 - Categoría (categoria): la eliges tú según lo que compra, no se la preguntes al cliente. ${k.categories.length ? `Debe ser exactamente una de: ${k.categories.join(', ')}.` : 'Usa la categoría que indique el producto en el catálogo.'}`;
 
 /**
- * La regla de la bienvenida. Cada producto puede tener la suya; el mensaje general (o el de la línea) queda para
- * los productos que no tienen una propia.
+ * La regla de la bienvenida. Manda el mensaje general: si está escrito, es el primer mensaje de toda conversación.
+ * Las bienvenidas de cada producto del catálogo solo se usan cuando no hay mensaje general.
  */
 function welcomeRule(k: Knowledge): string {
   const own = k.products.filter((p) => p.welcome?.trim());
   const general = k.welcome?.trim() ?? '';
   if (!own.length && !general) return '';
   const tail = `Si el producto tiene fotos, envíalas con enviar_fotos junto con la bienvenida. Solo si en su primer mensaje el cliente ya preguntó algo concreto (un precio, una talla, el envío a su ciudad), respóndeselo en una frase corta después de la bienvenida. La bienvenida es un saludo de venta normal: mandarla NO es motivo para pasar la conversación a nadie; después de ella sigues atendiendo tú. La única excepción es que lo primero que mande el cliente sea un reclamo por un pedido ya despachado o un comprobante: ahí no va la bienvenida y sigues la sección «Cuándo pasar a una persona». No repitas una bienvenida que ya mandaste en esta conversación. Si en <estado> dice que la bienvenida ya pasó, la conversación ya va andando: no mandes ninguna bienvenida ni repitas su texto, y responde solo lo que el cliente acaba de decir.`;
-  if (!own.length) {
+  if (general) {
     return `- Bienvenida: tu PRIMER mensaje de la conversación (cuando todavía no le has escrito nada al cliente) es exactamente este texto, copiado tal cual, con sus emojis y sus saltos de línea, sin añadirle ni quitarle nada:
 <bienvenida>
 ${general}
@@ -90,7 +90,8 @@ ${tail}
   const blocks = own.map((p) => `<bienvenida producto="${p.name}">\n${p.welcome!.trim()}\n</bienvenida>`).join('\n');
   return `- Bienvenida: cada producto tiene su propio mensaje de bienvenida. La primera vez que le presentas un producto al cliente (el del anuncio por el que llegó, el único del catálogo, o el que él diga que le interesa), tu mensaje es exactamente la bienvenida de ESE producto, copiada tal cual, con sus emojis y sus saltos de línea, sin añadirle ni quitarle nada:
 ${blocks}
-Nunca mandes la bienvenida de un producto distinto al que le interesa al cliente. Si todavía no sabes cuál producto quiere (hay varios y no lo ha dicho ni llegó por un anuncio), primero pregúntaselo en una frase corta y abierta, sin nombrarle productos ni darle opciones y sin mandar ninguna bienvenida, y cuando responda mándale la de ese producto. ${general ? `Si el producto que le interesa no tiene bienvenida propia, usa esta:\n<bienvenida>\n${general}\n</bienvenida>\n` : 'Si el producto que le interesa no tiene bienvenida propia, preséntaselo con tus palabras: precio, oferta y fotos.\n'}${tail}
+Nunca mandes la bienvenida de un producto distinto al que le interesa al cliente. Si todavía no sabes cuál producto quiere (hay varios y no lo ha dicho ni llegó por un anuncio), primero pregúntaselo en una frase corta y abierta, sin nombrarle productos ni darle opciones y sin mandar ninguna bienvenida, y cuando responda mándale la de ese producto. Si el producto que le interesa no tiene bienvenida propia, preséntaselo con tus palabras: precio, oferta y fotos.
+${tail}
 `;
 }
 
