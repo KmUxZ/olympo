@@ -230,7 +230,7 @@ if reportado and not EN_GITHUB:
 
 
 # ── Imagen ────────────────────────────────────────────────────────────────────────────────────────
-NAVEGADORES = [r'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe', r'C:\Program Files\Microsoft\Edge\Application\msedge.exe', r'C:\Program Files\Google\Chrome\Application\chrome.exe']
+NAVEGADORES = [r'C:\Program Files\Google\Chrome\Application\chrome.exe', r'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe', r'C:\Program Files\Microsoft\Edge\Application\msedge.exe']
 ANCHO, FILA = 720, 46
 
 
@@ -277,20 +277,28 @@ tr.total td{{height:58px;border-bottom:0;border-top:1px solid rgb(111 211 255/45
 <table><tr><th>Página</th><th>Athena</th><th>{col_vend}</th>{th_rep}<th>Total</th></tr>{cuerpo}
 <tr class="total"><td>Total</td><td>{ta}</td><td>{tv}</td>{td_rep}<td class="t">{ta + tv}</td></tr></table>
 <div class="pie">{hojas}<br>Celulares repetidos: {repetidos}{f" &nbsp;·&nbsp; Última fila: {ultima[:5]}" if ultima else ""}{pie_rep}</div>"""
-    nav = next((n for n in NAVEGADORES if os.path.exists(n)), None) or shutil.which('google-chrome') or shutil.which('chromium') or shutil.which('chromium-browser')
-    if not nav:
-        raise RuntimeError('no hay Edge ni Chrome para dibujar la imagen')
+    # Se prueba cada navegador instalado hasta que uno deje la imagen: a veces uno no la escribe (por ejemplo Edge
+    # cuando ya está abierto) y no avisa.
+    navegadores = [n for n in NAVEGADORES if os.path.exists(n)] + [n for n in (shutil.which('google-chrome'), shutil.which('chromium'), shutil.which('chromium-browser')) if n]
+    if not navegadores:
+        raise RuntimeError('no hay Chrome ni Edge para dibujar la imagen')
     destino = os.path.abspath(destino)
-    with tempfile.TemporaryDirectory() as tmp:
-        pagina = os.path.join(tmp, 'reporte.html')
-        with open(pagina, 'w', encoding='utf-8') as f:
-            f.write(doc)
-        if os.path.exists(destino):
-            os.remove(destino)
-        subprocess.run([nav, '--headless', '--no-sandbox', '--disable-gpu', '--hide-scrollbars', '--no-first-run', f'--user-data-dir={os.path.join(tmp, "perfil")}', '--force-device-scale-factor=2',
-                        f'--window-size={ANCHO},{alto}', f'--screenshot={destino}', 'file:///' + pagina.replace('\\', '/')], check=True, timeout=90, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    if not os.path.exists(destino) or os.path.getsize(destino) < 5000:
-        raise RuntimeError('la imagen no se pudo dibujar')
+    for nav in navegadores:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            pagina = os.path.join(tmp, 'reporte.html')
+            with open(pagina, 'w', encoding='utf-8') as f:
+                f.write(doc)
+            if os.path.exists(destino):
+                os.remove(destino)
+            try:
+                subprocess.run([nav, '--headless', '--no-sandbox', '--disable-gpu', '--hide-scrollbars', '--no-first-run', f'--user-data-dir={os.path.join(tmp, "perfil")}', '--force-device-scale-factor=2',
+                                f'--window-size={ANCHO},{alto}', f'--screenshot={destino}', 'file:///' + pagina.replace('\\', '/')], timeout=90, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except (subprocess.TimeoutExpired, OSError):
+                continue
+        if os.path.exists(destino) and os.path.getsize(destino) >= 5000:
+            break
+    else:
+        raise RuntimeError('la imagen no se pudo dibujar con ningún navegador')
     return destino
 
 
