@@ -11,7 +11,7 @@ const login = async (who) => (await call('POST', '/api/auth/login', null, { emai
 
 // ── Imitación de la API de Anthropic ──
 const seen = [];
-let failNext = false;
+let failNext = 0;
 if (AI) {
   const msg = (content, stop) => ({ id: 'msg_test', type: 'message', role: 'assistant', model: 'claude-opus-5-5', content, stop_reason: stop, stop_sequence: null, usage: { input_tokens: 100, output_tokens: 20, cache_read_input_tokens: 50, cache_creation_input_tokens: 0 } });
   const text = (t) => msg([{ type: 'text', text: t }], 'end_turn');
@@ -25,7 +25,7 @@ if (AI) {
       for (const m of b.messages ?? []) if (Array.isArray(m.content) && m.content.length === 1 && m.content[0].type === 'text') { m.cached = Boolean(m.content[0].cache_control); m.content = m.content[0].text; }
       seen.push({ url: req.url, beta: req.headers['anthropic-beta'], key: req.headers['x-api-key'], body: b });
       res.setHeader('content-type', 'application/json');
-      if (failNext) { failNext = false; res.statusCode = 400; return res.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'fallo de prueba' } })); }
+      if (failNext > 0) { failNext--; res.statusCode = 400; return res.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'fallo de prueba' } })); }
       const last = b.messages.at(-1);
       let out;
       if (Array.isArray(last.content) && last.content[0]?.type === 'tool_result') {
@@ -163,8 +163,8 @@ if (!AI) {
   s = await call('POST', '/api/athena/inbound', adm, { phone: '3005557777', text: 'sí' });
   d = await conv(s.json.conversationId);
   check('a un bloqueado no le crea pedido y lo pasa a una persona', !d.conversation.orderCode && d.conversation.status === 'humano' && d.conversation.handoffReason.includes('bloqueados'), d.conversation);
-  // Fallo de la API: no se inventa respuesta
-  failNext = true;
+  // Fallo de la API (también en el reintento sin marcas de caché): no se inventa respuesta
+  failNext = 2;
   s = await call('POST', '/api/athena/inbound', adm, { phone: '3005556666', text: 'Hola' });
   d = await conv(s.json.conversationId);
   check('si la IA falla, no responde y pasa a una persona', s.json.answered === false && s.json.mode === 'error' && d.messages.filter((m) => m.role === 'athena').length === 0 && d.conversation.status === 'humano' && d.conversation.handoffReason.includes('no pudo responder'), d.conversation);
