@@ -357,6 +357,16 @@ check('la revisión se puede quitar', au.sales.find((x) => x.id === first.id)?.v
 check('una venta que no existe no se puede revisar', (await call('PUT', '/api/athena/audit/00000000-0000-4000-8000-000000000000', sup, { verdict: 'ok' })).status === 404);
 check('un veredicto inventado no se acepta', (await call('PUT', `/api/athena/audit/${first.id}`, sup, { verdict: 'tal vez' })).status === 400);
 check('la vendedora no ve el auditor', (await call('GET', '/api/athena/audit', await login('vendedora1'))).status === 403);
+// ── Buscar un cliente en las ventas del formulario (las hojas) ──
+r = await call('GET', '/api/athena/audit/search?q=300%20777%209001', sup);
+check('busca por celular en las hojas y trae la venta del vendedor', r.status === 200 && r.json.sheets.home === 'ok' && r.json.sales.length === 1 && r.json.sales[0].seller === 'Carolina' && r.json.sales[0].athena === false && r.json.sales[0].sheet === 'País y Bogotá' && r.json.sales[0].value === 116800 && r.json.sales[0].page === 'tienda 35' && r.json.sales[0].at === '2026-12-07T20:20:11.000Z', r.json);
+r = await call('GET', '/api/athena/audit/search?q=3007779003', sup);
+check('también lo encuentra por el segundo celular', r.json.sales?.length === 1 && r.json.sales[0].seller === 'Juan David' && r.json.sales[0].phone2 === '3007779003', r.json);
+r = await call('GET', '/api/athena/audit/search?q=3007770005', sup);
+check('un cliente con varios pedidos sale con todos', r.json.sales?.length >= 1 && r.json.sales.some((x) => x.seller === 'Carolina'), r.json);
+check('si no hay ventas de ese cliente, la lista sale vacía', (await call('GET', '/api/athena/audit/search?q=3999999999', sup)).json.sales?.length === 0);
+check('una búsqueda de menos de tres letras no se acepta, y la vendedora no puede buscar', (await call('GET', '/api/athena/audit/search?q=ab', sup)).status === 400 && (await call('GET', '/api/athena/audit/search?q=3007779001', await login('vendedora1'))).status === 403);
+
 // Con la hoja caída el auditor sigue mostrando las ventas, avisa que no la pudo leer y no inventa repetidos.
 sheetDown = true;
 au = (await call('GET', '/api/athena/audit?days=3', sup)).json;

@@ -4,6 +4,7 @@
 import { db } from '../db/db.ts';
 import { SELLER_CLOSED } from './engine.ts';
 import { phoneKey, recentSales, sheetRefOf } from './sheet-check.ts';
+import { plainText } from './gforms.ts';
 
 /** Días alrededor de la venta en que otro pedido del mismo celular cuenta como repetido. */
 const NEAR_DAYS = 7;
@@ -151,4 +152,36 @@ export async function reviewSale(companyId: string, conversationId: string, verd
     );
   }
   return true;
+}
+
+export interface FormSale { at: string; sheet: 'País y Bogotá' | 'oficina'; seller: string; athena: boolean; name: string; phone: string; phone2: string; value: number; page: string; city: string; order: string }
+
+/**
+ * Busca en las hojas de respuestas del formulario (País y Bogotá y oficina) las ventas de un cliente, de Athena y de los
+ * vendedores. Con números busca por celular; con letras, por nombre. Solo lee.
+ */
+export async function searchFormSales(companyId: string, query: string, days: number): Promise<{ sheets: { home: SheetState; office: SheetState }; sales: FormSale[]; more: boolean }> {
+  const s = (await db.query<{ form_home_sheet_url: string; form_office_sheet_url: string }>(`SELECT form_home_sheet_url, form_office_sheet_url FROM athena_settings WHERE company_id = $1`, [companyId])).rows[0];
+  const digits = query.replace(/\D/g, '');
+  const byPhone = digits.length >= 7 && !/[a-záéíóúñ]/i.test(query);
+  const needle = byPhone ? digits.slice(-10) : plainText(query);
+  const sheets = { home: 'sin_conectar' as SheetState, office: 'sin_conectar' as SheetState };
+  const found: FormSale[] = [];
+  for (const [key, sheet, url] of [['home', 'País y Bogotá', s?.form_home_sheet_url ?? ''], ['office', 'oficina', s?.form_office_sheet_url ?? '']] as const) {
+    const ref = url ? sheetRefOf(url) : null;
+    if (!ref) continue;
+    try {
+      for (const r of await recentSales(ref, days)) {
+        if (!(byPhone ? r.phones.some((p) => p.includes(needle)) : plainText(r.name).includes(needle))) continue;
+        const at = sheetTime(r.when);
+        if (Number.isNaN(at)) continue;
+        found.push({ at: new Date(at).toISOString(), sheet, seller: r.seller, athena: r.seller.trim().toLowerCase() === 'athena', name: r.name, phone: r.phones[0] ?? '', phone2: r.phones[1] ?? '', value: Number(r.value) || 0, page: r.page, city: r.city, order: r.order.slice(0, 300) });
+      }
+      sheets[key] = 'ok';
+    } catch {
+      sheets[key] = 'no_legible';
+    }
+  }
+  found.sort((a, b) => b.at.localeCompare(a.at));
+  return { sheets, sales: found.slice(0, 100), more: found.length > 100 };
 }

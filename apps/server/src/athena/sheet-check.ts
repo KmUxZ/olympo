@@ -7,7 +7,7 @@ const TIMEOUT = 8_000;
 const TTL = 60_000;
 
 export interface SheetRef { id: string; gid: string }
-export interface SheetSale { when: string; seller: string; value: string; phones: string[] }
+export interface SheetSale { when: string; seller: string; value: string; phones: string[]; /** Datos para mostrar la venta: pueden faltar si la hoja no trae esa columna. */ name: string; page: string; city: string; order: string }
 export interface PriorSale { when: string; seller: string; value: string; sheet: 'domicilio' | 'oficina' }
 
 /** Identificador de la hoja y de la pestaña a partir del enlace que se copia del navegador. */
@@ -72,10 +72,13 @@ export async function recentSales(ref: SheetRef, days: number, fresh = false): P
   const head = (rows[0] ?? []).map(plainText);
   const col = (prefix: string) => head.findIndex((h) => h.startsWith(prefix));
   const seller = col('vendedor'), phone1 = col('celular 1'), phone2 = col('celular 2'), value = col('valor');
+  const name = col('nombre'), page = col('pagina'), city = col('ciudad'), order = col('pedido');
+  const cell = (r: string[], i: number) => (i >= 0 ? (r[i] ?? '').trim() : '');
   if (seller < 0 || phone1 < 0) throw new Error('hoja_sin_columnas');
   const sales = rows.slice(1).map((r) => ({
     when: (r[0] ?? '').trim(), seller: (r[seller] ?? '').trim(), value: value >= 0 ? (r[value] ?? '').replace(/\D/g, '') : '',
     phones: [r[phone1] ?? '', phone2 >= 0 ? (r[phone2] ?? '') : ''].map(phoneKey).filter(Boolean),
+    name: cell(r, name), page: cell(r, page), city: cell(r, city), order: cell(r, order),
   })).filter((s) => s.when && s.phones.length);
   cache.set(key, { at: Date.now(), sales });
   return sales;

@@ -16,6 +16,8 @@ interface Audit {
   byDay: { day: string; total: number; rojo: number; amarillo: number; value: number }[];
   sales: Sale[];
 }
+interface FormSale { at: string; sheet: string; seller: string; athena: boolean; name: string; phone: string; phone2: string; value: number; page: string; city: string; order: string }
+interface Search { sheets: { home: SheetState; office: SheetState }; sales: FormSale[]; more: boolean }
 type Tab = 'revisar' | 'rojo' | 'amarillo' | 'ok' | 'revisadas';
 const RANGES = [{ days: 1, label: 'Últimas 24 horas' }, { days: 2, label: 'Últimos 2 días' }, { days: 7, label: 'Últimos 7 días' }, { days: 14, label: 'Últimos 14 días' }];
 const money = (n: number) => `$${Math.round(n).toLocaleString('es-CO')}`;
@@ -29,6 +31,9 @@ export function AthenaAudit() {
   const [tab, setTab] = useState<Tab>('revisar');
   const [busy, setBusy] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [term, setTerm] = useState('');
+  const [found, setFound] = useState<Search | null>(null);
+  const [searching, setSearching] = useState(false);
   const a = data.data;
   const sales = a?.sales ?? [];
   const groups: Record<Tab, Sale[]> = {
@@ -48,6 +53,22 @@ export function AthenaAudit() {
   ];
   const shown = groups[tab];
   const sheetProblems = a ? ([['País y Bogotá', a.sheets.home], ['oficina', a.sheets.office]] as const).filter(([, s]) => s !== 'ok') : [];
+
+  /** Busca al cliente en las dos hojas del formulario: con números por celular, con letras por nombre. */
+  async function search(e: React.FormEvent) {
+    e.preventDefault();
+    const q = term.trim();
+    if (q.length < 3) return;
+    setSearching(true);
+    setError(null);
+    try {
+      setFound(await api<Search>('GET', `/api/athena/audit/search?q=${encodeURIComponent(q)}`));
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setSearching(false);
+    }
+  }
 
   async function decide(s: Sale, verdict: Verdict) {
     setBusy(s.id);
@@ -103,6 +124,43 @@ export function AthenaAudit() {
           </div>
         ) : <Empty>Athena no registró ventas en este rango.</Empty>}
         {a && a.summary.notInSheet > 0 && <p className="small muted" style={{ marginTop: 'var(--space-2)' }}>{a.summary.notInSheet} de estas ventas ya no tienen su fila en las hojas (alguien la borró).</p>}
+      </div>
+
+      <div className="card">
+        <div className="card-head"><h3>Buscar en las ventas del formulario</h3></div>
+        <p className="small muted" style={{ marginTop: 0 }}>Busca un cliente en las dos hojas (País y Bogotá y oficina), con las ventas de Athena y de los vendedores de los últimos 30 días. Escribe el celular o el nombre.</p>
+        <form className="row" style={{ gap: 8, flexWrap: 'wrap' }} onSubmit={search}>
+          <input aria-label="Celular o nombre del cliente" placeholder="Celular o nombre del cliente" value={term} onChange={(e) => setTerm(e.target.value)} style={{ flex: '1 1 260px', minWidth: 0 }} />
+          <button className="btn" type="submit" disabled={searching || term.trim().length < 3}>{searching ? 'Buscando…' : 'Buscar'}</button>
+          {found && <button className="btn" type="button" onClick={() => { setFound(null); setTerm(''); }}>Limpiar</button>}
+        </form>
+        {found && (
+          <>
+            {([['País y Bogotá', found.sheets.home], ['oficina', found.sheets.office]] as const).filter(([, st]) => st !== 'ok').map(([name, st]) => <p key={name} className="small" style={{ color: 'var(--color-warn)' }}>La hoja de {name} {SHEET_NOTE[st]}: ahí no se buscó.</p>)}
+            {found.sales.length ? (
+              <div className="table-wrap" style={{ marginTop: 'var(--space-2)' }}>
+                <table>
+                  <thead><tr><th>Fecha</th><th>Lo subió</th><th>Hoja</th><th>Cliente</th><th>Celular</th><th>Valor</th><th>Pedido</th><th></th></tr></thead>
+                  <tbody>
+                    {found.sales.map((f, i) => (
+                      <tr key={`${f.at}-${i}`}>
+                        <td className="nowrap">{when(f.at)}</td>
+                        <td>{f.athena ? <Badge tone="plain">Athena</Badge> : f.seller || '—'}</td>
+                        <td>{f.sheet}</td>
+                        <td>{f.name || '—'}{f.city && <span className="sub">{f.city}</span>}</td>
+                        <td className="nowrap">{f.phone}{f.phone2 && <span className="sub">{f.phone2}</span>}</td>
+                        <td className="nowrap">{f.value ? money(f.value) : '—'}</td>
+                        <td style={{ maxWidth: 320 }}>{f.order || '—'}{f.page && <span className="sub">{f.page}</span>}</td>
+                        <td className="nowrap">{f.athena && f.phone && <Link className="btn sm" to={`/athena/conversaciones?q=${encodeURIComponent(f.phone)}`}>Ver el chat</Link>}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : <Empty>No hay ventas de ese cliente en las hojas en los últimos 30 días.</Empty>}
+            {found.sales.length > 1 && <p className="small muted">{found.sales.length} pedidos{found.more ? ' (se muestran los 100 más recientes)' : ''}. Si son del mismo cliente y de fechas cercanas, revisa si es un repetido.</p>}
+          </>
+        )}
       </div>
 
       <div className="card">

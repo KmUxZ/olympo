@@ -15,7 +15,7 @@ import { healthOf, speedOf } from './health.ts';
 import * as alerts from './alerts.ts';
 import * as followups from './followups.ts';
 import * as learning from './learning.ts';
-import { auditSales, reviewSale } from './audit.ts';
+import { auditSales, reviewSale, searchFormSales } from './audit.ts';
 import * as pancake from '../hermes/pancake.ts';
 import { assignAd } from './ads.ts';
 import * as metaAds from './meta-ads.ts';
@@ -441,6 +441,11 @@ export function athenaRoutes(app: FastifyInstance): void {
   app.get('/api/athena/audit', guard('admin', 'supervisor'), async (req) => {
     const q = parse(z.object({ days: z.coerce.number().int().min(1).max(14).default(2) }), req.query);
     return auditSales(req.ctx.companyId, q.days);
+  });
+  /** Buscar un cliente en las ventas del formulario (las dos hojas), por celular o por nombre. */
+  app.get('/api/athena/audit/search', guard('admin', 'supervisor'), async (req) => {
+    const q = parse(z.object({ q: z.string().trim().min(3).max(60), days: z.coerce.number().int().min(1).max(90).default(30) }), req.query);
+    return searchFormSales(req.ctx.companyId, q.q, q.days);
   });
   /** Quien revisa deja dicho si la venta está bien o es repetida. */
   app.put('/api/athena/audit/:id', guard('admin', 'supervisor'), async (req) => {
