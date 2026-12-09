@@ -4,7 +4,7 @@
 
 const TIMEOUT = 20_000;
 /** Para probar contra un formulario de mentira se puede cambiar el servidor con ATHENA_FORMS_URL. */
-const docsBase = () => (process.env.ATHENA_FORMS_URL ?? 'https://docs.google.com').replace(/\/+$/, '');
+export const docsBase = () => (process.env.ATHENA_FORMS_URL ?? 'https://docs.google.com').replace(/\/+$/, '');
 
 export class FormError extends Error {
   code: string;
