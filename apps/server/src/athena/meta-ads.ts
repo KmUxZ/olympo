@@ -16,7 +16,7 @@ import { assignAd, isAssigned } from './ads.ts';
 const graphUrl = () => (process.env.META_GRAPH_URL ?? 'https://graph.facebook.com/v24.0').replace(/\/+$/, '');
 /** En las pruebas, los enlaces cortos se resuelven contra un servidor de mentira en vez de fb.me. */
 const shortOrigin = () => (process.env.META_SHORTLINK_ORIGIN ?? '').replace(/\/+$/, '');
-const TIMEOUT_MS = 15_000;
+const TIMEOUT_MS = 30_000;
 
 export class MetaError extends Error {
   readonly kind: 'permiso' | 'red' | 'meta';
@@ -29,11 +29,15 @@ interface Page<T> { data?: T[]; paging?: { cursors?: { after?: string }; next?: 
 async function graph<T>(token: string, path: string, params: Record<string, string> = {}): Promise<T> {
   const url = new URL(graphUrl() + path);
   for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
-  let res: Response;
-  try {
-    res = await fetch(url, { headers: { authorization: `Bearer ${token}`, 'user-agent': 'OLYMPO/1.0' }, signal: AbortSignal.timeout(TIMEOUT_MS) });
-  } catch {
-    throw new MetaError('No se pudo conectar con Meta. Se reintenta solo.', 'red');
+  let res: Response | undefined;
+  // Un corte o una respuesta lenta de Meta no tumba toda la lectura: se intenta hasta tres veces.
+  for (let attempt = 0; !res; attempt++) {
+    try {
+      res = await fetch(url, { headers: { authorization: `Bearer ${token}`, 'user-agent': 'OLYMPO/1.0' }, signal: AbortSignal.timeout(TIMEOUT_MS) });
+    } catch {
+      if (attempt >= 2) throw new MetaError('No se pudo conectar con Meta. Se reintenta solo.', 'red');
+      await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
+    }
   }
   const json = (await res.json().catch(() => ({}))) as T & { error?: { message?: string; code?: number; type?: string } };
   if (json.error || !res.ok) {
@@ -194,7 +198,8 @@ export function syncCreatives(companyId: string, quick = false): Promise<number>
       const accounts = await every<{ account_id?: string; id?: string }>(token, '/me/adaccounts', { fields: 'account_id', limit: '200' }, 5);
       const ids = accounts.map((a) => String(a.account_id ?? a.id ?? '').replace(/^act_/, '')).filter(Boolean);
       const known = new Set((await db.query<{ creative_id: string }>(`SELECT creative_id FROM athena_meta_creatives WHERE company_id = $1`, [companyId])).rows.map((r) => r.creative_id));
-      const first = known.size === 0;
+      // Mientras no haya una lectura completa terminada, se lee todo: una lectura que se cortó a medias no cuenta.
+      const first = known.size === 0 || (!quick && !(await db.query<{ synced_at: Date | null }>(`SELECT synced_at FROM athena_meta WHERE company_id = $1`, [companyId])).rows[0]?.synced_at);
       // El enlace de Instagram de cada anuncio es un dato aparte: si Meta no lo entrega con este permiso, se lee lo demás.
       let fields = `${CREATIVE_FIELDS},instagram_permalink_url`;
       if (ids.length) {
