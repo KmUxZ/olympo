@@ -267,6 +267,27 @@ check('una transportadora que no es de LogiGho no se adivina: no sale nada y lo 
 r = await guide(o17.id, { carrier: 'ENVIA' });
 check('eligiéndola a mano, la guía sale', r.status === 200 && sent.at(-1).body.transportadora === 'ENVIA', sent.at(-1)?.body?.transportadora);
 
+// ───────── Al importar, la guía se puede pedir de una vez si el pedido nace confirmado ─────────
+const rowsG = [linea('Nora Veinte', '3005552020', 'TIENDA UNO'), fila('Omar Veintiuno', '3005552021', {})];
+r = await call('POST', '/api/hermes/import/preview', sup, { rows: rowsG });
+check('si el cliente debe confirmar primero, ninguna fila ofrece la guía al importar', r.status === 200 && r.json.rows.every((x) => x.ok && x.guide === false), r.json.rows);
+const hs = (await call('GET', '/api/hermes/settings', adm)).json.settings;
+const hsBase = { reminderMinutes: hs.reminderMinutes, escalateMinutes: hs.escalateMinutes, botName: hs.botName, noReplyAction: hs.noReplyAction };
+r = await call('PUT', '/api/hermes/settings', adm, { ...hsBase, confirmationMode: 'ninguna' });
+check('se deja que los pedidos nazcan confirmados', r.status === 200, r.json);
+r = await call('POST', '/api/hermes/import/preview', sup, { rows: rowsG });
+check('la fila de LogiGho ofrece su guía y la que no tiene operador no', r.json.rows[0].guide === true && r.json.rows[1].guide === false, r.json.rows);
+before = sent.length;
+r = await call('POST', '/api/hermes/import', sup, { rows: [...rowsG, linea('Nora Veinte', '3005552020', 'TIENDA UNO')] });
+check('importar no pide ninguna guía por su cuenta', r.status === 200 && r.json.created.length === 3 && sent.length === before, [r.json, sent.length - before]);
+const [c20, c21, c20b] = r.json.created;
+check('dice cuáles pedidos ya pueden pedir su guía', c20.guide === true && Boolean(c20.id) && c21.guide === false && !c21.guideNote, r.json.created);
+check('un posible repetido no se manda a guía solo: se explica', c20b.guide === false && /repetido/.test(c20b.guideNote), c20b);
+r = await guide(c20.id);
+d = await get(c20.id);
+check('la guía del recién importado sale de una, por la tienda de su línea', r.status === 200 && r.json.state === 'creada' && sent.at(-1).body.tiendaId === 501 && d.order.status === 'despachado' && d.order.trackingNumber === r.json.guide, [r.json, d.order.status]);
+await call('PUT', '/api/hermes/settings', adm, { ...hsBase, confirmationMode: 'obligatoria' });
+
 // ───────── Desconectar ─────────
 r = await call('DELETE', `/api/hermes/operators/${L}/logigho`, adm);
 r = await call('GET', '/api/hermes/operators', adm);

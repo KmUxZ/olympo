@@ -523,6 +523,8 @@ export function hermesRoutes(app: FastifyInstance): void {
   async function inspectRows(ctx: Ctx, rows: z.infer<typeof importRow>[]) {
     const sellers = (await db.query(`SELECT id, name, email FROM core_users WHERE company_id = $1 AND status = 'active'`, [ctx.companyId])).rows;
     const operators = (await db.query<ImportOperator>(`SELECT id, name, driver, api_config FROM hermes_operators WHERE company_id = $1 AND active`, [ctx.companyId])).rows;
+    // La guía de LogiGho se puede pedir apenas se crea el pedido solo si nace confirmado (no espera la respuesta del cliente).
+    const bornConfirmed = (await bot.settingsOf(ctx.companyId)).confirmationMode !== 'obligatoria';
     const seen = new Map<string, number>();
     const out = [];
     for (const [index, row] of rows.entries()) {
@@ -533,7 +535,7 @@ export function hermesRoutes(app: FastifyInstance): void {
         if (seen.has(phone)) r.warnings.push(`El teléfono se repite en la fila ${seen.get(phone)! + 1} de este archivo.`);
         else seen.set(phone, index);
       }
-      out.push({ index, ok: r.errors.length === 0, errors: r.errors, warnings: r.warnings, order: r.order, pre: r.pre, document: r.document, operatorId: r.operatorId, store: r.store, carrier: r.carrier, carrierName: CARRIER_NAMES[r.carrier] ?? r.carrier, operatorName: operators.find((op) => op.id === r.operatorId)?.name ?? '', storeName: r.store, customerName: row.customerName, phone, city: r.pre?.addressCheck.city?.name ?? row.city, address: r.pre?.fullAddress ?? row.address });
+      out.push({ index, ok: r.errors.length === 0, errors: r.errors, warnings: r.warnings, order: r.order, pre: r.pre, document: r.document, operatorId: r.operatorId, store: r.store, carrier: r.carrier, guide: bornConfirmed && r.errors.length === 0 && operators.some((op) => op.id === r.operatorId && op.driver === 'logigho' && op.api_config), carrierName: CARRIER_NAMES[r.carrier] ?? r.carrier, operatorName: operators.find((op) => op.id === r.operatorId)?.name ?? '', storeName: r.store, customerName: row.customerName, phone, city: r.pre?.addressCheck.city?.name ?? row.city, address: r.pre?.fullAddress ?? row.address });
     }
     return out;
   }
@@ -558,7 +560,8 @@ export function hermesRoutes(app: FastifyInstance): void {
   app.post('/api/hermes/import', guard('admin', 'supervisor'), async (req) => {
     const b = parse(importBody, req.body);
     const rows = await inspectRows(req.ctx, b.rows);
-    const created: { index: number; code: string }[] = [];
+    // `guide`: el pedido nació confirmado y sale por LogiGho, así que su guía se puede pedir ya. '' si sí; si no, el porqué.
+    const created: { index: number; code: string; id: string; guide: boolean; guideNote: string }[] = [];
     const skipped: { index: number; customerName: string; errors: string[] }[] = [];
     for (const r of rows) {
       if (!r.ok || !r.order) {
@@ -573,7 +576,9 @@ export function hermesRoutes(app: FastifyInstance): void {
       }
       const res = await createOrder(req.ctx, r.order, pre, 'importacion');
       if (r.document || r.operatorId || r.store || r.carrier) await db.query(`UPDATE hermes_orders SET customer_document = $2, operator_id = $3, store_name = $4, wanted_carrier = $5 WHERE id = $1`, [res.id, r.document, r.operatorId, r.store, r.carrier]);
-      created.push({ index: r.index, code: res.code });
+      // Un posible repetido o un cliente de riesgo los revisa una persona antes de gastar una guía.
+      const guideNote = !r.guide ? '' : res.possibleDuplicateOf ? `Posible repetido del pedido ${res.possibleDuplicateOf}: revísalo antes de generar la guía.` : res.customerRisk === 'alto' ? 'Cliente de riesgo: revísalo antes de generar la guía.' : '';
+      created.push({ index: r.index, code: res.code, id: res.id, guide: r.guide && !guideNote, guideNote });
     }
     await auditBy(req.ctx, { action: 'hermes.importacion', entityType: 'empresa', entityId: req.ctx.companyId, summary: `Importó ${created.length} pedidos (${skipped.length} omitidos)`, metadata: { creados: created.length, omitidos: skipped.length } });
     return { created, skipped };

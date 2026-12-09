@@ -6,8 +6,8 @@ import { Badge, ErrorNote, Modal } from '../../components/ui';
 import { parseSheet, type Row } from './sheet';
 export { parseColumns, parseSheet } from './sheet';
 
-interface PreviewRow { index: number; ok: boolean; errors: string[]; warnings: string[]; customerName: string; phone: string; city: string; address: string; operatorName?: string; storeName?: string; carrierName?: string }
-interface ImportResult { created: { index: number; code: string }[]; skipped: { index: number; customerName: string; errors: string[] }[] }
+interface PreviewRow { index: number; ok: boolean; errors: string[]; warnings: string[]; customerName: string; phone: string; city: string; address: string; operatorName?: string; storeName?: string; carrierName?: string; guide?: boolean }
+interface ImportResult { created: { index: number; code: string; id?: string; guide?: boolean; guideNote?: string }[]; skipped: { index: number; customerName: string; errors: string[] }[] }
 
 // El servidor recibe hasta 300 filas por llamada; los archivos grandes se mandan por partes.
 const MAX_ROWS = 1000;
@@ -23,9 +23,13 @@ export function ImportModal({ onClose, onImported }: { onClose: () => void; onIm
   const [result, setResult] = useState<ImportResult | null>(null);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState('');
+  // Guías de LogiGho que se piden apenas se crean los pedidos: cada una es un envío real, así que se puede apagar.
+  const [withGuides, setWithGuides] = useState(true);
+  const [guides, setGuides] = useState<Record<string, { ok: boolean; text: string }>>({});
   // Resumen de cómo van a salir las filas listas: por operador, transportadora y línea.
   const ready = (preview?.rows ?? []).filter((r) => r.ok);
   const showRoute = ready.some((r) => r.storeName || r.carrierName);
+  const guideCount = ready.filter((r) => r.guide).length;
   const tally = (pick: (r: PreviewRow) => string, empty: string): [string, number][] => {
     const m = new Map<string, number>();
     for (const r of ready) { const k = pick(r) || empty; m.set(k, (m.get(k) ?? 0) + 1); }
@@ -78,6 +82,19 @@ export function ImportModal({ onClose, onImported }: { onClose: () => void; onIm
       setError((err as Error).message);
     }
   }
+  /** Pide a LogiGho la guía de cada pedido recién creado que ya está listo para salir. Una por una: si una falla, las demás siguen. */
+  async function requestGuides(created: ImportResult['created']) {
+    const list = created.filter((c) => c.guide && c.id);
+    for (const [n, c] of list.entries()) {
+      setProgress(`Generando guías: ${n + 1} de ${list.length}…`);
+      try {
+        const res = await api<{ state: string; guide: string; message: string }>('POST', `/api/hermes/orders/${c.id}/guide`, {});
+        setGuides((g) => ({ ...g, [c.code]: { ok: true, text: res.guide ? `Guía ${res.guide}` : res.message } }));
+      } catch (err) {
+        setGuides((g) => ({ ...g, [c.code]: { ok: false, text: (err as Error).message } }));
+      }
+    }
+  }
   async function run() {
     setBusy(true);
     setError(null);
@@ -92,6 +109,7 @@ export function ImportModal({ onClose, onImported }: { onClose: () => void; onIm
         done.skipped.push(...res.skipped.map((c) => ({ ...c, index: c.index + from })));
       }
       setResult(done);
+      if (withGuides) await requestGuides(done.created);
     } catch (err) {
       // Lo que ya se creó queda creado: se muestra, y se dice desde qué fila falta.
       setResult(done);
@@ -103,7 +121,7 @@ export function ImportModal({ onClose, onImported }: { onClose: () => void; onIm
     }
   }
   return (
-    <Modal title="Importar pedidos en lote" onClose={onClose} wide>
+    <Modal title="Importar pedidos en lote" onClose={busy ? () => {} : onClose} wide>
       <div className="modal-body">
         <ErrorNote error={error} />
 
@@ -119,7 +137,31 @@ export function ImportModal({ onClose, onImported }: { onClose: () => void; onIm
                 <tbody>{result.skipped.map((s) => <tr key={s.index}><td>{s.index + 1}</td><td>{s.customerName || '—'}</td><td>{s.errors.join(' ')}</td></tr>)}</tbody>
               </table>
             )}
-            <div className="actions"><button className="btn primary" onClick={onClose}>Listo</button></div>
+            {(busy || Object.keys(guides).length > 0 || result.created.some((c) => c.guideNote)) && (
+              <>
+                <div className="small" role="status">
+                  <strong>Guías de LogiGho:</strong> {busy ? progress || 'Generando…' : `${Object.values(guides).filter((g) => g.ok).length} pedida(s)${Object.values(guides).some((g) => !g.ok) ? `, ${Object.values(guides).filter((g) => !g.ok).length} sin crear` : ''}.`}
+                  {!busy && ' Las que no se crearon se generan en Pedidos, después de corregir lo que dice cada una.'}
+                </div>
+                <div className="table-wrap" style={{ maxHeight: '40vh', overflowY: 'auto' }}>
+                  <table>
+                    <thead><tr><th>Pedido</th><th>Guía</th></tr></thead>
+                    <tbody>
+                      {result.created.filter((c) => guides[c.code] || c.guideNote || (busy && c.guide)).map((c) => {
+                        const g = guides[c.code];
+                        return (
+                          <tr key={c.code}>
+                            <td className="nowrap"><strong>{c.code}</strong><span className="sub">fila {c.index + 1}</span></td>
+                            <td>{g ? (g.ok ? <Badge tone="ok">{g.text}</Badge> : <><Badge tone="danger">No se creó</Badge><div className="small muted">{g.text}</div></>) : c.guideNote ? <><Badge tone="warn">No se pidió</Badge><div className="small muted">{c.guideNote}</div></> : <span className="muted">En espera…</span>}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
+            <div className="actions"><button className="btn primary" disabled={busy} onClick={onClose}>{busy ? 'Generando guías…' : 'Listo'}</button></div>
           </>
         ) : !preview ? (
           <>
@@ -147,7 +189,7 @@ export function ImportModal({ onClose, onImported }: { onClose: () => void; onIm
               </div>
               <div className="actions">
                 <button className="btn" disabled={busy} onClick={() => setPreview(null)}>Volver a editar</button>
-                <button className="btn primary" disabled={busy || preview.valid === 0} onClick={() => void run()}>{busy ? progress || 'Creando…' : `Crear ${preview.valid.toLocaleString('es-CO')} pedido(s)`}</button>
+                <button className="btn primary" disabled={busy || preview.valid === 0} onClick={() => void run()}>{busy ? progress || 'Creando…' : `Crear ${preview.valid.toLocaleString('es-CO')} pedido(s)${withGuides && guideCount ? ` y generar ${guideCount.toLocaleString('es-CO')} guía(s)` : ''}`}</button>
               </div>
             </div>
             {groups.length > 0 && (
@@ -160,10 +202,22 @@ export function ImportModal({ onClose, onImported }: { onClose: () => void; onIm
                 ))}
               </div>
             )}
-            <div className="alert" role="note" style={{ margin: 0 }}>
+            {guideCount > 0 ? (
+              <div className={`alert ${withGuides ? 'warn' : ''}`} role="note" style={{ margin: 0 }}>
+                <label className="row" style={{ gap: 8, alignItems: 'flex-start', cursor: 'pointer' }}>
+                  <input type="checkbox" checked={withGuides} disabled={busy} onChange={(e) => setWithGuides(e.target.checked)} style={{ marginTop: 3 }} />
+                  <span>
+                    <strong>Generar de una vez las {guideCount.toLocaleString('es-CO')} guía(s) de LogiGho.</strong> Cada guía es un envío real y cuesta: revisa direcciones y valores antes de crear.
+                    {' '}No subas esta misma hoja en LogiGho, porque saldrían guías repetidas.{guideCount < ready.length ? ` Las otras ${(ready.length - guideCount).toLocaleString('es-CO')} fila(s) se crean sin guía.` : ''}
+                  </span>
+                </label>
+              </div>
+            ) : (
+              <div className="alert" role="note" style={{ margin: 0 }}>
               <strong>Crear los pedidos no genera guías.</strong> Solo le pide la confirmación a cada cliente. Las guías se generan después en Pedidos,
               {showRoute ? ' y cada una sale por la tienda y la transportadora de su fila.' : ' cuando eliges el operador.'}
-            </div>
+              </div>
+            )}
             <div className="table-wrap" style={{ maxHeight: '50vh', overflowY: 'auto' }}>
               <table>
                 <thead><tr><th>Fila</th><th>Cliente</th><th>Dirección</th>{showRoute && <th>Sale por</th>}<th>Resultado</th><th>Detalle</th></tr></thead>
