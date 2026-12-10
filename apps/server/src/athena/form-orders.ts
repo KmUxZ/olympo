@@ -11,6 +11,8 @@ import type { FormInfo, Role } from './gforms.ts';
 export interface FormConfig { homeId: string; officeId: string; seller: string; page: string; homeSheet?: string; officeSheet?: string }
 export interface FormDraft {
   nombre?: string; direccion?: string; barrio?: string; ciudad?: string; departamento?: string; productos?: string; total?: number; indicaciones?: string;
+  /** Nombre del producto del catálogo que compra: trae el equipo, la marca o la línea («Polo Millonarios»). */
+  producto_catalogo?: string;
   /** Cómo lo recibe: en su dirección o en una oficina de la transportadora. */
   entrega?: 'domicilio' | 'oficina';
   /** Oficina donde lo recoge (solo con entrega en oficina). */
@@ -121,11 +123,19 @@ const tidy = (t: string) => t
  * Las prendas iguales de la misma talla se juntan en un renglón con la cantidad sumada y los colores o diseños seguidos:
  * «1 camiseta negra talla S, 1 camiseta roja talla S» → «2 CAMISETAS T:S NEGRA, ROJA».
  * No se pierde nada: si al juntar no cuadran las cantidades o las tallas, va el texto tal cual, solo abreviado.
+ * Con el nombre del producto del catálogo se completa lo que Athena no escribió en el pedido: el equipo, la marca o la
+ * línea («Polo Millonarios» + «3 polos talla M» → «3 POLOS MILLONARIOS T:M»).
  */
-export function shortOrder(text: string): string {
+export function shortOrder(text: string, catalog = ''): string {
   const clean = text.replace(/\s+/g, ' ').trim();
   if (!clean) return '';
-  const light = tidy(clean.replace(new RegExp(SIZE.source, 'gi'), 'T:$1'));
+  const key = (n: string) => plainText(n).replace(/(es|s)$/, '');
+  // Palabras del nombre del catálogo que dicen algo (no «combo», «promo», precios ni cantidades).
+  const named = catalog.split(/\s+/).map((w) => w.replace(/[^\p{L}]/gu, '')).filter((w) => w.length > 1 && !/^(de|del|la|las|el|los|para|por|con|y|x|combo|combos|promo|promocion|oferta|pack|paquete|docena|par|pares|unidad|unidades)$/.test(plainText(w)));
+  const has = (w: string) => plainText(clean).split(/[^a-z0-9]+/).some((x) => key(x) === key(w));
+  const light0 = tidy(clean.replace(new RegExp(SIZE.source, 'gi'), 'T:$1'));
+  const missingAll = named.slice(1, 5).filter((w) => !has(w));
+  const light = missingAll.length ? `${light0} (${tidy(named.slice(0, 5).join(' '))})` : light0;
   const parts = clean.split(/\s*(?:[,;+\n]|\s+y\s+(?=\d))\s*/i).map((x) => x.trim()).filter(Boolean);
   const items: { qty: number; noun: string; size: string; desc: string }[] = [];
   for (const part of parts) {
@@ -143,7 +153,6 @@ export function shortOrder(text: string): string {
     if (!noun) return light;
     items.push({ qty, noun, size: size.toUpperCase(), desc: more.join(' ') });
   }
-  const key = (n: string) => plainText(n).replace(/(es|s)$/, '');
   const groups: { qty: number; noun: string; size: string; descs: { qty: number; desc: string }[] }[] = [];
   for (const it of items) {
     const g = groups.find((x) => key(x.noun) === key(it.noun) && x.size === it.size);
@@ -159,12 +168,14 @@ export function shortOrder(text: string): string {
     while (words[0][shared] && words.every((w) => w[shared] === words[0][shared]) && (!many || words.every((w) => w.length > shared + 1))) shared++;
     const head = words[0].slice(0, shared).join(' ');
     const list = many ? g.descs.map((x, i) => { const d = words[i].slice(shared).join(' '); return x.qty > 1 && d ? `${x.qty} ${d}` : d; }).filter(Boolean).join(', ') : '';
-    return [String(g.qty), plural(g.noun, g.qty), head, g.size ? `T:${g.size}` : '', list].filter(Boolean).join(' ');
+    // El equipo, la marca o la línea del producto del catálogo, si Athena no lo escribió en ninguna prenda del pedido.
+    const extra = named[0] && key(named[0]) === key(g.noun) ? named.slice(1, 5).filter((w) => !has(w)).join(' ').toUpperCase() : '';
+    return [String(g.qty), plural(g.noun, g.qty), extra, head, g.size ? `T:${g.size}` : '', list].filter(Boolean).join(' ');
   }).join(' + ');
   // Comprobación: las mismas tallas y la misma cantidad total que escribió Athena.
   const sizesIn = [...clean.matchAll(new RegExp(SIZE.source, 'gi'))].map((x) => x[1].toUpperCase()).sort().join();
   const sizesOut = groups.flatMap((g) => g.descs.map(() => g.size)).filter(Boolean).sort().join();
-  return sizesIn === sizesOut && out.length <= light.length ? out : light;
+  return sizesIn === sizesOut && out.length <= light.length + 40 ? out : light;
 }
 
 /** Los datos de la venta puestos en las casillas del formulario que corresponde. */
@@ -176,7 +187,7 @@ export function formValues(cfg: FormConfig, phone: string, d: FormDraft, shippin
   if (!city.ok) throw new FormError('falta_dato', 'La ciudad no está resuelta contra la lista de envíos.');
   const common: Partial<Record<Role, string>> = {
     vendedor: cfg.seller, pagina: cfg.page, nombre: (d.nombre ?? '').trim(), ciudad: city.value, celular1: local10(phone), celular2: d.celular2 ? local10(d.celular2) : '',
-    valor: d.total ? String(d.total + shipping) : '', pedido: shortOrder(d.productos ?? ''), producto: (d.categoria ?? '').trim(),
+    valor: d.total ? String(d.total + shipping) : '', pedido: shortOrder(d.productos ?? '', d.producto_catalogo ?? ''), producto: (d.categoria ?? '').trim(),
   };
   if (office) return { form: 'oficina', id, values: { ...common, direccionOficina: officeText(d) }, address: officeText(d), city: city.value };
   const parts = splitAddress(d.direccion ?? '');
