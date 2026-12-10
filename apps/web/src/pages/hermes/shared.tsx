@@ -29,6 +29,11 @@ export const INCIDENT_STATUS: Record<string, { label: string; tone: string }> = 
 };
 export const CUSTOMER_CHOICE: Record<string, string> = { reprogramar: 'Pide reprogramar la entrega', corrige_direccion: 'Corrigió la dirección', rechaza: 'Ya no quiere el pedido' };
 /** Texto de los productos de un pedido. Los escritos como texto libre se muestran tal cual. */
+/** «Inter», «Interrapidísimo», «envia»… → el código de la transportadora; '' si no es una de las de LogiGho. */
+const carrierCodeOf = (name: string | null | undefined): string => {
+  const k = (name ?? '').toLowerCase().normalize('NFD').replace(/[^a-z]/g, '');
+  return k.startsWith('inter') ? 'INTERRAPIDISIMO' : k.startsWith('envia') ? 'ENVIA' : k === 'tcc' ? 'TCC' : k.startsWith('servientrega') ? 'SERVIENTREGA' : '';
+};
 export const itemsLabel = (items: { name: string; qty: number; free?: boolean }[]) => items.map((i) => (i.free ? i.name : `${i.qty} × ${i.name}`)).join(', ');
 export const money = (n: number) => `$${Number(n ?? 0).toLocaleString('es-CO')}`;
 
@@ -50,7 +55,7 @@ export function OrderDetailModal({ orderId, onClose, onChanged }: { orderId: str
   const canManage = me!.user.role !== 'seller';
   const detail = useApi(`/api/hermes/orders/${orderId}`, 5000);
   const [panel, setPanel] = useState<'despachar' | 'logigho' | 'novedad' | 'cancelar' | 'editar' | null>(null);
-  const [edit, setEdit] = useState<{ customerName: string; phone: string; address: string; city: string; notes: string; items: { free?: boolean; name: string; qty: number; price: number }[] }>({ customerName: '', phone: '', address: '', city: '', notes: '', items: [] });
+  const [edit, setEdit] = useState<{ customerName: string; phone: string; address: string; city: string; notes: string; carrier: string; items: { free?: boolean; name: string; qty: number; price: number }[] }>({ customerName: '', phone: '', address: '', city: '', notes: '', carrier: '', items: [] });
   const operators = useApi<{ operators: { id: string; name: string; carrier: string; active: boolean; hasAccount?: boolean; driver?: string; logigho?: { document?: string; carrier?: string; storeId?: number; stores?: { id: number; name: string }[] } | null }[] }>(canManage ? '/api/hermes/operators' : null);
   const [form, setForm] = useState({ operatorId: '', operatorRef: '', carrier: '', trackingNumber: '', trackingUrl: '', type: 'ausente', description: '', reason: '' });
   const [text, setText] = useState('');
@@ -206,7 +211,7 @@ export function OrderDetailModal({ orderId, onClose, onChanged }: { orderId: str
                     {is('despachado', 'en_reparto') && <button className="btn sm" onClick={() => setPanel('novedad')}>Reportar novedad</button>}
                     {is('despachado', 'en_reparto', 'novedad') && <button className="btn sm" disabled={busy} onClick={() => void act({ action: 'entregado' })}>Entregado</button>}
                     {is('despachado', 'en_reparto', 'novedad') && <button className="btn sm" disabled={busy} onClick={() => window.confirm('¿Marcar el pedido como devuelto?') && void act({ action: 'devuelto' })}>Devuelto</button>}
-                    {is('por_confirmar', 'confirmado') && !o.trackingNumber && !guideBusy && <button className="btn sm" title="Corrige los datos, los productos o el valor mientras el pedido no tenga guía" onClick={() => { setEdit({ customerName: o.customerName ?? '', phone: String(o.phone ?? '').replace(/^57(?=3\d{9}$)/, ''), address: o.address ?? '', city: o.city ?? '', notes: o.notes ?? '', items: (o.items ?? []).map((i: { free?: boolean; name: string; qty: number; price?: number }) => ({ ...(i.free ? { free: true } : {}), name: i.name, qty: i.qty, price: i.price ?? 0 })) }); setPanel('editar'); }}>Editar</button>}
+                    {is('por_confirmar', 'confirmado') && !o.trackingNumber && !guideBusy && <button className="btn sm" title="Corrige los datos, los productos o el valor mientras el pedido no tenga guía" onClick={() => { setEdit({ customerName: o.customerName ?? '', phone: String(o.phone ?? '').replace(/^57(?=3\d{9}$)/, ''), address: o.address ?? '', city: o.city ?? '', notes: o.notes ?? '', carrier: carrierCodeOf(o.wantedCarrier), items: (o.items ?? []).map((i: { free?: boolean; name: string; qty: number; price?: number }) => ({ ...(i.free ? { free: true } : {}), name: i.name, qty: i.qty, price: i.price ?? 0 })) }); setPanel('editar'); }}>Editar</button>}
                     {is('por_confirmar', 'confirmado', 'novedad') && <button className="btn sm danger" onClick={() => setPanel('cancelar')}>Cancelar pedido</button>}
                     {o.sellerUserId && !o.correctionRequestedAt && !asking && <button className="btn sm" onClick={() => setAsking(true)}>Pedir corrección a la vendedora</button>}
                   </div>
@@ -284,7 +289,7 @@ export function OrderDetailModal({ orderId, onClose, onChanged }: { orderId: str
                   </form>
                 )}
                 {panel === 'editar' && (
-                  <form className="stack" onSubmit={(e: FormEvent) => { e.preventDefault(); void run(async () => { const res = await api<{ changes: string[] }>('PUT', `/api/hermes/orders/${orderId}`, { customerName: edit.customerName, phone: edit.phone, address: edit.address, city: edit.city, notes: edit.notes, items: edit.items.map((i) => ({ ...i, qty: Number(i.qty) || 1, price: Number(i.price) || 0 })) }); setNotice(res.changes.length ? `Pedido corregido: ${res.changes.join(', ')}.${is('confirmado') && logighoOps.length > 0 ? ' Ya puedes generar la guía.' : ''}` : 'No había nada que cambiar.'); }); }}>
+                  <form className="stack" onSubmit={(e: FormEvent) => { e.preventDefault(); void run(async () => { const res = await api<{ changes: string[] }>('PUT', `/api/hermes/orders/${orderId}`, { customerName: edit.customerName, phone: edit.phone, address: edit.address, city: edit.city, notes: edit.notes, carrier: edit.carrier, items: edit.items.map((i) => ({ ...i, qty: Number(i.qty) || 1, price: Number(i.price) || 0 })) }); setNotice(res.changes.length ? `Pedido corregido: ${res.changes.join(', ')}.${is('confirmado') && logighoOps.length > 0 ? ' Ya puedes generar la guía.' : ''}` : 'No había nada que cambiar.'); }); }}>
                     <h3>Editar el pedido</h3>
                     <div className="row" style={{ flexWrap: 'wrap' }}>
                       <div className="grow"><Field label="Nombre y apellido"><input required minLength={2} maxLength={120} value={edit.customerName} onChange={(e) => setEdit({ ...edit, customerName: e.target.value })} /></Field></div>
@@ -295,6 +300,12 @@ export function OrderDetailModal({ orderId, onClose, onChanged }: { orderId: str
                       <div className="grow"><Field label="Ciudad"><input required minLength={2} maxLength={80} value={edit.city} onChange={(e) => setEdit({ ...edit, city: e.target.value })} /></Field></div>
                       <div className="grow"><Field label="Indicaciones (opcional)"><input maxLength={300} value={edit.notes} onChange={(e) => setEdit({ ...edit, notes: e.target.value })} /></Field></div>
                     </div>
+                    <Field label="Transportadora" hint="Por cuál debe salir la guía. Si una no llega a ese destino o no acepta la contraentrega, prueba con otra.">
+                      <select value={edit.carrier} onChange={(e) => setEdit({ ...edit, carrier: e.target.value })}>
+                        <option value="">La de siempre del operador</option>
+                        {Object.entries(CARRIER_LABEL).map(([code, label]) => <option key={code} value={code}>{label}</option>)}
+                      </select>
+                    </Field>
                     {edit.items.map((it, n) => (
                       <div className="row" key={n} style={{ flexWrap: 'wrap', alignItems: 'flex-end' }}>
                         <div className="grow" style={{ minWidth: 220 }}><Field label={n === 0 ? 'Producto' : `Producto ${n + 1}`}><input required maxLength={400} value={it.name} onChange={(e) => setEdit({ ...edit, items: edit.items.map((x, k) => (k === n ? { ...x, name: e.target.value } : x)) })} /></Field></div>

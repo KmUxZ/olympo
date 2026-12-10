@@ -123,6 +123,10 @@ check('avisos del menú cuentan pedidos por atender', (await call('GET', '/api/a
   let d2 = (await call('GET', `/api/hermes/orders/${made.id}`, admin)).json;
   check('la supervisora edita un pedido sin guía: datos, productos y valor', r.status === 200 && ['nombre', 'dirección', 'indicaciones', 'productos'].every((c) => r.json.changes.includes(c)) && d2.order.customerName === 'Diana Rojas Pérez' && d2.order.city === 'Bogotá' && d2.order.total === 75000 && d2.order.phone === '573007776655' && d2.order.items[0].qty === 1, [r.json, d2.order]);
   check('queda anotado quién lo cambió y qué', d2.events.some((e) => e.type === 'editado' && /valor/.test(e.detail) && /productos/.test(e.detail)), d2.events.map((e) => [e.type, e.detail]));
+  r = await call('PUT', `/api/hermes/orders/${made.id}`, admin, { ...edited, carrier: 'ENVIA' });
+  d2 = (await call('GET', `/api/hermes/orders/${made.id}`, admin)).json;
+  const same = await call('PUT', `/api/hermes/orders/${made.id}`, admin, { ...edited, carrier: 'ENVIA' });
+  check('al editar se puede cambiar la transportadora por la que sale', r.status === 200 && r.json.changes.length === 1 && /transportadora .*Envía/.test(r.json.changes[0]) && d2.order.wantedCarrier === 'ENVIA' && same.json.changes.length === 0, [r.json, d2.order.wantedCarrier, same.json]);
   check('la vendedora no puede editar', (await call('PUT', `/api/hermes/orders/${made.id}`, v1, edited)).status === 403);
   r = await call('PUT', `/api/hermes/orders/${made.id}`, admin, { ...edited, phone: '601 234 5678' });
   const bad = await call('PUT', `/api/hermes/orders/${made.id}`, admin, { ...edited, address: 'por ahí cerca' });

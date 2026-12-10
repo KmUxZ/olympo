@@ -511,7 +511,7 @@ export function hermesRoutes(app: FastifyInstance): void {
     const ctx = req.ctx;
     const { id } = parse(idParam, req.params);
     const b = parse(
-      z.object({ customerName: z.string().trim().min(2).max(120), phone: z.string().trim().min(7).max(25), address: z.string().trim().min(5).max(300), city: z.string().trim().min(2).max(80), notes: z.string().trim().max(300).default(''), items: orderBody.shape.items }),
+      z.object({ customerName: z.string().trim().min(2).max(120), phone: z.string().trim().min(7).max(25), address: z.string().trim().min(5).max(300), city: z.string().trim().min(2).max(80), notes: z.string().trim().max(300).default(''), items: orderBody.shape.items, carrier: z.enum(['', 'INTERRAPIDISIMO', 'ENVIA', 'TCC', 'SERVIENTREGA']).optional() }),
       req.body,
     );
     const o = await loadOrder(ctx, id);
@@ -538,7 +538,12 @@ export function hermesRoutes(app: FastifyInstance): void {
     if (b.notes !== o.notes) changes.push('indicaciones');
     if (itemsText(b.items) !== itemsText(g.items ?? [])) changes.push('productos');
     if (total !== Number(g.total)) changes.push(`valor ($${Number(g.total).toLocaleString('es-CO')} → $${total.toLocaleString('es-CO')})`);
+    // Transportadora por la que debe salir: '' deja la de siempre del operador. Solo cuenta como cambio si de verdad es otra.
+    const wanted = (await db.query<{ wanted_carrier: string }>(`SELECT wanted_carrier FROM hermes_orders WHERE id = $1`, [id])).rows[0].wanted_carrier ?? '';
+    const newCarrier = b.carrier === undefined || b.carrier === (carrierCode(wanted) || wanted) ? null : b.carrier;
+    if (newCarrier !== null) changes.push(`transportadora (${CARRIER_NAMES[carrierCode(wanted)] ?? (wanted || 'la del operador')} → ${CARRIER_NAMES[newCarrier] ?? 'la del operador'})`);
     if (!changes.length) return { ok: true, changes };
+    if (newCarrier !== null) await db.query(`UPDATE hermes_orders SET wanted_carrier = $2 WHERE id = $1`, [id, newCarrier]);
     await db.query(
       `UPDATE hermes_orders SET customer_name = $2, phone = $3, address = $4, city = $5, notes = $6, address_check = $7::jsonb, items = $8::jsonb, total = $9,
               department = coalesce(nullif($10, ''), department), guide_error = '', updated_at = now() WHERE id = $1`,
