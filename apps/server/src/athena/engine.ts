@@ -146,11 +146,18 @@ export function sizesNotSaid(sizes: string[], customerText: string): string[] {
 
 // Palabras de relleno que a veces pone la IA cuando no tiene un motivo: «placeholder», «test», «n/a»…
 const FILLER = /^(placeholder|place holder|test|testing|prueba|motivo|reason|ninguno|ninguna|nada|none|n\/?a|null|undefined|todo|tbd|pendiente|x+)$/i;
+// La IA a veces llama a pasar_a_humano y en el motivo escribe que no había que pasarlo («Error: no debía pasarse; se responde al cliente»).
+const NOT_A_REASON = /\bno (debia|debe|deberia|habia que|hay que|era necesario|es necesario|se debe|se debia|necesita) pasar|\bse responde al cliente\b|\b(llamada|pase|pasada|llamado) (accidental|por error|equivocad)|\bno (era|es) (un )?motivo\b|\bignorar (esta|este)\b/;
+const plain = (t: string) => t.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+/** Quita de una respuesta las líneas que son solo relleno de la IA («n/a», «null»): eso nunca se le manda a un cliente. */
+export function dropFiller(reply: string): string {
+  return reply.split('\n').filter((l) => !/^\s*["'«(]*(n\/a|null|undefined|none|placeholder)["'»).]*\s*$/i.test(l)).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
 /** Un motivo de verdad para pasar el chat: una frase con al menos tres palabras, no una palabra de relleno. */
 export function realReason(reason: string): boolean {
   const text = reason.trim().replace(/^[\s"'«(\[]+|[\s"'»)\].!]+$/g, '');
   const words = text.split(/\s+/).filter((w) => /\p{L}{2,}/u.test(w));
-  return !FILLER.test(text) && text.replace(/[^\p{L}]/gu, '').length >= 8 && words.length >= 3;
+  return !FILLER.test(text) && !NOT_A_REASON.test(plain(text)) && text.replace(/[^\p{L}]/gu, '').length >= 8 && words.length >= 3;
 }
 
 /**
@@ -160,7 +167,9 @@ export function realReason(reason: string): boolean {
  */
 export function onlyOrderReady(reason: string): boolean {
   const t = reason.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
-  const ready = /\b(pedido|venta|compra|orden)\b/.test(t) && /(complet|listo|lista|confirm|registr|crear|cread|subir|cerrad|datos|\btotal\b|\$\s?\d)/.test(t);
+  const ready = (/\b(pedido|venta|compra|orden)\b/.test(t) && /(complet|listo|lista|confirm|registr|crear|cread|subir|cerrad|datos|\btotal\b|\$\s?\d)/.test(t))
+    // También cuando el motivo es el pedido contado sin la palabra «pedido»: «quiere 3 camisetas talla L por $69.900, entrega en oficina de…».
+    || (/\b(quiere|pide|pidio|lleva|compra|ordena)\b/.test(t) && /\$\s?\d|\b\d{2,3}[.,]\d{3}\b/.test(t) && /\b(entrega|envio|enviar|domicilio|oficina|direccion|recoge|contra ?entrega)\b/.test(t));
   const real = /(adelant|anticip|transfer|nequi|daviplata|bancolombia|consign|tarjeta|\bpse\b|link de pago|enlace de pago|program|quincena|cuando le paguen|fecha|reclam|queja|molest|garantia|devoluc|cambi|ya registrad|comprobante|bloquead|mayor|(pide|quiere|solicita|exige)\w* (hablar|una persona|un asesor|asesor|humano)|verific|disponib|no (esta|aparece|existe) en (el )?catalogo|no se pudo|error|fallo|precio distinto|descuento|lista de envios|no llega|cobertura|(pide|quiere|solicita)\w* (ver\b|(las |unas? )?(fotos?|videos?))|(fotos?|videos?) de (lo que|como|su pedido|su paquete|el paquete)|empa[cq])/.test(t);
   return ready && !real;
 }
@@ -803,6 +812,7 @@ export function promisesAnswer(reply: string): boolean {
  *   ha escrito desde entonces), no se le repite: se pasa en silencio.
  */
 async function settleHandoff(c: Conversation, reply: string, wasBot: boolean, hadOrder: string, waiting: boolean): Promise<string> {
+  reply = dropFiller(reply);
   if (!reply || c.is_shadow) return reply;
   if (c.status === 'bot' && c.order_code === hadOrder && promisesAnswer(reply)) {
     const last = (await db.query<{ body: string }>(`SELECT body FROM athena_messages WHERE conversation_id = $1 AND role = 'cliente' ORDER BY created_at DESC, id DESC LIMIT 1`, [c.id])).rows[0]?.body ?? '';

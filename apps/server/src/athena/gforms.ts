@@ -140,6 +140,19 @@ export function pickOption(q: FormQuestion, wanted: string): string | null {
 }
 
 /**
+ * La categoría del producto cuando cada formulario la llama distinto («Intercomunicador» en uno, «MOTEROS CLUB INTERCOMUNICADORES» en otro):
+ * la única opción que comparte una palabra con lo pedido, sin importar plural, mayúsculas ni tildes. `null` si ninguna o más de una.
+ */
+export function closestOption(q: FormQuestion, wanted: string): string | null {
+  const exact = pickOption(q, wanted);
+  if (exact) return exact;
+  const stems = (t: string) => plainText(t).split(/[^a-z0-9]+/).filter((w) => w.length >= 4).map((w) => w.slice(0, 6));
+  const mine = stems(wanted);
+  const hits = q.options.filter((o) => stems(o).some((s) => mine.some((m) => s.startsWith(m) || m.startsWith(s))));
+  return hits.length === 1 ? hits[0] : null;
+}
+
+/**
  * Arma la respuesta y comprueba que el formulario la va a aceptar: que estén todas las obligatorias
  * y que cada lista reciba una de sus opciones. Lanza con un motivo claro si algo no cuadra.
  */
@@ -163,7 +176,7 @@ export function buildAnswers(form: FormInfo, values: Partial<Record<Role, string
       continue;
     }
     if (q.kind === 'lista') {
-      const option = pickOption(q, value);
+      const option = role === 'producto' ? closestOption(q, value) : pickOption(q, value);
       if (!option) throw new FormError('opcion_no_existe', `«${value}» no está entre las opciones de «${label}» en el formulario «${form.title}».`);
       value = option;
     }

@@ -36,6 +36,11 @@ check('una pregunta nueva opcional no estorba', Object.keys(g.buildAnswers({ ...
 const ao = g.buildAnswers(ofi, { vendedor: 'asesora numero 4', nombre: 'Laura', direccionOficina: 'Oficina principal Interrapidísimo', pagina: 'tienda 35', ciudad: 'GRANADA-META', producto: 'tenis', celular1: '3001234567', valor: '120000', pedido: '1 tenis talla 40' });
 check('arma la de Oficina', ao['entry.1984856248'] === 'Oficina principal Interrapidísimo' && ao['entry.213284690'] === 'TENIS' && Object.keys(ao).length === 9, ao);
 
+// Cada formulario llama distinto a la misma categoría (pasó en Moteros Club: «Intercomunicador» contra «MOTEROS CLUB INTERCOMUNICADORES»).
+const cat = (options: string[]) => ({ entry: '1', title: 'PRODUCTO', kind: 'lista', required: true, options }) as any;
+check('la categoría se encuentra aunque el formulario la llame distinto', g.closestOption(cat(['TENIS', 'MOTEROS CLUB INTERCOMUNICADORES', 'CAMISETAS']), 'Intercomunicador') === 'MOTEROS CLUB INTERCOMUNICADORES' && g.closestOption(cat(['Tenis', 'Camisetas']), 'TENIS') === 'Tenis');
+check('si ninguna o más de una se parece, no adivina', g.closestOption(cat(['TENIS', 'CAMISETAS']), 'Intercomunicador') === null && g.closestOption(cat(['CAMISETAS BASICAS', 'CAMISETAS POLO']), 'Camisetas') === null);
+
 // Envío a un Google de mentira
 let got: { path: string; body: URLSearchParams } | null = null; let status = 200;
 const mock = createServer((req, res) => {

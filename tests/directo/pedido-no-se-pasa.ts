@@ -1,6 +1,6 @@
 // Athena no le pasa a una persona un pedido que ella misma puede registrar: qué motivos son solo «el pedido está listo»
 // y cuáles traen una razón de verdad para pasarlo.
-const { onlyOrderReady, realReason } = await import('../../apps/server/src/athena/engine.ts');
+const { onlyOrderReady, realReason, dropFiller } = await import('../../apps/server/src/athena/engine.ts');
 let f = 0; const check = (n: string, c: boolean, x: unknown = '') => { console.log(`${c ? 'OK  ' : 'FAIL'} ${n} ${c ? '' : JSON.stringify(x).slice(0, 400)}`); if (!c) f++; };
 
 const listos = [
@@ -8,6 +8,8 @@ const listos = [
   'Pedido de 5 camisetas básicas por $99.900 más envío $16.900, total $116.800.',
   'Pedido listo para crear: los datos están en la conversación',
   'Venta confirmada, el cliente ya dio todos los datos',
+  // El pedido contado sin la palabra «pedido» (pasó con un cliente de Basicas Store el 9 dic).
+  'El cliente Jhon Perdomo (CC 16187846) quiere 3 camisetas básicas talla L (1 Louis Vuitton vinotinto, 1 Gucci blanca, 1 Tommy Hilfiger negra) por $69.900, entrega en oficina de Inter Rapidísimo en Zuas',
 ];
 for (const r of listos) check(`«${r.slice(0, 50)}…» no se pasa: lo registra Athena`, onlyOrderReady(r), r);
 
@@ -29,6 +31,11 @@ for (const r of deVerdad) check(`«${r.slice(0, 50)}…» sí se pasa`, !onlyOrd
 // Un motivo de relleno no saca el chat de Athena (pasó en Zaphora: 19 chats pasados con el motivo «placeholder»).
 for (const r of ['placeholder', 'Placeholder.', '"placeholder"', 'test', 'n/a', 'motivo', 'pendiente', '', ' - ', 'cliente molesto']) check(`«${r}» no es un motivo`, !realReason(r), r);
 for (const r of ['El cliente pide hablar con una persona', 'Reclamo: el pedido anterior no le ha llegado', 'Quiere pagar por adelantado con Nequi']) check(`«${r}» sí es un motivo`, realReason(r), r);
+
+// La IA llamó a pasar_a_humano y en el motivo puso que no había que pasarlo: no se pasa.
+for (const r of ['Error: no debía pasarse; se responde al cliente.', 'Llamada por error, no hay que pasar la conversación']) check(`«${r}» no es un motivo`, !realReason(r), r);
+// Un «n/a» suelto nunca se le manda al cliente.
+check('se quita el «n/a» de la respuesta', dropFiller('n/a\n\nYa te confirmo por aquí 😊') === 'Ya te confirmo por aquí 😊' && dropFiller('n/a') === '' && dropFiller('Listo, talla L') === 'Listo, talla L');
 
 console.log(f ? `\n${f} FALLARON` : '\nTODO OK');
 process.exit(f ? 1 : 0);
