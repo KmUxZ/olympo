@@ -60,16 +60,14 @@ const msg = (id: number, text: string, at: Date, chat = -100200) => ({ update_id
 
 check('un mensaje de otro grupo no se atiende', await R.handleUpdate(s, msg(1, '/reporte', ahora, -999), ahora) === 'nada' && calls.length === 0, calls.length);
 check('un mensaje que no es un comando no se atiende', await R.handleUpdate(s, msg(2, 'hola /reporte', ahora), ahora) === 'nada' && calls.length === 0);
-check('/ventas guarda lo reportado y contesta', await R.handleUpdate(s, msg(3, '/ventas VENTAS BASICO STORE: 4\nVENTAS OULET COLOMBIA: 1', ahora), ahora) === 'ventas' && calls.length === 1 && calls[0].path.endsWith('/sendMessage') && calls[0].body.toString().includes('Anotado: 5 ventas en 2 páginas'), calls.map((c) => c.path));
-await R.handleUpdate(s, { update_id: 4, edited_message: msg(3, '/ventas VENTAS BASICO STORE: 2\nVENTAS OULET COLOMBIA: 1', ahora).message }, ahora);
-const guardado = (await db.query<{ body: string }>(`SELECT body FROM athena_sales_report_notes`)).rows;
-check('si corrigen el mensaje, queda la versión corregida y no dos', guardado.length === 1 && guardado[0].body.includes('STORE: 2'), guardado);
+check('/ventas ya no se atiende: ni se guarda ni se contesta', await R.handleUpdate(s, msg(3, '/ventas VENTAS BASICO STORE: 4\nVENTAS OULET COLOMBIA: 1', ahora), ahora) === 'nada' && calls.length === 0, calls.map((c) => c.path));
+const guardado = (await db.query(`SELECT 1 FROM athena_sales_report_notes`)).rows;
+check('no queda nada guardado del /ventas', guardado.length === 0, guardado);
 
 const rep = await R.buildReport(s, ahora);
 check('cuenta las ventas de Athena por página, en las dos hojas', JSON.stringify(obj(rep.athena)) === JSON.stringify({ 'The Basic': 2, 'Moteros Club': 1 }), obj(rep.athena));
 check('cuenta las de los vendedores juntando las páginas mal escritas', JSON.stringify(obj(rep.sellers)) === JSON.stringify({ 'Basicas Store': 2, 'Outlet Colombia': 1 }), obj(rep.sellers));
 check('separa cada hoja, los celulares repetidos, la última fila y el corte', JSON.stringify(rep.bySheet) === JSON.stringify([{ name: 'País y Bogotá', athena: 2, sellers: 3 }, { name: 'Oficina', athena: 1, sellers: 0 }]) && rep.repeated === 1 && rep.lastRow === '17:38' && rep.cut === '5:41 p. m.', rep);
-check('trae lo reportado en el grupo', JSON.stringify(obj(rep.reported)) === JSON.stringify({ 'Basicas Store': 2, 'Outlet Colombia': 1 }) && rep.reportedAt === '5:41 p. m.', obj(rep.reported));
 check('el pie de la imagen solo lleva cantidades', R.caption(rep) === 'Ventas 9/12 · corte 5:41 p. m.\nAthena 3 · Vendedores 3 · Total 6', R.caption(rep));
 
 const png = await R.drawReport(rep);

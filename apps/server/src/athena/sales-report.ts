@@ -1,7 +1,6 @@
 // Reporte de ventas del día por página (Athena, vendedores y total), como imagen en un grupo de Telegram.
 // - Sale solo cada hora, de 6 a. m. a 10 p. m. (hora de Colombia), y cuando alguien escribe /reporte en el grupo.
-// - Lo que reportan los vendedores se pega en el grupo empezando por /ventas («VENTAS THE BASIC: 5») y sale en la
-//   columna «Reportado», al lado de lo que ya hay en las hojas.
+// - Athena y vendedores se cuentan por lo que está en las hojas. El grupo ya no recibe /ventas: el bot no lo atiende.
 // Las hojas se leen como las ve cualquiera con el enlace. Nada privado va en el código: el token del bot, el grupo y las
 // hojas llegan por variables del servidor (TELEGRAM_TOKEN, TELEGRAM_CHAT, HOJAS_VENTAS). Si falta alguna, esto queda apagado.
 // El reporte solo lleva cantidades: ni nombres, ni celulares, ni direcciones de clientes.
@@ -196,12 +195,12 @@ const INK = '#ece7da', DIM = '#98a2b6', SOFT = '#c9cfdb', BOLT = '#6fd3ff';
 export async function drawReport(r: SalesReport): Promise<Buffer> {
   const { createCanvas } = await canvasKit();
   const pages = pagesOf(r);
-  // Vendedores = lo que subieron al formulario. Lo que reportaron en el grupo con /ventas queda solo como dato al pie.
+  // Vendedores = lo que subieron al formulario.
   const a = sum(r.athena), v = sum(r.sellers);
   const footer = [
     `Athena en la hoja — ${r.bySheet.map((s) => `${s.name}: ${s.athena}`).join('   ·   ')}`,
     `Vendedores en la hoja — ${r.bySheet.map((s) => `${s.name}: ${s.sellers}`).join('   ·   ')}`,
-    `${r.reported.size ? `Reportado en el grupo con /ventas (${r.reportedAt}): ${sum(r.reported)}   ·   ` : ''}Celulares repetidos: ${r.repeated}${r.lastRow ? `   ·   Última fila: ${r.lastRow}` : ''}`,
+    `Celulares repetidos: ${r.repeated}${r.lastRow ? `   ·   Última fila: ${r.lastRow}` : ''}`,
   ];
   const tableTop = 236, H = tableTop + 44 + ROW * pages.length + 58 + 22 + 23 * footer.length + 26;
   const canvas = createCanvas(W * SCALE, H * SCALE);
@@ -302,30 +301,14 @@ export function sendReport(s: Settings, now = new Date()): Promise<void> {
 interface Update { update_id: number; message?: Message; edited_message?: Message }
 interface Message { message_id: number; date: number; text?: string; chat?: { id: number } }
 
-/** Atiende un mensaje del grupo: /ventas guarda lo que reportan los vendedores y /reporte manda la imagen. */
+/** Atiende un mensaje del grupo: /reporte manda la imagen. /ventas ya no se usa y no se atiende. */
 export async function handleUpdate(s: Settings, u: Update, now = new Date()): Promise<'ventas' | 'reporte' | 'nada'> {
   const m = u.message ?? u.edited_message;
   if (!m?.text || String(m.chat?.id) !== s.chat) return 'nada';
-  const command = /^\/(ventas|reporte)(@\w+)?(?=\s|$)/i.exec(m.text)?.[1].toLowerCase();
+  const command = /^\/(reporte)(@\w+)?(?=\s|$)/i.exec(m.text)?.[1].toLowerCase();
   if (!command) return 'nada';
   const at = new Date(m.date * 1000);
   const fresh = now.getTime() - at.getTime() < FRESH_MS;
-  if (command === 'ventas') {
-    // Si corrigen el mensaje en Telegram, se guarda la versión corregida.
-    await db.query(
-      `INSERT INTO athena_sales_report_notes (chat_id, message_id, sent_at, body) VALUES ($1, $2, $3, $4)
-       ON CONFLICT (chat_id, message_id) DO UPDATE SET body = EXCLUDED.body`,
-      [s.chat, m.message_id, at, m.text.slice(0, 4000)],
-    );
-    if (fresh) {
-      const notes = readNotes(m.text);
-      await telegram(s, 'sendMessage', {
-        chat_id: s.chat, reply_to_message_id: String(m.message_id), allow_sending_without_reply: 'true',
-        text: notes.size ? `Anotado: ${sum(notes)} ventas en ${notes.size} ${notes.size === 1 ? 'página' : 'páginas'}. Salen en el próximo reporte; para verlo ya, escribe /reporte.` : 'No encontré ventas en ese mensaje. Van así: «VENTAS THE BASIC: 5», una por página.',
-      });
-    }
-    return 'ventas';
-  }
   if (fresh) await sendReport(s, now);
   return 'reporte';
 }

@@ -246,7 +246,7 @@ def dibujar(destino):
     cuerpo = ''.join(
         f'<tr><td class="pag">{html.escape(k)}<i style="width:{round(100 * (athena[k] + vendedores[k]) / tope)}%"></i></td>'
         f'<td class="a">{athena[k] or "·"}</td><td>{vendedores[k] or "·"}</td><td class="t">{athena[k] + vendedores[k]}</td></tr>' for k in paginas)
-    pie_rep = f'Reportado en el grupo con /ventas ({hora_reporte}): {tr} &nbsp;·&nbsp; ' if reportado else ''
+    pie_rep = ''  # /ventas ya no se usa: todo sale de las hojas
     ancho_num = 110
     hojas = 'Athena en la hoja — ' + ' &nbsp;·&nbsp; '.join(f'{html.escape(n)}: {a}' for n, (a, o) in por_hoja.items())
     hojas += '<br>Vendedores en la hoja — ' + ' &nbsp;·&nbsp; '.join(f'{html.escape(n)}: {o}' for n, (a, o) in por_hoja.items())
