@@ -521,8 +521,8 @@ export function hermesRoutes(app: FastifyInstance): void {
     const phone = bot.normalizePhone(b.phone);
     if (bot.phoneProblem(phone)) throw badRequest(bot.phoneProblem(phone), 'telefono_invalido');
     const check = checkAddress(composeAddress(b.address, ''), b.city);
-    const addressErrors = check.issues.filter((i) => i.severity === 'error');
-    if (addressErrors.length) throw badRequest(`La dirección está incompleta. ${addressErrors.map((i) => i.message).join(' ')}`, 'direccion_incompleta');
+    // Quien edita es del equipo y ya revisó la dirección (hay sitios donde no tienen número ni barrio): lo que falte solo se avisa, como al importar.
+    const addressNotes = check.issues.filter((i) => i.severity === 'error').map((i) => i.message);
     if (phone !== o.phone) {
       const blocked = await blockedInfo(ctx.companyId, phone);
       if (blocked) throw new HttpError(409, 'cliente_bloqueado', `Este cliente está bloqueado: ${blocked.reason}`);
@@ -542,7 +542,7 @@ export function hermesRoutes(app: FastifyInstance): void {
     const wanted = (await db.query<{ wanted_carrier: string }>(`SELECT wanted_carrier FROM hermes_orders WHERE id = $1`, [id])).rows[0].wanted_carrier ?? '';
     const newCarrier = b.carrier === undefined || b.carrier === (carrierCode(wanted) || wanted) ? null : b.carrier;
     if (newCarrier !== null) changes.push(`transportadora (${CARRIER_NAMES[carrierCode(wanted)] ?? (wanted || 'la del operador')} → ${CARRIER_NAMES[newCarrier] ?? 'la del operador'})`);
-    if (!changes.length) return { ok: true, changes };
+    if (!changes.length) return { ok: true, changes, addressNotes };
     if (newCarrier !== null) await db.query(`UPDATE hermes_orders SET wanted_carrier = $2 WHERE id = $1`, [id, newCarrier]);
     await db.query(
       `UPDATE hermes_orders SET customer_name = $2, phone = $3, address = $4, city = $5, notes = $6, address_check = $7::jsonb, items = $8::jsonb, total = $9,
@@ -554,7 +554,7 @@ export function hermesRoutes(app: FastifyInstance): void {
     await auditBy(ctx, { action: 'hermes.pedido_editado', entityType: 'pedido', entityId: id, summary: `Editó el pedido ${o.code}: ${changes.join(', ')}` });
     // Si el cliente aún no había confirmado, se le vuelve a pedir con los datos corregidos.
     if (fresh.status === 'por_confirmar') await bot.startConfirmation(fresh);
-    return { ok: true, changes };
+    return { ok: true, changes, addressNotes };
   });
 
   /** Respuesta escrita por una persona, dentro de la conversación del pedido. */

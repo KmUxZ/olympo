@@ -26,7 +26,12 @@ check('ciudad no reconocida → aviso sin bloquear', r.level === 'revisar' && co
 check('ciudad con departamento pegado', findCity('Cali, Valle')?.name === 'Cali' && findCity('CARTAGENA DE INDIAS')?.name === 'Cartagena');
 check('Diagonal y Transversal', checkAddress('Dg 40 sur # 12-08 barrio Kennedy', 'Bogotá').level === 'completa' && checkAddress('Transversal 5 # 30 15 barrio X', 'Cali').level === 'completa');
 r = checkAddress('oficina interrapidísimo centro', 'GAITANIA/PLANADAS/TOLIMA');
-check('reclamar en oficina: no pide vía ni barrio', r.level === 'revisar' && codes(r) === 'ciudad_desconocida', r);
+check('reclamar en oficina: no pide vía ni barrio, y el corregimiento del DANE se reconoce', r.level === 'completa' && codes(r) === '', r);
+// Direcciones de cruce y barrio sin la palabra «barrio»: así se dan en muchos municipios.
+r = checkAddress('KR 33 # CALLE 21 ,LOS CRISTALES ,ESQUINA FERRETERIA ARJ', 'PUERTO ASIS/PUTUMAYO');
+check('cruce de vías con el barrio entre comas y municipio con departamento: completa', r.level === 'completa' && codes(r) === '', r);
+check('otros cruces: «con», «esquina», «entre»', ['Calle 5 con carrera 10, barrio Centro', 'Cra 4 esquina calle 8 barrio El Prado', 'Calle 12 entre carreras 5 y 6, barrio Obrero'].every((d) => checkAddress(d, 'Cali').level === 'completa'));
+check('una vía sola sigue incompleta, y un apartamento entre comas no cuenta como barrio', codes(checkAddress('Carrera 15 barrio La Paz', 'Cali')) === 'sin_placa' && codes(checkAddress('Calle 10 # 5-20, apto 301', 'Cali')) === 'sin_barrio' && codes(checkAddress('Calle 10 # 5-20 barrio Centro', 'Ciudad Inventada')) === 'ciudad_desconocida', [codes(checkAddress('Carrera 15 barrio La Paz', 'Cali')), codes(checkAddress('Calle 10 # 5-20, apto 301', 'Cali'))]);
 check('reclamar en oficina en ciudad conocida → completa', checkAddress('Oficina Interrapidisimo principal', 'Neiva').level === 'completa');
 check('una oficina con dirección se revisa normal', codes(checkAddress('Oficina 301 Calle 10 # 5-20', 'Cali')) === 'sin_barrio');
 

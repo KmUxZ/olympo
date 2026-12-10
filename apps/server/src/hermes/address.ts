@@ -2,6 +2,8 @@
 // Revisa la ESTRUCTURA de lo escrito: no confirma que la dirección exista en el mapa ni que la transportadora
 // llegue hasta allí. Eso se conectará después (geocodificación y cobertura de la transportadora).
 
+import { daneCode } from './dane.ts';
+
 export interface Issue {
   code: string;
   message: string;
@@ -64,7 +66,9 @@ const VIA = String.raw`(calle|cll|cl|carrera|cra|kra|kr|cr|avenida calle|avenida
 const VIA_RE = new RegExp(String.raw`\b${VIA}\b\.?`, 'i');
 // vía + número + (# opcional) + número + (guion o espacio) + número
 const PLATE_RE = new RegExp(String.raw`\b${VIA}\b\.?\s*(${NUM})\s*(?:#|n[o°º]\.?|numero|número|nro\.?)?\s*(${NUM})\s*[-–—\s]\s*(\d{1,3})\b`, 'i');
-const BLOCK_RE = /\b(manzana|mza|mz)\b\.?\s*[a-z0-9]+.*\b(casa|cs|lote|lt)\b\.?\s*[a-z0-9]+/i;
+// Cruce de dos vías, como se da la dirección en muchos pueblos: «KR 33 # Calle 21», «Calle 5 con carrera 10», «Cra 4 esquina calle 8».
+const CROSS_RE = new RegExp(String.raw`\b${VIA}\b\.?\s*(?:${NUM})\s*(?:#|n[o°º]\.?|con|x|y|entre|esquina(?:\s+con)?|esq\.?(?:\s+con)?|cruce\s+con)?\s*(?:la\s+|las\s+)?\b${VIA}s?\b\.?\s*(?:${NUM})`, 'i');
+const BLOCK_RE =/\b(manzana|mza|mz)\b\.?\s*[a-z0-9]+.*\b(casa|cs|lote|lt)\b\.?\s*[a-z0-9]+/i;
 const RURAL_RE = /\b(vereda|vda|corregimiento|finca|parcela|km|kil[oó]metro|v[ií]a a|zona rural)\b/i;
 /** Misma regla con la que LogiGho decide que la entrega es en oficina: la dirección empieza por «oficina». */
 const OFFICE_RE = /^\s*oficina\b/i;
@@ -117,18 +121,26 @@ export function checkAddress(rawAddress: string, rawCity: string): AddressCheck 
     // nada que exigir de la dirección; la ciudad se revisa abajo
   } else if (rural) {
     add('rural', 'Parece una zona rural (vereda, finca o kilómetro). Muchas transportadoras no entregan en puerta: confirma un punto de referencia y que el cliente pueda recoger en oficina.', 'un punto de referencia claro para la entrega', 'aviso');
+  } else if (!plate && !block && CROSS_RE.test(address)) {
+    // Un cruce de vías ubica la entrega aunque no haya número de casa: así se dan las direcciones en muchos municipios.
   } else if (!plate && !block) {
     essential = false;
     if (!hasVia) add('sin_via', 'No se reconoce el tipo de vía (Calle, Carrera, Avenida, Diagonal, Transversal o Manzana).', 'la dirección con calle o carrera y su número');
     else add('sin_placa', 'Falta el número completo de la dirección. Formato esperado: Calle 10 # 5-20.', 'el número completo de la dirección (por ejemplo, # 5-20)');
   }
 
-  if (!office && !rural && !BARRIO_RE.test(address)) add('sin_barrio', 'Falta el barrio.', 'el barrio');
+  // El barrio también vale escrito solo, separado por comas y sin la palabra «barrio»: «KR 33 # Calle 21, Los Cristales, esquina ferretería».
+  const looseBarrio = address.split(',').slice(1).some((part) => {
+    const p = part.trim();
+    return /^[\p{L}][\p{L}\s.]{2,40}$/u.test(p) && p.split(/\s+/).length <= 5 && !VIA_RE.test(p) && !UNIT_RE.test(p) && !COMPLEX_RE.test(p);
+  });
+  if (!office && !rural && !BARRIO_RE.test(address) && !looseBarrio) add('sin_barrio', 'Falta el barrio.', 'el barrio');
   if (!office && COMPLEX_RE.test(address) && !UNIT_RE.test(address)) add('sin_unidad', 'Menciona edificio, torre o conjunto pero no el apartamento o la casa.', 'el número de apartamento o casa');
 
   const city = findCity(rawCity);
   if (!rawCity.trim()) add('sin_ciudad', 'Falta la ciudad.', 'la ciudad');
-  else if (!city) add('ciudad_desconocida', `No reconocemos «${rawCity.trim()}» entre las ciudades principales. Verifica el nombre y, si es un municipio pequeño, la cobertura de la transportadora.`, undefined, 'aviso');
+  // Un municipio o corregimiento que está en el listado del DANE sí se reconoce, aunque no sea una ciudad principal («Puerto Asís/Putumayo»).
+  else if (!city && !daneCode(rawCity)) add('ciudad_desconocida', `No reconocemos «${rawCity.trim()}» entre las ciudades principales. Verifica el nombre y, si es un municipio pequeño, la cobertura de la transportadora.`, undefined, 'aviso');
 
   // Forma estándar de la parte principal, conservando el resto tal como se escribió.
   let normalized = address;

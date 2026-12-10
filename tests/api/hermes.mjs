@@ -130,7 +130,7 @@ check('avisos del menú cuentan pedidos por atender', (await call('GET', '/api/a
   check('la vendedora no puede editar', (await call('PUT', `/api/hermes/orders/${made.id}`, v1, edited)).status === 403);
   r = await call('PUT', `/api/hermes/orders/${made.id}`, admin, { ...edited, phone: '601 234 5678' });
   const bad = await call('PUT', `/api/hermes/orders/${made.id}`, admin, { ...edited, address: 'por ahí cerca' });
-  check('al editar no entra un fijo ni una dirección incompleta', r.status === 400 && r.json.error?.code === 'telefono_invalido' && bad.status === 400 && bad.json.error?.code === 'direccion_incompleta', [r.json, bad.json]);
+  check('al editar no entra un fijo; una dirección sin número ni barrio sí se guarda, con el aviso', r.status === 400 && r.json.error?.code === 'telefono_invalido' && bad.status === 200 && bad.json.changes.includes('dirección') && bad.json.addressNotes.length > 0, [r.json, bad.json]);
   await call('POST', `/api/hermes/orders/${made.id}/action`, admin, { action: 'confirmar' });
   await call('POST', `/api/hermes/orders/${made.id}/action`, admin, { action: 'despachar', carrier: 'Envía', trackingNumber: '55443322', trackingUrl: '' });
   r = await call('PUT', `/api/hermes/orders/${made.id}`, admin, { ...edited, notes: 'otra cosa' });
