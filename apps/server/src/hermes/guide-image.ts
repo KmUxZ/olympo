@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { db } from '../db/db.ts';
 import { isOperatorPdf, operatorGuidePdf } from './track.routes.ts';
+import { isLogighoOperator } from './logigho.ts';
 
 /** `retry`: la guía aún no existe o el operador no respondió; vale la pena intentarlo más tarde. */
 export type GuideImage = { ok: true; mime: 'image/jpeg'; data: string } | { ok: false; retry: boolean; error: string };
@@ -14,6 +15,8 @@ const PDF_MAX_BYTES = 15 * 1024 * 1024;
 /** Pancake recibe imágenes de hasta 500 KB. */
 const IMAGE_MAX_BYTES = 480 * 1024;
 const LONG_SIDE = 1400;
+/** Para imprimir: suficiente para que el código de barras salga nítido en una etiqueta. */
+const PRINT_SIDE = 2400;
 
 /** Solo en pruebas: baja el PDF de esta dirección en vez del sitio del operador (el enlace se valida igual). */
 const testOrigin = () => (process.env.NODE_ENV === 'production' ? '' : (process.env.HOKO_PDF_TEST_ORIGIN ?? ''));
@@ -42,8 +45,8 @@ async function download(url: string): Promise<Buffer> {
   throw Object.assign(new Error('demasiadas redirecciones'), { final: true });
 }
 
-/** Primera página del PDF como JPG de menos de 500 KB. */
-export async function pdfToJpeg(pdf: Buffer): Promise<Buffer> {
+/** Primera página del PDF como JPG de menos de 500 KB. Con `print`, en grande y sin ese tope: es la etiqueta para imprimir. */
+export async function pdfToJpeg(pdf: Buffer, print = false): Promise<Buffer> {
   // Se carga solo cuando hace falta: si la librería no pudiera arrancar en el servidor, lo demás de Hermes sigue igual.
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
   const root = dirname(createRequire(import.meta.url).resolve('pdfjs-dist/package.json'));
@@ -53,7 +56,7 @@ export async function pdfToJpeg(pdf: Buffer): Promise<Buffer> {
   try {
     const page = await doc.getPage(1);
     const base = page.getViewport({ scale: 1 });
-    let side = LONG_SIDE;
+    let side = print ? PRINT_SIDE : LONG_SIDE;
     for (let attempt = 0; ; attempt++) {
       const viewport = page.getViewport({ scale: side / Math.max(base.width, base.height) });
       const factory = (doc as unknown as { canvasFactory: { create(w: number, h: number): { canvas: any; context: any }; destroy(c: unknown): void } }).canvasFactory;
@@ -61,8 +64,8 @@ export async function pdfToJpeg(pdf: Buffer): Promise<Buffer> {
       made.context.fillStyle = '#ffffff';
       made.context.fillRect(0, 0, made.canvas.width, made.canvas.height);
       await page.render({ canvasContext: made.context, viewport, canvas: made.canvas } as never).promise;
-      let out: Buffer | null = null;
-      for (const quality of [85, 70, 55]) {
+      let out: Buffer | null = print ? (made.canvas.toBuffer('image/jpeg', 92) as Buffer) : null;
+      for (const quality of print ? [] : [85, 70, 55]) {
         const jpg: Buffer = made.canvas.toBuffer('image/jpeg', quality);
         if (jpg.length <= IMAGE_MAX_BYTES) { out = jpg; break; }
       }
@@ -150,5 +153,53 @@ async function freshImage(orderId: string): Promise<GuideImage> {
     return { ok: true, mime: 'image/jpeg', data: jpg.toString('base64') };
   } catch (err) {
     return { ok: false, retry: false, error: `no se pudo convertir la guía en imagen (${(err as Error).message})` };
+  }
+}
+
+export type GuidePdf = { ok: true; url: string } | { ok: false; retry: boolean; error: string };
+
+/** Dirección vigente del PDF de la guía de un pedido, pidiéndosela a quien la generó si hace falta. No lanza. */
+export async function guidePdfUrl(orderId: string): Promise<GuidePdf> {
+  const o = (await db.query(
+    `SELECT o.id, o.operator_id, o.operator_ref, o.tracking_number, o.guide_pdf_url, o.guide_pdf_at, (op.api_password IS NOT NULL) AS connected
+       FROM hermes_orders o LEFT JOIN hermes_operators op ON op.id = o.operator_id WHERE o.id = $1`,
+    [orderId],
+  )).rows[0];
+  if (!o) return { ok: false, retry: false, error: 'El pedido ya no existe.' };
+  if (!o.tracking_number) return { ok: false, retry: false, error: 'Este pedido todavía no tiene guía.' };
+  if (o.guide_pdf_url && o.guide_pdf_at && Date.now() - new Date(o.guide_pdf_at).getTime() < PDF_MAX_AGE_MS && isOperatorPdf(o.guide_pdf_url)) return { ok: true, url: o.guide_pdf_url };
+  if (!o.operator_id) return { ok: false, retry: false, error: 'La guía de este pedido se puso a mano: Hermes no tiene su PDF.' };
+  const viaLogigho = await isLogighoOperator(o.operator_id).catch(() => false);
+  if (!viaLogigho && (!o.connected || !o.operator_ref)) return { ok: false, retry: false, error: 'El operador de este pedido no tiene la cuenta conectada, así que Hermes no puede pedirle el PDF.' };
+  let url: string | null;
+  try {
+    url = await operatorGuidePdf(o.operator_id, o.operator_ref, o.id);
+  } catch {
+    return isOperatorPdf(o.guide_pdf_url) ? { ok: true, url: o.guide_pdf_url } : { ok: false, retry: true, error: 'El operador no respondió al pedirle el PDF. Intenta de nuevo en unos minutos.' };
+  }
+  if (!url) return { ok: false, retry: true, error: 'La etiqueta todavía se está generando. Intenta de nuevo en un momento.' };
+  if (!isOperatorPdf(url)) return { ok: false, retry: false, error: 'El operador devolvió un enlace que no es de su sitio; no se abrió.' };
+  await db.query(`UPDATE hermes_orders SET guide_pdf_url = $2, guide_pdf_at = now() WHERE id = $1`, [o.id, url]);
+  return { ok: true, url };
+}
+
+// Las etiquetas para imprimir se guardan un rato: la hoja de impresión las pide todas seguidas y volver a abrirla no las rehace.
+const labels = new Map<string, { at: number; data: Buffer }>();
+const LABELS_MAX = 120;
+
+/** La etiqueta de la guía de un pedido como imagen grande, para imprimir. No lanza. */
+export async function labelImage(orderId: string): Promise<{ ok: true; data: Buffer } | { ok: false; retry: boolean; error: string }> {
+  const kept = labels.get(orderId);
+  if (kept && Date.now() - kept.at < RECENT_MS) return { ok: true, data: kept.data };
+  const pdf = await guidePdfUrl(orderId);
+  if (!pdf.ok) return pdf;
+  try {
+    const bytes = await download(pdf.url);
+    const data = await oneAtATime(() => pdfToJpeg(bytes, true));
+    labels.set(orderId, { at: Date.now(), data });
+    for (const key of labels.keys()) { if (labels.size <= LABELS_MAX) break; labels.delete(key); }
+    return { ok: true, data };
+  } catch (err) {
+    return { ok: false, retry: !(err as { final?: boolean }).final, error: 'No se pudo bajar o convertir el PDF de la guía.' };
   }
 }

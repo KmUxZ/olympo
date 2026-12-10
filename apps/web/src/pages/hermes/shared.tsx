@@ -110,7 +110,7 @@ export function OrderDetailModal({ orderId, onClose, onChanged }: { orderId: str
             {(o.storeName || o.wantedCarrier) && !o.trackingNumber && <div className="small">{o.storeName && <>Línea <strong>{o.storeName}</strong></>}{o.storeName && o.wantedCarrier && ' · '}{o.wantedCarrier && <>Sale por <strong>{carrierLabel(o.wantedCarrier)}</strong></>}</div>}
             {o.storeName && o.trackingNumber && <div className="small">Línea <strong>{o.storeName}</strong></div>}
             {o.operatorName && !o.trackingNumber && <div className="small">Sale por <strong>{o.operatorName}</strong></div>}
-            {o.trackingNumber && <div className="small">Guía <span className="mono">{o.trackingNumber}</span> · {o.carrier}{o.operatorName ? ` · por ${o.operatorName}` : ''}{/^https?:\/\//i.test(o.trackingUrl ?? '') && <> · <a href={o.trackingUrl} target="_blank" rel="noopener noreferrer">Rastrear</a></>}</div>}
+            {o.trackingNumber && <div className="small">Guía <span className="mono">{o.trackingNumber}</span> · {o.carrier}{o.operatorName ? ` · por ${o.operatorName}` : ''}{/^https?:\/\//i.test(o.trackingUrl ?? '') && <> · <a href={o.trackingUrl} target="_blank" rel="noopener noreferrer">Rastrear</a></>}{o.operatorName && <> · <a href={`/api/hermes/orders/${o.id}/guide-pdf`} target="_blank" rel="noopener noreferrer">Ver PDF</a></>}</div>}
           </div>
           <Badge tone={st?.tone}>{st?.label ?? o.status}</Badge>
         </div>

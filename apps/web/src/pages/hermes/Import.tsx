@@ -145,6 +145,7 @@ export function ImportModal({ onClose, onImported }: { onClose: () => void; onIm
                 <div className="small" role="status">
                   <strong>Guías de LogiGho:</strong> {busy ? progress || 'Generando…' : `${Object.values(guides).filter((g) => g.ok).length} pedida(s)${Object.values(guides).some((g) => !g.ok) ? `, ${Object.values(guides).filter((g) => !g.ok).length} sin crear` : ''}.`}
                   {!busy && ' Las que no se crearon se generan en Pedidos, después de corregir lo que dice cada una.'}
+                  {!busy && result.created.some((c) => c.id && guides[c.code]?.ok) && <> <a href={`/api/hermes/labels?ids=${result.created.filter((c) => c.id && guides[c.code]?.ok).slice(0, 100).map((c) => c.id).join(',')}`} target="_blank" rel="noopener noreferrer"><strong>Imprimir las etiquetas de este lote</strong></a></>}
                 </div>
                 <div className="table-wrap" style={{ maxHeight: '40vh', overflowY: 'auto' }}>
                   <table>

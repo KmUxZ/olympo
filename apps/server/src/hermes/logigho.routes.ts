@@ -6,6 +6,10 @@ import { auditBy, badRequest, guard, notFound, parse } from '../core/http.ts';
 import { decryptSecret, encryptSecret } from '../core/secrets.ts';
 import * as api from './logigho-api.ts';
 import { cancelGuide, createGuide, GuideError, validDocument, type LogighoConfig } from './logigho.ts';
+import { guidePdfUrl, labelImage } from './guide-image.ts';
+
+/** Cuántas etiquetas caben en una hoja de impresión. */
+const LABELS_PER_SHEET = 100;
 
 const idParam = z.object({ id: z.uuid() });
 const keys = z.object({ clientId: z.string().trim().min(5).max(200), clientSecret: z.string().trim().min(5).max(400), apiKey: z.string().trim().min(5).max(400) });
@@ -103,6 +107,46 @@ export function logighoRoutes(app: FastifyInstance): void {
     } catch (err) {
       explain(err);
     }
+  });
+
+  // ───────── PDF y etiquetas para el equipo ─────────
+  const esc = (t: string) => t.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
+  const note = (title: string, text: string) => `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>body{font-family:system-ui,sans-serif;margin:0;padding:48px 24px;text-align:center;color:#1c2430}h1{font-size:20px}p{color:#5b6675}</style></head><body><h1>${esc(title)}</h1><p>${esc(text)}</p></body></html>`;
+  const ownOrders = async (companyId: string, ids: string[]) =>
+    (await db.query<{ id: string; code: string; tracking_number: string }>(`SELECT id, code, tracking_number FROM hermes_orders WHERE company_id = $1 AND id = ANY($2::uuid[])`, [companyId, ids])).rows;
+
+  /** Abre el PDF de la guía de un pedido: lleva al archivo que entrega el operador. Se abre en una pestaña aparte. */
+  app.get('/api/hermes/orders/:id/guide-pdf', guard('admin', 'supervisor'), async (req, reply) => {
+    const { id } = parse(idParam, req.params);
+    const html = (status: number, title: string, text: string) => reply.status(status).header('content-type', 'text/html; charset=utf-8').header('cache-control', 'no-store').send(note(title, text));
+    if (!(await ownOrders(req.ctx.companyId, [id])).length) return html(404, 'Pedido no encontrado', 'Revisa que el pedido exista.');
+    const pdf = await guidePdfUrl(id);
+    if (!pdf.ok) return html(pdf.retry ? 503 : 404, 'No se pudo abrir el PDF de la guía', pdf.error);
+    return reply.header('cache-control', 'no-store').redirect(pdf.url, 302);
+  });
+
+  /** La etiqueta de la guía como imagen grande: es lo que muestra la hoja de impresión. */
+  app.get('/api/hermes/orders/:id/label.jpg', guard('admin', 'supervisor'), async (req, reply) => {
+    const { id } = parse(idParam, req.params);
+    if (!(await ownOrders(req.ctx.companyId, [id])).length) return reply.status(404).send('');
+    const img = await labelImage(id);
+    if (!img.ok) return reply.status(img.retry ? 503 : 404).header('cache-control', 'no-store').send('');
+    return reply.header('content-type', 'image/jpeg').header('cache-control', 'private, max-age=600').send(img.data);
+  });
+
+  /** Hoja para imprimir las etiquetas de varios pedidos de una vez: una por página. Se imprime con Ctrl+P. */
+  app.get('/api/hermes/labels', guard('admin', 'supervisor'), async (req, reply) => {
+    const q = parse(z.object({ ids: z.string().max(4000) }), req.query);
+    const ids = [...new Set(q.ids.split(',').map((x) => x.trim()).filter((x) => /^[0-9a-f-]{36}$/i.test(x)))].slice(0, LABELS_PER_SHEET);
+    const found = ids.length ? await ownOrders(req.ctx.companyId, ids) : [];
+    const rows = ids.map((id) => found.find((o) => o.id === id)).filter((o): o is NonNullable<typeof o> => Boolean(o));
+    const withGuide = rows.filter((o) => o.tracking_number);
+    const without = rows.filter((o) => !o.tracking_number);
+    const send = (status: number, body: string) => reply.status(status).header('content-type', 'text/html; charset=utf-8').header('cache-control', 'no-store').send(body);
+    if (!withGuide.length) return send(404, note('No hay etiquetas para imprimir', 'Ninguno de esos pedidos tiene guía todavía.'));
+    const style = `body{font-family:system-ui,sans-serif;margin:0;color:#1c2430;background:#eef1f5}.bar{padding:16px 24px;background:#fff;border-bottom:1px solid #d9dee6}.bar h1{font-size:18px;margin:0 0 4px}.bar p{margin:2px 0;color:#5b6675;font-size:14px}.label{background:#fff;margin:16px auto;padding:8px;max-width:820px;text-align:center}.label img{max-width:100%;max-height:96vh}.label span{display:block;font-size:12px;color:#5b6675;padding:4px}@media print{body{background:#fff}.bar{display:none}.label{margin:0;padding:0;max-width:none;page-break-after:always;break-after:page}.label:last-child{page-break-after:auto;break-after:auto}.label img{max-height:100vh;width:auto;max-width:100%}.label span{display:none}}`;
+    const labels = withGuide.map((o) => `<div class="label"><img src="/api/hermes/orders/${o.id}/label.jpg" alt="Etiqueta del pedido ${esc(o.code)}: si no aparece, su PDF aún no está listo; recarga la página"><span>${esc(o.code)} · guía ${esc(o.tracking_number)}</span></div>`).join('');
+    return send(200, `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Etiquetas (${withGuide.length})</title><style>${style}</style></head><body><div class="bar"><h1>${withGuide.length} etiqueta(s) para imprimir</h1><p>Espera a que carguen todas y presiona <strong>Ctrl+P</strong>. Sale una etiqueta por página.</p>${without.length ? `<p>Sin guía todavía, no salen aquí: ${esc(without.map((o) => o.code).join(', '))}.</p>` : ''}</div>${labels}</body></html>`);
   });
 
   app.post('/api/hermes/orders/:id/guide/cancel', guard('admin', 'supervisor'), async (req) => {

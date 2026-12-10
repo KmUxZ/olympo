@@ -16,7 +16,8 @@ const shipments = new Map();  // solicitudId → pedido
 const byKey = new Map();
 const platform = new Map();   // guía → fila de la lista
 let next = 'creada';          // cómo responde la próxima creación
-let seq = 0, calls = 0;
+let seq = 0, calls = 0, pdfHits = 0;
+const PDF = readFileSync(new URL('../fixtures/guia-prueba.pdf', import.meta.url));
 const mock = createServer((req, res) => {
   let raw = '';
   req.on('data', (d) => (raw += d));
@@ -24,6 +25,7 @@ const mock = createServer((req, res) => {
     calls++;
     const url = new URL(req.url, 'http://x');
     const json = (status, body, headers = {}) => { res.writeHead(status, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
+    if (url.pathname.endsWith('.pdf')) { pdfHits++; res.writeHead(200, { 'content-type': 'application/pdf' }); return res.end(PDF); }
     if (url.pathname === '/oauth2/token') {
       const ok = req.headers.authorization === `Basic ${Buffer.from(`${KEYS.clientId}:${KEYS.clientSecret}`).toString('base64')}`;
       return ok ? json(200, { access_token: 'token-de-prueba', token_type: 'Bearer', expires_in: 3600 }) : json(400, { error: 'invalid_client' });
@@ -120,6 +122,24 @@ if (link) {
   const res = await fetch(BASE + new URL(link).pathname, { redirect: 'manual' });
   check('el enlace del mensaje abre la etiqueta de LogiGho', res.status === 302 && /^https:\/\/etiquetas\.logigho\.test\//.test(res.headers.get('location') ?? ''), [res.status, res.headers.get('location')]);
 } else check('el mensaje de la guía lleva el enlace al PDF', false, d.messages.map((m) => m.body));
+
+// PDF y etiquetas para el equipo: el botón «Ver PDF» y la hoja para imprimir varias de una vez.
+{
+  const open = (path, cookie) => fetch(BASE + path, { redirect: 'manual', headers: cookie ? { cookie } : {} });
+  let res = await open(`/api/hermes/orders/${o1.id}/guide-pdf`, adm);
+  check('«Ver PDF» lleva a la etiqueta de LogiGho', res.status === 302 && /^https:\/\/etiquetas\.logigho\.test\//.test(res.headers.get('location') ?? ''), [res.status, res.headers.get('location')]);
+  check('sin sesión no se abre el PDF ni la hoja de etiquetas', (await open(`/api/hermes/orders/${o1.id}/guide-pdf`)).status === 401 && (await open(`/api/hermes/labels?ids=${o1.id}`)).status === 401);
+  const noGuide = (await call('POST', '/api/hermes/orders', adm, { customerName: 'Sin Guía Todavía', phone: '3009998877', address: 'Calle 45 # 12-30', neighborhood: 'Centro', city: 'Cali', items: [{ free: true, name: 'Prueba', qty: 1, price: 60000 }] })).json;
+  res = await open(`/api/hermes/orders/${noGuide.id}/guide-pdf`, adm);
+  check('un pedido sin guía dice que no tiene, no falla', res.status === 404 && /no tiene guía/.test(await res.text()), res.status);
+  res = await open(`/api/hermes/labels?ids=${o1.id},${noGuide.id},no-es-un-id`, adm);
+  const sheet = await res.text();
+  check('la hoja de etiquetas trae la del pedido con guía y avisa del que no tiene', res.status === 200 && sheet.includes(`/api/hermes/orders/${o1.id}/label.jpg`) && !sheet.includes(`/api/hermes/orders/${noGuide.id}/label.jpg`) && sheet.includes(noGuide.code) && /Ctrl\+P/.test(sheet), sheet.slice(0, 600));
+  res = await open(`/api/hermes/orders/${o1.id}/label.jpg`, adm);
+  const jpg = Buffer.from(await res.arrayBuffer());
+  check('la etiqueta sale como imagen grande para imprimir', res.status === 200 && res.headers.get('content-type') === 'image/jpeg' && jpg[0] === 0xff && jpg[1] === 0xd8 && jpg.length > 20_000 && pdfHits > 0, [res.status, jpg.length, pdfHits]);
+  await call('POST', `/api/hermes/orders/${noGuide.id}/action`, adm, { action: 'cancelar', reason: 'prueba' });
+}
 
 // Entrega en oficina y ciudad que no se reconoce.
 const o2 = await order('Beto Dos', '3005552002', { address: 'Oficina Interrapidísimo, Calle 5 # 10-20', neighborhood: 'Centro', city: 'Medellín' });
