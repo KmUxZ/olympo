@@ -25,6 +25,10 @@ r = checkAddress('Calle 10 # 5-20 barrio Centro', 'Villa Inventada');
 check('ciudad no reconocida → aviso sin bloquear', r.level === 'revisar' && codes(r) === 'ciudad_desconocida' && r.issues[0].severity === 'aviso', r);
 check('ciudad con departamento pegado', findCity('Cali, Valle')?.name === 'Cali' && findCity('CARTAGENA DE INDIAS')?.name === 'Cartagena');
 check('Diagonal y Transversal', checkAddress('Dg 40 sur # 12-08 barrio Kennedy', 'Bogotá').level === 'completa' && checkAddress('Transversal 5 # 30 15 barrio X', 'Cali').level === 'completa');
+r = checkAddress('oficina interrapidísimo centro', 'GAITANIA/PLANADAS/TOLIMA');
+check('reclamar en oficina: no pide vía ni barrio', r.level === 'revisar' && codes(r) === 'ciudad_desconocida', r);
+check('reclamar en oficina en ciudad conocida → completa', checkAddress('Oficina Interrapidisimo principal', 'Neiva').level === 'completa');
+check('una oficina con dirección se revisa normal', codes(checkAddress('Oficina 301 Calle 10 # 5-20', 'Cali')) === 'sin_barrio');
 
 check('barrio en campo aparte se une a la dirección', composeAddress('Calle 10 # 5-20', 'Centro') === 'Calle 10 # 5-20, barrio Centro' && composeAddress('Calle 10 # 5-20 barrio Centro', 'centro') === 'Calle 10 # 5-20 barrio Centro' && checkAddress(composeAddress('Calle 10 # 5-20', 'Barrio Centro'), 'Cali').level === 'completa');
 check('celular válido sin avisos', checkContact('573001234567', 'Laura Gómez').length === 0);
