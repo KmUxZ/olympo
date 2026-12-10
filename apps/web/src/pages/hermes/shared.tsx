@@ -39,7 +39,7 @@ export const EVENT_LABEL: Record<string, string> = {
   creado: 'Pedido creado', confirmacion_enviada: 'Confirmación enviada', recordatorio: 'Recordatorio', confirmado: 'Confirmado', cancelado: 'Cancelado',
   operador_asignado: 'Operador logístico', guia_fallida: 'La guía no se pudo crear', guia_incierta: 'Guía por confirmar', guia_anulada: 'Guía anulada', en_oficina: 'Para reclamar en oficina', oficina_recordatorio: 'Recordatorio de oficina', oficina_respuesta: 'Respuesta sobre la oficina', oficina_gestion: 'Gestión de oficina', exportado: 'Descargado para el operador', despachado: 'Despachado', en_reparto: 'En reparto', novedad: 'Novedad', novedad_gestionada: 'Novedad gestionada', entregado: 'Entregado', devuelto: 'Devuelto',
   atencion: 'Requiere atención', atendido: 'Atendido', gestion: 'Apartado para gestión', gestion_retirada: 'Sacado de la bandeja de gestión', direccion_corregida: 'Dirección corregida',
-  correccion_pedida: 'Corrección pedida a la vendedora', correccion_retirada: 'Corrección retirada', corregido: 'Datos corregidos por la vendedora',
+  correccion_pedida: 'Corrección pedida a la vendedora', correccion_retirada: 'Corrección retirada', corregido: 'Datos corregidos por la vendedora', editado: 'Pedido editado',
 };
 
 export interface Message { id: string; direction: 'in' | 'out'; kind: string; template: string; body: string; buttons: { label: string; payload: string }[]; status: string; sender: string; error?: string; createdAt: string }
@@ -49,7 +49,8 @@ export function OrderDetailModal({ orderId, onClose, onChanged }: { orderId: str
   const { me } = useAuth();
   const canManage = me!.user.role !== 'seller';
   const detail = useApi(`/api/hermes/orders/${orderId}`, 5000);
-  const [panel, setPanel] = useState<'despachar' | 'logigho' | 'novedad' | 'cancelar' | null>(null);
+  const [panel, setPanel] = useState<'despachar' | 'logigho' | 'novedad' | 'cancelar' | 'editar' | null>(null);
+  const [edit, setEdit] = useState<{ customerName: string; phone: string; address: string; city: string; notes: string; items: { free?: boolean; name: string; qty: number; price: number }[] }>({ customerName: '', phone: '', address: '', city: '', notes: '', items: [] });
   const operators = useApi<{ operators: { id: string; name: string; carrier: string; active: boolean; hasAccount?: boolean; driver?: string; logigho?: { document?: string; carrier?: string; storeId?: number; stores?: { id: number; name: string }[] } | null }[] }>(canManage ? '/api/hermes/operators' : null);
   const [form, setForm] = useState({ operatorId: '', operatorRef: '', carrier: '', trackingNumber: '', trackingUrl: '', type: 'ausente', description: '', reason: '' });
   const [text, setText] = useState('');
@@ -205,6 +206,7 @@ export function OrderDetailModal({ orderId, onClose, onChanged }: { orderId: str
                     {is('despachado', 'en_reparto') && <button className="btn sm" onClick={() => setPanel('novedad')}>Reportar novedad</button>}
                     {is('despachado', 'en_reparto', 'novedad') && <button className="btn sm" disabled={busy} onClick={() => void act({ action: 'entregado' })}>Entregado</button>}
                     {is('despachado', 'en_reparto', 'novedad') && <button className="btn sm" disabled={busy} onClick={() => window.confirm('¿Marcar el pedido como devuelto?') && void act({ action: 'devuelto' })}>Devuelto</button>}
+                    {is('por_confirmar', 'confirmado') && !o.trackingNumber && !guideBusy && <button className="btn sm" title="Corrige los datos, los productos o el valor mientras el pedido no tenga guía" onClick={() => { setEdit({ customerName: o.customerName ?? '', phone: String(o.phone ?? '').replace(/^57(?=3\d{9}$)/, ''), address: o.address ?? '', city: o.city ?? '', notes: o.notes ?? '', items: (o.items ?? []).map((i: { free?: boolean; name: string; qty: number; price?: number }) => ({ ...(i.free ? { free: true } : {}), name: i.name, qty: i.qty, price: i.price ?? 0 })) }); setPanel('editar'); }}>Editar</button>}
                     {is('por_confirmar', 'confirmado', 'novedad') && <button className="btn sm danger" onClick={() => setPanel('cancelar')}>Cancelar pedido</button>}
                     {o.sellerUserId && !o.correctionRequestedAt && !asking && <button className="btn sm" onClick={() => setAsking(true)}>Pedir corrección a la vendedora</button>}
                   </div>
@@ -279,6 +281,29 @@ export function OrderDetailModal({ orderId, onClose, onChanged }: { orderId: str
                     <Field label="Detalle (opcional)"><input maxLength={300} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} /></Field>
                     <p className="small muted">El bot le escribirá al cliente de inmediato con opciones para resolverla.</p>
                     <div className="actions"><button type="button" className="btn sm" onClick={() => setPanel(null)}>Volver</button><button className="btn primary sm" disabled={busy}>Reportar y avisar al cliente</button></div>
+                  </form>
+                )}
+                {panel === 'editar' && (
+                  <form className="stack" onSubmit={(e: FormEvent) => { e.preventDefault(); void run(async () => { const res = await api<{ changes: string[] }>('PUT', `/api/hermes/orders/${orderId}`, { customerName: edit.customerName, phone: edit.phone, address: edit.address, city: edit.city, notes: edit.notes, items: edit.items.map((i) => ({ ...i, qty: Number(i.qty) || 1, price: Number(i.price) || 0 })) }); setNotice(res.changes.length ? `Pedido corregido: ${res.changes.join(', ')}.${is('confirmado') && logighoOps.length > 0 ? ' Ya puedes generar la guía.' : ''}` : 'No había nada que cambiar.'); }); }}>
+                    <h3>Editar el pedido</h3>
+                    <div className="row" style={{ flexWrap: 'wrap' }}>
+                      <div className="grow"><Field label="Nombre y apellido"><input required minLength={2} maxLength={120} value={edit.customerName} onChange={(e) => setEdit({ ...edit, customerName: e.target.value })} /></Field></div>
+                      <div className="grow"><Field label="Celular" hint="Solo celulares de Colombia: 10 dígitos que empiezan por 3."><input required minLength={7} maxLength={25} inputMode="tel" value={edit.phone} onChange={(e) => setEdit({ ...edit, phone: e.target.value })} /></Field></div>
+                    </div>
+                    <Field label="Dirección completa" hint="Con el barrio y lo que haga falta para llegar (torre, apartamento)."><input required minLength={5} maxLength={300} value={edit.address} onChange={(e) => setEdit({ ...edit, address: e.target.value })} /></Field>
+                    <div className="row" style={{ flexWrap: 'wrap' }}>
+                      <div className="grow"><Field label="Ciudad"><input required minLength={2} maxLength={80} value={edit.city} onChange={(e) => setEdit({ ...edit, city: e.target.value })} /></Field></div>
+                      <div className="grow"><Field label="Indicaciones (opcional)"><input maxLength={300} value={edit.notes} onChange={(e) => setEdit({ ...edit, notes: e.target.value })} /></Field></div>
+                    </div>
+                    {edit.items.map((it, n) => (
+                      <div className="row" key={n} style={{ flexWrap: 'wrap', alignItems: 'flex-end' }}>
+                        <div className="grow" style={{ minWidth: 220 }}><Field label={n === 0 ? 'Producto' : `Producto ${n + 1}`}><input required maxLength={400} value={it.name} onChange={(e) => setEdit({ ...edit, items: edit.items.map((x, k) => (k === n ? { ...x, name: e.target.value } : x)) })} /></Field></div>
+                        <div style={{ width: 90 }}><Field label="Cantidad"><input required type="number" min={1} max={999} value={it.qty} onChange={(e) => setEdit({ ...edit, items: edit.items.map((x, k) => (k === n ? { ...x, qty: Number(e.target.value) } : x)) })} /></Field></div>
+                        <div style={{ width: 150 }}><Field label="Valor de cada uno"><input required type="number" min={0} max={100000000} step={100} value={it.price} onChange={(e) => setEdit({ ...edit, items: edit.items.map((x, k) => (k === n ? { ...x, price: Number(e.target.value) } : x)) })} /></Field></div>
+                      </div>
+                    ))}
+                    <div className="small">Total del pedido: <strong>{money(edit.items.reduce((s, i) => s + (Number(i.qty) || 0) * (Number(i.price) || 0), 0))}</strong>{is('por_confirmar') && ' · Al guardar, Hermes le vuelve a pedir la confirmación al cliente con los datos corregidos.'}</div>
+                    <div className="actions"><button type="button" className="btn sm" onClick={() => setPanel(null)}>Volver</button><button className="btn primary sm" disabled={busy}>Guardar cambios</button></div>
                   </form>
                 )}
                 {panel === 'cancelar' && (

@@ -503,6 +503,55 @@ export function hermesRoutes(app: FastifyInstance): void {
     return { ok: true };
   });
 
+  /**
+   * Edita un pedido que todavía no tiene guía: datos del cliente, dirección, productos y valor. Es para corregir lo que impidió
+   * generar la guía (dirección, ciudad, teléfono, valor) sin cancelar el pedido y volverlo a crear.
+   */
+  app.put('/api/hermes/orders/:id', guard('admin', 'supervisor'), async (req) => {
+    const ctx = req.ctx;
+    const { id } = parse(idParam, req.params);
+    const b = parse(
+      z.object({ customerName: z.string().trim().min(2).max(120), phone: z.string().trim().min(7).max(25), address: z.string().trim().min(5).max(300), city: z.string().trim().min(2).max(80), notes: z.string().trim().max(300).default(''), items: orderBody.shape.items }),
+      req.body,
+    );
+    const o = await loadOrder(ctx, id);
+    const g = (await db.query<{ guide_state: string; items: { name: string; qty: number; price: number }[]; total: number }>(`SELECT guide_state, items, total FROM hermes_orders WHERE id = $1`, [id])).rows[0];
+    if (!['por_confirmar', 'confirmado'].includes(o.status)) throw badRequest('Este pedido ya no se puede editar: solo los que están por confirmar o confirmados.', 'estado_no_valido');
+    if (o.tracking_number || ['creando', 'incierta', 'creada'].includes(g.guide_state)) throw badRequest('Este pedido ya tiene guía o se le está generando: no se puede editar. Si hay que cambiarlo, anula la guía primero.', 'con_guia');
+    const phone = bot.normalizePhone(b.phone);
+    if (bot.phoneProblem(phone)) throw badRequest(bot.phoneProblem(phone), 'telefono_invalido');
+    const check = checkAddress(composeAddress(b.address, ''), b.city);
+    const addressErrors = check.issues.filter((i) => i.severity === 'error');
+    if (addressErrors.length) throw badRequest(`La dirección está incompleta. ${addressErrors.map((i) => i.message).join(' ')}`, 'direccion_incompleta');
+    if (phone !== o.phone) {
+      const blocked = await blockedInfo(ctx.companyId, phone);
+      if (blocked) throw new HttpError(409, 'cliente_bloqueado', `Este cliente está bloqueado: ${blocked.reason}`);
+    }
+    const newAddress = composeAddress(b.address, '');
+    const newCity = check.city?.name ?? b.city;
+    const total = b.items.reduce((n, i) => n + i.qty * i.price, 0);
+    const itemsText = (list: { name: string; qty: number; price: number }[]) => list.map((i) => `${i.qty}×${i.name}@${i.price}`).join('|');
+    const changes: string[] = [];
+    if (b.customerName !== o.customer_name) changes.push('nombre');
+    if (phone !== o.phone) changes.push('teléfono');
+    if (newAddress !== o.address || newCity !== o.city) changes.push('dirección');
+    if (b.notes !== o.notes) changes.push('indicaciones');
+    if (itemsText(b.items) !== itemsText(g.items ?? [])) changes.push('productos');
+    if (total !== Number(g.total)) changes.push(`valor ($${Number(g.total).toLocaleString('es-CO')} → $${total.toLocaleString('es-CO')})`);
+    if (!changes.length) return { ok: true, changes };
+    await db.query(
+      `UPDATE hermes_orders SET customer_name = $2, phone = $3, address = $4, city = $5, notes = $6, address_check = $7::jsonb, items = $8::jsonb, total = $9,
+              department = coalesce(nullif($10, ''), department), guide_error = '', updated_at = now() WHERE id = $1`,
+      [id, b.customerName, phone, newAddress, newCity, b.notes, JSON.stringify(check), JSON.stringify(b.items), total, check.city?.department ?? ''],
+    );
+    const fresh = (await bot.getOrder(ctx.companyId, id))!;
+    await bot.logEvent(fresh, 'editado', `Cambió: ${changes.join(', ')}`, ctx.name);
+    await auditBy(ctx, { action: 'hermes.pedido_editado', entityType: 'pedido', entityId: id, summary: `Editó el pedido ${o.code}: ${changes.join(', ')}` });
+    // Si el cliente aún no había confirmado, se le vuelve a pedir con los datos corregidos.
+    if (fresh.status === 'por_confirmar') await bot.startConfirmation(fresh);
+    return { ok: true, changes };
+  });
+
   /** Respuesta escrita por una persona, dentro de la conversación del pedido. */
   app.post('/api/hermes/orders/:id/message', guard('admin', 'supervisor'), async (req) => {
     const { id } = parse(idParam, req.params);

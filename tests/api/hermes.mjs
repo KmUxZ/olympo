@@ -115,5 +115,23 @@ const list = (await call('GET', '/api/hermes/orders?q=laura', sup)).json;
 check('búsqueda y contadores', list.orders.length === 1 && list.counts.length >= 3, list.counts);
 check('avisos del menú cuentan pedidos por atender', (await call('GET', '/api/argos/notifications', sup)).json.hermesAttention === 2); // el que pide atención y el que canceló el cliente
 
+// Editar un pedido sin guía: para corregir lo que impidió generarla, sin cancelarlo y volverlo a crear.
+{
+  const made = (await call('POST', '/api/hermes/orders', admin, { ...base, phone: '3007776655', customerName: 'Diana Rojas' })).json;
+  const edited = { customerName: 'Diana Rojas Pérez', phone: '300 777 6655', address: 'Carrera 15 # 80-12 apto 301, barrio El Lago', city: 'Bogotá', notes: 'Portería', items: [{ name: 'Faja reductora', qty: 1, price: 45000 }, { name: 'Crema', qty: 1, price: 30000 }] };
+  let r = await call('PUT', `/api/hermes/orders/${made.id}`, sup, edited);
+  let d2 = (await call('GET', `/api/hermes/orders/${made.id}`, admin)).json;
+  check('la supervisora edita un pedido sin guía: datos, productos y valor', r.status === 200 && ['nombre', 'dirección', 'indicaciones', 'productos'].every((c) => r.json.changes.includes(c)) && d2.order.customerName === 'Diana Rojas Pérez' && d2.order.city === 'Bogotá' && d2.order.total === 75000 && d2.order.phone === '573007776655' && d2.order.items[0].qty === 1, [r.json, d2.order]);
+  check('queda anotado quién lo cambió y qué', d2.events.some((e) => e.type === 'editado' && /valor/.test(e.detail) && /productos/.test(e.detail)), d2.events.map((e) => [e.type, e.detail]));
+  check('la vendedora no puede editar', (await call('PUT', `/api/hermes/orders/${made.id}`, v1, edited)).status === 403);
+  r = await call('PUT', `/api/hermes/orders/${made.id}`, admin, { ...edited, phone: '601 234 5678' });
+  const bad = await call('PUT', `/api/hermes/orders/${made.id}`, admin, { ...edited, address: 'por ahí cerca' });
+  check('al editar no entra un fijo ni una dirección incompleta', r.status === 400 && r.json.error?.code === 'telefono_invalido' && bad.status === 400 && bad.json.error?.code === 'direccion_incompleta', [r.json, bad.json]);
+  await call('POST', `/api/hermes/orders/${made.id}/action`, admin, { action: 'confirmar' });
+  await call('POST', `/api/hermes/orders/${made.id}/action`, admin, { action: 'despachar', carrier: 'Envía', trackingNumber: '55443322', trackingUrl: '' });
+  r = await call('PUT', `/api/hermes/orders/${made.id}`, admin, { ...edited, notes: 'otra cosa' });
+  check('con guía ya no se puede editar', r.status === 400 && ['con_guia', 'estado_no_valido'].includes(r.json.error?.code), r.json);
+}
+
 console.log(failures ? `\n${failures} FALLOS` : '\nTODO OK');
 process.exit(failures ? 1 : 0);
