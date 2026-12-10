@@ -382,7 +382,17 @@ export function hermesRoutes(app: FastifyInstance): void {
       db.query(`SELECT id, type, description, status, customer_choice AS "customerChoice", resolution, created_at AS "createdAt", resolved_at AS "resolvedAt" FROM hermes_incidents WHERE order_id = $1 ORDER BY created_at`, [id]),
       bot.settingsOf(req.ctx.companyId),
     ]);
-    return { order: order.rows[0], events: events.rows, messages: messages.rows, incidents: incidents.rows, driver: settings.driver };
+    // La revisión de la dirección se guardó al crear el pedido. En los que siguen abiertos se vuelve a hacer con las reglas de hoy,
+    // para que un aviso viejo («dirección incompleta») no se quede pegado cuando la dirección ya se acepta.
+    const shown = order.rows[0];
+    if (shown && ['por_confirmar', 'confirmado'].includes(shown.status) && shown.address) {
+      const fresh = checkAddress(shown.address, shown.city ?? '');
+      if (JSON.stringify(fresh) !== JSON.stringify(shown.addressCheck ?? null)) {
+        await db.query(`UPDATE hermes_orders SET address_check = $2::jsonb WHERE id = $1`, [id, JSON.stringify(fresh)]);
+        shown.addressCheck = fresh;
+      }
+    }
+    return { order: shown, events: events.rows, messages: messages.rows, incidents: incidents.rows, driver: settings.driver };
   });
 
   /** Acciones de gestión sobre un pedido. Cada una mueve el estado, deja historial y, si aplica, avisa al cliente. */
