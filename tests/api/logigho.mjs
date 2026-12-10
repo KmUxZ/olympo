@@ -135,6 +135,9 @@ if (link) {
   res = await open(`/api/hermes/labels?ids=${o1.id},${noGuide.id},no-es-un-id`, adm);
   const sheet = await res.text();
   check('la hoja de etiquetas trae la del pedido con guía y avisa del que no tiene', res.status === 200 && sheet.includes(`/api/hermes/orders/${o1.id}/label.jpg`) && !sheet.includes(`/api/hermes/orders/${noGuide.id}/label.jpg`) && sheet.includes(noGuide.code) && /Ctrl\+P/.test(sheet), sheet.slice(0, 600));
+  res = await open('/api/hermes/labels.js', adm);
+  const script = await res.text();
+  check('la hoja no deja imprimir hasta que carguen todas las etiquetas', /<body class="cargando">/.test(sheet) && sheet.includes('<script src="/api/hermes/labels.js"></script>') && /id="imprimir"[^>]*disabled/.test(sheet) && res.status === 200 && /javascript/.test(res.headers.get('content-type') ?? '') && script.includes("classList.remove('cargando')"), [res.status, sheet.slice(0, 300)]);
   // Con los filtros de la lista salen todas las que cumplen, no solo las que se ven en pantalla.
   const byFilter = await (await open('/api/hermes/labels?status=despachado', adm)).text();
   const today = await open('/api/hermes/labels?status=despachado&today=1', adm);

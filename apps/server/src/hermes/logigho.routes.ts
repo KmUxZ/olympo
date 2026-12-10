@@ -12,6 +12,45 @@ import { CARRIER_SQL } from './routes.ts';
 /** Cuántas etiquetas caben en una hoja de impresión. */
 const LABELS_PER_SHEET = 100;
 
+// Lo que corre en la hoja de etiquetas. Va en su propio archivo porque la página no admite scripts escritos dentro.
+// Mientras falte alguna imagen, la hoja no deja imprimir: una etiqueta a medio bajar sale con la mitad en gris.
+const LABELS_SCRIPT = `(() => {
+  const imgs = [...document.querySelectorAll('.label img')];
+  const state = document.getElementById('estado');
+  const button = document.getElementById('imprimir');
+  const tries = new Map();
+  let ready = 0;
+  const failed = [];
+  const finish = () => {
+    if (ready + failed.length < imgs.length) { state.textContent = 'Cargando etiquetas: ' + ready + ' de ' + imgs.length + '. Espera a que terminen antes de imprimir.'; return; }
+    document.body.classList.remove('cargando');
+    button.disabled = false;
+    state.textContent = failed.length
+      ? 'Listas ' + ready + ' de ' + imgs.length + '. No cargaron: ' + failed.join(', ') + '. Esas no salen en la impresión: recarga la página para intentarlas de nuevo.'
+      : 'Listas las ' + imgs.length + ' etiquetas. Ya puedes imprimir.';
+  };
+  const good = (img) => { img.dataset.ok = '1'; ready++; finish(); };
+  const bad = (img) => {
+    const n = (tries.get(img) || 0) + 1;
+    tries.set(img, n);
+    if (n > 5) { img.closest('.label').classList.add('fallo'); failed.push(img.dataset.code); finish(); return; }
+    setTimeout(() => { img.src = img.dataset.src + '?intento=' + n; }, 2500 * n);
+  };
+  const check = (img) => {
+    if (img.dataset.ok) return;
+    if (!img.naturalWidth) { bad(img); return; }
+    // decode() confirma que la imagen se puede pintar completa, no solo que llegó su comienzo.
+    (img.decode ? img.decode() : Promise.resolve()).then(() => good(img), () => bad(img));
+  };
+  for (const img of imgs) {
+    img.addEventListener('load', () => check(img));
+    img.addEventListener('error', () => bad(img));
+    if (img.complete) check(img);
+  }
+  button.addEventListener('click', () => window.print());
+  finish();
+})();`;
+
 const idParam = z.object({ id: z.uuid() });
 const keys = z.object({ clientId: z.string().trim().min(5).max(200), clientSecret: z.string().trim().min(5).max(400), apiKey: z.string().trim().min(5).max(400) });
 const config = z.object({
@@ -135,6 +174,8 @@ export function logighoRoutes(app: FastifyInstance): void {
     return reply.header('content-type', 'image/jpeg').header('cache-control', 'private, max-age=600').send(img.data);
   });
 
+  app.get('/api/hermes/labels.js', guard('admin', 'supervisor'), async (_req, reply) => reply.header('content-type', 'text/javascript; charset=utf-8').header('cache-control', 'private, max-age=300').send(LABELS_SCRIPT));
+
   /** Hoja para imprimir las etiquetas de varios pedidos de una vez: una por página. Se imprime con Ctrl+P. */
   app.get('/api/hermes/labels', guard('admin', 'supervisor'), async (req, reply) => {
     const q = parse(
@@ -184,9 +225,9 @@ export function logighoRoutes(app: FastifyInstance): void {
       for (const [k, v] of Object.entries({ ...(req.query as Record<string, string>), ...change })) if (typeof v === 'string' && v) u.set(k, v);
       return `/api/hermes/labels?${u}`;
     };
-    const style = `body{font-family:system-ui,sans-serif;margin:0;color:#1c2430;background:#eef1f5}.bar{padding:16px 24px;background:#fff;border-bottom:1px solid #d9dee6}.bar h1{font-size:18px;margin:0 0 4px}.bar p{margin:2px 0;color:#5b6675;font-size:14px}.label{background:#fff;margin:16px auto;padding:8px;max-width:820px;text-align:center}.label img{max-width:100%;max-height:96vh}.label span{display:block;font-size:12px;color:#5b6675;padding:4px}@media print{body{background:#fff}.bar{display:none}.label{margin:0;padding:0;max-width:none;page-break-after:always;break-after:page}.label:last-child{page-break-after:auto;break-after:auto}.label img{max-height:100vh;width:auto;max-width:100%}.label span{display:none}}`;
-    const labels = withGuide.map((o) => `<div class="label"><img src="/api/hermes/orders/${o.id}/label.jpg" alt="Etiqueta del pedido ${esc(o.code)}: si no aparece, su PDF aún no está listo; recarga la página"><span>${esc(o.code)} · guía ${esc(o.tracking_number)}</span></div>`).join('');
-    return send(200, `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Etiquetas (${withGuide.length})</title><style>${style}</style></head><body><div class="bar"><h1>${pages > 1 ? `Etiquetas ${first} a ${first + withGuide.length - 1} de ${total} · hoja ${q.page} de ${pages}` : `${withGuide.length} etiqueta(s) para imprimir`}</h1><p>Espera a que carguen todas y presiona <strong>Ctrl+P</strong>. Sale una etiqueta por página.</p>${pages > 1 ? `<p>Van de a ${LABELS_PER_SHEET} por hoja: imprime esta y pasa a la siguiente. ${q.page > 1 ? `<a href="${esc(link({ page: String(q.page - 1) }))}">← Hoja anterior</a> · ` : ''}${q.page < pages ? `<a href="${esc(link({ page: String(q.page + 1) }))}"><strong>Hoja siguiente →</strong></a>` : 'Esta es la última.'}</p>` : ''}${q.ids === undefined ? `<p>${q.today ? `Solo las despachadas hoy. <a href="${esc(link({ today: '', page: '1' }))}">Ver todas</a>` : `<a href="${esc(link({ today: '1', page: '1' }))}">Ver solo las despachadas hoy</a>`}</p>` : ''}${without.length ? `<p>Sin guía todavía, no salen aquí: ${esc(without.map((o) => o.code).join(', '))}.</p>` : ''}</div>${labels}</body></html>`);
+    const style = `body{font-family:system-ui,sans-serif;margin:0;color:#1c2430;background:#eef1f5}.bar{padding:16px 24px;background:#fff;border-bottom:1px solid #d9dee6}.bar h1{font-size:18px;margin:0 0 4px}.bar p{margin:2px 0;color:#5b6675;font-size:14px}.label{background:#fff;margin:16px auto;padding:8px;max-width:820px;text-align:center}.label img{max-width:100%;max-height:96vh}.label span{display:block;font-size:12px;color:#5b6675;padding:4px}.bar button{margin:8px 0 4px;padding:8px 18px;font-size:15px;border:0;border-radius:8px;background:#1f6feb;color:#fff;cursor:pointer}.bar button:disabled{background:#b6c0cd;cursor:default}.espera{display:none}@media print{body{background:#fff}.bar{display:none}body.cargando .label,.label.fallo{display:none}body.cargando .espera{display:block;padding:40px;font-size:22px}.label{margin:0;padding:0;max-width:none;page-break-after:always;break-after:page}.label:last-child{page-break-after:auto;break-after:auto}.label img{max-height:100vh;width:auto;max-width:100%}.label span{display:none}}`;
+    const labels = withGuide.map((o) => `<div class="label"><img src="/api/hermes/orders/${o.id}/label.jpg" data-src="/api/hermes/orders/${o.id}/label.jpg" data-code="${esc(o.code)}" alt="Etiqueta del pedido ${esc(o.code)}: si no aparece, su PDF aún no está listo; recarga la página"><span>${esc(o.code)} · guía ${esc(o.tracking_number)}</span></div>`).join('');
+    return send(200, `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Etiquetas (${withGuide.length})</title><style>${style}</style></head><body class="cargando"><div class="bar"><h1>${pages > 1 ? `Etiquetas ${first} a ${first + withGuide.length - 1} de ${total} · hoja ${q.page} de ${pages}` : `${withGuide.length} etiqueta(s) para imprimir`}</h1><p id="estado">Cargando etiquetas. Espera a que terminen antes de imprimir.</p><button id="imprimir" type="button" disabled>Imprimir</button><p>Sale una etiqueta por página. También sirve <strong>Ctrl+P</strong> cuando diga que están listas.</p>${pages > 1 ? `<p>Van de a ${LABELS_PER_SHEET} por hoja: imprime esta y pasa a la siguiente. ${q.page > 1 ? `<a href="${esc(link({ page: String(q.page - 1) }))}">← Hoja anterior</a> · ` : ''}${q.page < pages ? `<a href="${esc(link({ page: String(q.page + 1) }))}"><strong>Hoja siguiente →</strong></a>` : 'Esta es la última.'}</p>` : ''}${q.ids === undefined ? `<p>${q.today ? `Solo las despachadas hoy. <a href="${esc(link({ today: '', page: '1' }))}">Ver todas</a>` : `<a href="${esc(link({ today: '1', page: '1' }))}">Ver solo las despachadas hoy</a>`}</p>` : ''}${without.length ? `<p>Sin guía todavía, no salen aquí: ${esc(without.map((o) => o.code).join(', '))}.</p>` : ''}</div><p class="espera">Las etiquetas todavía están cargando. Cierra esta ventana de impresión, espera a que la página diga que están listas y vuelve a imprimir.</p>${labels}<script src="/api/hermes/labels.js"></script></body></html>`);
   });
 
   app.post('/api/hermes/orders/:id/guide/cancel', guard('admin', 'supervisor'), async (req) => {
