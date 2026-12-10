@@ -154,21 +154,21 @@ export async function buildReport(s: Settings, now = new Date()): Promise<SalesR
 }
 
 export function caption(r: SalesReport): string {
-  // Los vendedores cuentan por lo que reportan en el grupo con /ventas, no por lo que llevan subido a la hoja.
-  const a = sum(r.athena), v = sum(r.reported);
+  // Todo sale del formulario: Athena y vendedores por lo que está en la hoja, para que cuadre con ella.
+  const a = sum(r.athena), v = sum(r.sellers);
   return `Ventas ${r.day.day}/${r.day.month} · corte ${r.cut}\nAthena ${a} · Vendedores ${v} · Total ${a + v}`;
 }
 
 /** El reporte en texto, por si la imagen no se puede dibujar. */
 export function asText(r: SalesReport): string {
   const pages = pagesOf(r);
-  return `${caption(r)}\n\nPágina: Athena / Vendedores / Total\n${pages.map((k) => `${k}: ${r.athena.get(k) ?? 0} / ${r.reported.get(k) ?? 0} / ${(r.athena.get(k) ?? 0) + (r.reported.get(k) ?? 0)}`).join('\n')}`;
+  return `${caption(r)}\n\nPágina: Athena / Vendedores / Total\n${pages.map((k) => `${k}: ${r.athena.get(k) ?? 0} / ${r.sellers.get(k) ?? 0} / ${(r.athena.get(k) ?? 0) + (r.sellers.get(k) ?? 0)}`).join('\n')}`;
 }
 
 /** Páginas del reporte, de la que más vende a la que menos. */
 function pagesOf(r: SalesReport): string[] {
-  const total = (k: string) => (r.athena.get(k) ?? 0) + (r.reported.get(k) ?? 0);
-  return [...new Set([...r.athena.keys(), ...r.reported.keys()])].sort((a, b) => total(b) - total(a) || a.localeCompare(b));
+  const total = (k: string) => (r.athena.get(k) ?? 0) + (r.sellers.get(k) ?? 0);
+  return [...new Set([...r.athena.keys(), ...r.sellers.keys()])].sort((a, b) => total(b) - total(a) || a.localeCompare(b));
 }
 
 // ── Imagen ────────────────────────────────────────────────────────────────────────────────────────
@@ -196,12 +196,12 @@ const INK = '#ece7da', DIM = '#98a2b6', SOFT = '#c9cfdb', BOLT = '#6fd3ff';
 export async function drawReport(r: SalesReport): Promise<Buffer> {
   const { createCanvas } = await canvasKit();
   const pages = pagesOf(r);
-  // Vendedores = lo que reportaron en el grupo con /ventas. Lo que llevan subido a la hoja queda solo como dato al pie.
-  const a = sum(r.athena), v = sum(r.reported);
+  // Vendedores = lo que subieron al formulario. Lo que reportaron en el grupo con /ventas queda solo como dato al pie.
+  const a = sum(r.athena), v = sum(r.sellers);
   const footer = [
     `Athena en la hoja — ${r.bySheet.map((s) => `${s.name}: ${s.athena}`).join('   ·   ')}`,
-    r.reported.size ? `Vendedores: lo que reportaron en el grupo con /ventas (${r.reportedAt})` : 'Vendedores: hoy nadie ha reportado en el grupo con /ventas',
-    `Subidas a la hoja por vendedores: ${sum(r.sellers)}   ·   Celulares repetidos: ${r.repeated}${r.lastRow ? `   ·   Última fila: ${r.lastRow}` : ''}`,
+    `Vendedores en la hoja — ${r.bySheet.map((s) => `${s.name}: ${s.sellers}`).join('   ·   ')}`,
+    `${r.reported.size ? `Reportado en el grupo con /ventas (${r.reportedAt}): ${sum(r.reported)}   ·   ` : ''}Celulares repetidos: ${r.repeated}${r.lastRow ? `   ·   Última fila: ${r.lastRow}` : ''}`,
   ];
   const tableTop = 236, H = tableTop + 44 + ROW * pages.length + 58 + 22 + 23 * footer.length + 26;
   const canvas = createCanvas(W * SCALE, H * SCALE);
@@ -242,10 +242,10 @@ export async function drawReport(r: SalesReport): Promise<Buffer> {
   font(12, true); text('PÁGINA', PAD, tableTop + 28, DIM);
   heads.forEach((h, i) => text(h, right(i), tableTop + 28, DIM, 'right'));
   line(tableTop + 43, 'rgba(111,211,255,0.30)');
-  const top = Math.max(1, ...pages.map((k) => (r.athena.get(k) ?? 0) + (r.reported.get(k) ?? 0)));
+  const top = Math.max(1, ...pages.map((k) => (r.athena.get(k) ?? 0) + (r.sellers.get(k) ?? 0)));
   const dot = (n: number) => (n ? String(n) : '·');
   pages.forEach((k, i) => {
-    const y = tableTop + 44 + i * ROW, pa = r.athena.get(k) ?? 0, pv = r.reported.get(k) ?? 0;
+    const y = tableTop + 44 + i * ROW, pa = r.athena.get(k) ?? 0, pv = r.sellers.get(k) ?? 0;
     font(17, true);
     let name = k;
     while (name.length > 3 && ctx.measureText(name).width > pageW) name = `${name.slice(0, -2).trimEnd()}…`;

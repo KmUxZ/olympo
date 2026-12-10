@@ -76,8 +76,8 @@ const png = await R.drawReport(rep);
 if (process.env.REPORTE_PNG) writeFileSync(process.env.REPORTE_PNG, png);
 check('dibuja la imagen (PNG de 1440 de ancho)', png.subarray(1, 4).toString() === 'PNG' && png.readUInt32BE(16) === 1440 && png.length > 20_000, png.length);
 const sinNotas = await R.drawReport({ ...rep, reported: new Map(), reportedAt: '' });
-check('sin reportes de vendedores la imagen sale solo con lo de Athena', sinNotas.subarray(1, 4).toString() === 'PNG' && sinNotas.length !== png.length && R.caption({ ...rep, reported: new Map(), reportedAt: '' }).includes('Athena 3 · Vendedores 0 · Total 3'));
-check('los vendedores cuentan por lo reportado en el grupo, no por la hoja', R.caption({ ...rep, reported: new Map([['The Basic', 7]]) }).includes('Athena 3 · Vendedores 7 · Total 10') && R.asText({ ...rep, reported: new Map([['The Basic', 7]]) }).includes('The Basic: 2 / 7 / 9'));
+check('sin reportes del grupo la imagen sale igual, con los vendedores de la hoja', sinNotas.subarray(1, 4).toString() === 'PNG' && R.caption({ ...rep, reported: new Map(), reportedAt: '' }).includes('Athena 3 · Vendedores 3 · Total 6'));
+check('los vendedores cuentan por la hoja, no por lo reportado en el grupo', R.caption({ ...rep, reported: new Map([['The Basic', 7]]) }).includes('Athena 3 · Vendedores 3 · Total 6') && R.asText({ ...rep, reported: new Map([['The Basic', 7]]) }).includes('The Basic: 2 / 0 / 2'));
 
 // ── /reporte y el envío de cada hora ──
 calls.length = 0;
