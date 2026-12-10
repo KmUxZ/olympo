@@ -126,7 +126,7 @@ check('la dirección va separada en sus casillas', a['entry.1026698853'] === 'KR
 check('en Barrio va el barrio y el apartamento, sin las indicaciones', a['entry.767562270'] === 'Remanso, apto 2', a['entry.767562270']);
 check('tipo País y la ciudad como está en el Excel', a['entry.372852446'] === 'País' && a['entry.169647275'] === 'CARTAGENA/BOLIVAR', [a['entry.372852446'], a['entry.169647275']]);
 check('vendedor, página y categoría con la escritura exacta del formulario', a['entry.1265129504'] === 'Asesora Número 4' && a['entry.1888450940'] === 'Tienda 35' && a['entry.1141661275'] === 'Promo buzos', a);
-check('celulares de 10 dígitos, valor sin puntos y el pedido', a['entry.780806907'] === '3007770002' && a['entry.2114539845'] === '3105550000' && a['entry.1945381881'] === '97800' && a['entry.1579593791'] === '2 buzos talla L', a);
+check('celulares de 10 dígitos, valor sin puntos y el pedido', a['entry.780806907'] === '3007770002' && a['entry.2114539845'] === '3105550000' && a['entry.1945381881'] === '97800' && a['entry.1579593791'] === '2 BUZOS T:L', a);
 check('no se crea ningún pedido en Hermes', (await call('GET', '/api/hermes/orders', sup)).json.orders.length === 0);
 await say('3007770002', 'sí');
 check('no se registra dos veces la misma venta', posts.length === 1);

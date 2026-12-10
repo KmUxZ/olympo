@@ -109,6 +109,64 @@ export function missingForForm(d: FormDraft, categories: string[]): string[] {
   return out;
 }
 
+const SIZE = /\btallas?\s*:?\s*([a-z0-9]{1,5})\b/i;
+const plainText = (t: string) => t.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+/** Quita lo que no dice nada en la hoja («par de», «color», «para») y deja el texto en mayúsculas. */
+const tidy = (t: string) => t
+  .replace(/\b(un )?par(es)? de\b/gi, ' ').replace(/\bde colou?r(es)?\b/gi, (m) => (/es$/i.test(m) ? ' colores' : ' ')).replace(/\bcolor\b/gi, ' ')
+  .replace(/\bpara (hombre|mujer|dama|caballero|nino|niño|niña|nina)s?\b/gi, ' $1').replace(/\s+/g, ' ').replace(/\s+([,.])/g, '$1').replace(/^[\s,.:-]+|[\s,.:-]+$/g, '').toUpperCase();
+
+/**
+ * El pedido como va en la hoja de ventas: corto, en mayúsculas y con la talla como «T:XL», al estilo de los vendedores.
+ * Las prendas iguales de la misma talla se juntan en un renglón con la cantidad sumada y los colores o diseños seguidos:
+ * «1 camiseta negra talla S, 1 camiseta roja talla S» → «2 CAMISETAS T:S NEGRA, ROJA».
+ * No se pierde nada: si al juntar no cuadran las cantidades o las tallas, va el texto tal cual, solo abreviado.
+ */
+export function shortOrder(text: string): string {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  const light = tidy(clean.replace(new RegExp(SIZE.source, 'gi'), 'T:$1'));
+  const parts = clean.split(/\s*(?:[,;+\n]|\s+y\s+(?=\d))\s*/i).map((x) => x.trim()).filter(Boolean);
+  const items: { qty: number; noun: string; size: string; desc: string }[] = [];
+  for (const part of parts) {
+    const m = /^(\d{1,3})\s+(.+)$/.exec(part);
+    if (!m) return light;
+    let qty = Number(m[1]);
+    let rest = m[2];
+    // «1 combo de 12 bóxers» son 12 bóxers.
+    const combo = /^(?:combos?|paquetes?|docenas?) de (\d{1,3})\s+(.+)$/i.exec(rest);
+    if (combo && qty === 1) { qty = Number(combo[1]); rest = combo[2]; }
+    const size = SIZE.exec(rest)?.[1] ?? '';
+    if (new RegExp(SIZE.source, 'gi').exec(rest.replace(SIZE, ''))) return light; // dos tallas en una misma prenda: no se toca
+    rest = tidy(rest.replace(SIZE, ' '));
+    const [noun, ...more] = rest.split(' ');
+    if (!noun) return light;
+    items.push({ qty, noun, size: size.toUpperCase(), desc: more.join(' ') });
+  }
+  const key = (n: string) => plainText(n).replace(/(es|s)$/, '');
+  const groups: { qty: number; noun: string; size: string; descs: { qty: number; desc: string }[] }[] = [];
+  for (const it of items) {
+    const g = groups.find((x) => key(x.noun) === key(it.noun) && x.size === it.size);
+    if (g) { g.qty += it.qty; g.descs.push({ qty: it.qty, desc: it.desc }); }
+    else groups.push({ qty: it.qty, noun: it.noun, size: it.size, descs: [{ qty: it.qty, desc: it.desc }] });
+  }
+  const plural = (n: string, q: number) => (q > 1 && !/S$/.test(n) ? `${n}${/[AEIOUÁÉÍÓÚ]$/.test(n) ? 'S' : 'ES'}` : n);
+  const out = groups.map((g) => {
+    const many = g.descs.length > 1;
+    // Lo que todas las prendas del renglón tienen en común («BASICAS», «AIR FORCE») va junto al nombre, antes de la talla.
+    const words = g.descs.map((x) => x.desc.split(' ').filter(Boolean));
+    let shared = 0;
+    while (words[0][shared] && words.every((w) => w[shared] === words[0][shared]) && (!many || words.every((w) => w.length > shared + 1))) shared++;
+    const head = words[0].slice(0, shared).join(' ');
+    const list = many ? g.descs.map((x, i) => { const d = words[i].slice(shared).join(' '); return x.qty > 1 && d ? `${x.qty} ${d}` : d; }).filter(Boolean).join(', ') : '';
+    return [String(g.qty), plural(g.noun, g.qty), head, g.size ? `T:${g.size}` : '', list].filter(Boolean).join(' ');
+  }).join(' + ');
+  // Comprobación: las mismas tallas y la misma cantidad total que escribió Athena.
+  const sizesIn = [...clean.matchAll(new RegExp(SIZE.source, 'gi'))].map((x) => x[1].toUpperCase()).sort().join();
+  const sizesOut = groups.flatMap((g) => g.descs.map(() => g.size)).filter(Boolean).sort().join();
+  return sizesIn === sizesOut && out.length <= light.length ? out : light;
+}
+
 /** Los datos de la venta puestos en las casillas del formulario que corresponde. */
 export function formValues(cfg: FormConfig, phone: string, d: FormDraft, shipping = 0): { form: 'domicilio' | 'oficina'; id: string; values: Partial<Record<Role, string>>; address: string; city: string } {
   const office = d.entrega === 'oficina';
@@ -118,7 +176,7 @@ export function formValues(cfg: FormConfig, phone: string, d: FormDraft, shippin
   if (!city.ok) throw new FormError('falta_dato', 'La ciudad no está resuelta contra la lista de envíos.');
   const common: Partial<Record<Role, string>> = {
     vendedor: cfg.seller, pagina: cfg.page, nombre: (d.nombre ?? '').trim(), ciudad: city.value, celular1: local10(phone), celular2: d.celular2 ? local10(d.celular2) : '',
-    valor: d.total ? String(d.total + shipping) : '', pedido: (d.productos ?? '').trim(), producto: (d.categoria ?? '').trim(),
+    valor: d.total ? String(d.total + shipping) : '', pedido: shortOrder(d.productos ?? ''), producto: (d.categoria ?? '').trim(),
   };
   if (office) return { form: 'oficina', id, values: { ...common, direccionOficina: officeText(d) }, address: officeText(d), city: city.value };
   const parts = splitAddress(d.direccion ?? '');

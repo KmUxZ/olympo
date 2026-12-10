@@ -28,5 +28,16 @@ for (const p of ['1 polo blanco talla XL y 1 polo azul talla 3XL', '2 fajas tall
   check(`registra «${p}»`, fo.missingForForm({ ...ok, productos: p }, ['Polos']).length === 0, fo.missingForForm({ ...ok, productos: p }, ['Polos']));
 }
 
+// El pedido va corto en la hoja, al estilo de los vendedores, sin perder cantidades, tallas ni colores.
+const so = fo.shortOrder;
+check('las prendas iguales de la misma talla se juntan en un renglón', so('1 camiseta negra talla S, 1 camiseta roja talla S, 1 camiseta azul oscuro talla S') === '3 CAMISETAS T:S NEGRA, ROJA, AZUL OSCURO', so('1 camiseta negra talla S, 1 camiseta roja talla S, 1 camiseta azul oscuro talla S'));
+check('un combo de 12 son 12 prendas', so('1 combo de 12 bóxers para hombre talla XL') === '12 BÓXERS HOMBRE T:XL', so('1 combo de 12 bóxers para hombre talla XL'));
+check('lo que tienen en común va junto al nombre', so('1 tenis air force talla 40 color negro y 1 tenis air force talla 40 color blanco') === '2 TENIS AIR FORCE T:40 NEGRO, BLANCO', so('1 tenis air force talla 40 color negro y 1 tenis air force talla 40 color blanco'));
+check('tallas distintas van en renglones distintos', so('1 camiseta blanca talla L, 1 camiseta negra con París talla S, 1 camiseta negra talla S') === '1 CAMISETA BLANCA T:L + 2 CAMISETAS T:S NEGRA CON PARÍS, NEGRA', so('1 camiseta blanca talla L, 1 camiseta negra con París talla S, 1 camiseta negra talla S'));
+check('un pedido sin tallas queda igual, en mayúsculas', so('2 intercomunicadores') === '2 INTERCOMUNICADORES', so('2 intercomunicadores'));
+check('si no se puede contar con seguridad, solo se abrevia', so('buzo negro y gris talla M') === 'BUZO NEGRO Y GRIS T:M' && so('3 pijamas navideñas talla M: reno, árbol y Santa').includes('RENO, ÁRBOL Y SANTA'), [so('buzo negro y gris talla M'), so('3 pijamas navideñas talla M: reno, árbol y Santa')]);
+check('nunca se pierde una talla ni queda más largo', ['5 camisetas basicas talla XL de colores surtidos y 5 camisetas basicas talla L de colores surtidos', '1 camiseta Puma roja talla M, 1 camiseta Puma negra talla S, 1 camiseta Versace negra talla M'].every((t) => so(t).length < t.length && ['XL', 'L', 'M', 'S'].filter((z) => new RegExp(`talla ${z}\\b`).test(t)).every((z) => so(t).includes(`T:${z}`))));
+check('así llega a la casilla Pedido del formulario', fo.formValues(cfg, '573001234567', { ...base, direccion: 'Calle 10 # 5-20', barrio: 'El Centro' }).values.pedido === '1 POLO BLANCO T:XL', fo.formValues(cfg, '573001234567', { ...base, direccion: 'Calle 10 # 5-20', barrio: 'El Centro' }).values.pedido);
+
 console.log(f ? `${f} FALLAS` : 'TODO OK');
 process.exit(f ? 1 : 0);
