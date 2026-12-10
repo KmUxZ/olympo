@@ -10,6 +10,11 @@ import { plainText } from './gforms.ts';
 const NEAR_DAYS = 7;
 /** Minutos entre el último mensaje del cliente y el registro a partir de los cuales la venta se marca como tardía. */
 const LATE_MINUTES = 60;
+/** Días después de la venta en que un «cancelen el pedido» del cliente cuenta contra ella. */
+const CANCEL_DAYS = 3;
+/** El cliente dice que ya no quiere el pedido. Sin límites de palabra ni tildes obligatorias: la misma expresión se usa en la base. */
+const CANCEL = 'cancel|anul(a|e|o)|ya no (lo |la |los |las )?(quiero|necesito|voy a|estoy interesad)|no (me )?(lo |la |los |las )?(mand|env[ií]|despach)(e|en)([^a-zñ]|$)';
+export const saysCancel = (text: string): boolean => new RegExp(CANCEL, 'i').test(text);
 /** Margen para reconocer en la hoja la fila que dejó esta misma venta. */
 const OWN_ROW_MS = 15 * 60_000;
 
@@ -62,21 +67,23 @@ export async function auditSales(companyId: string, days: number) {
   const since = new Date(Date.now() - days * 86_400_000);
   const sales = (await db.query<{
     id: string; phone: string; customer_name: string; draft: Record<string, unknown>; line_name: string | null; sold_at: Date;
-    last_client: Date | null; athena_msgs: number; seller_closed: Date | null; seller_name: string | null; verdict: string | null; reviewed_by: string | null;
+    last_client: Date | null; athena_msgs: number; seller_closed: Date | null; seller_name: string | null; verdict: string | null; reviewed_by: string | null; cancel_text: string | null;
   }>(
     `SELECT c.id, c.phone, c.customer_name, c.draft, (SELECT l.name FROM athena_lines l WHERE l.id = c.line_id) AS line_name, s.sold_at,
             (SELECT max(m.created_at) FROM athena_messages m WHERE m.conversation_id = c.id AND m.role = 'cliente' AND m.created_at <= s.sold_at) AS last_client,
             (SELECT count(*)::int FROM athena_messages m WHERE m.conversation_id = c.id AND m.role = 'athena' AND m.created_at <= s.sold_at) AS athena_msgs,
-            p.created_at AS seller_closed, p.sender AS seller_name, r.verdict, r.by_name AS reviewed_by
+            p.created_at AS seller_closed, p.sender AS seller_name, r.verdict, r.by_name AS reviewed_by, k.body AS cancel_text
        FROM athena_conversations c
        JOIN LATERAL (SELECT max(x.created_at) AS sold_at FROM athena_messages x WHERE x.conversation_id = c.id AND x.role = 'sistema'
                        AND (x.body LIKE 'Athena registró la venta%' OR x.body LIKE 'Athena creó el pedido%')) s ON s.sold_at IS NOT NULL
        LEFT JOIN LATERAL (SELECT m.created_at, m.sender FROM athena_messages m WHERE m.conversation_id = c.id AND m.role = 'persona' AND m.created_at <= s.sold_at
                             AND m.created_at > s.sold_at - interval '${NEAR_DAYS} days' AND m.body ~* $3 ORDER BY m.created_at DESC LIMIT 1) p ON true
+       LEFT JOIN LATERAL (SELECT m.body FROM athena_messages m WHERE m.conversation_id = c.id AND m.role = 'cliente' AND m.created_at > s.sold_at
+                            AND m.created_at < s.sold_at + interval '${CANCEL_DAYS} days' AND m.body ~* $4 ORDER BY m.created_at LIMIT 1) k ON true
        LEFT JOIN athena_sale_reviews r ON r.conversation_id = c.id
       WHERE c.company_id = $1 AND NOT c.is_test AND NOT c.is_shadow AND c.order_code <> '' AND s.sold_at >= $2
       ORDER BY s.sold_at DESC LIMIT 3000`,
-    [companyId, since, SELLER_CLOSED.source],
+    [companyId, since, SELLER_CLOSED.source, CANCEL],
   )).rows;
 
   const { byPhone, state } = sales.length ? await sheetRows(companyId, days) : { byPhone: new Map<string, SheetRow[]>(), state: { home: 'sin_conectar' as SheetState, office: 'sin_conectar' as SheetState } };
@@ -91,6 +98,7 @@ export async function auditSales(companyId: string, days: number) {
     const keys = [...new Set([contact, s.phone, String(d.celular2 ?? '')].map(phoneKey).filter(Boolean))];
     const flags: AuditFlag[] = [];
 
+    if (s.cancel_text) flags.push({ code: 'cancelo', level: 'rojo', text: `Después de registrada, el cliente escribió: «${s.cancel_text.replace(/\s+/g, ' ').slice(0, 120)}». Si canceló, hay que quitar la fila de la hoja.` });
     if (s.seller_closed) {
       flags.push({ code: 'vendedor_confirmo', level: 'rojo', text: `${s.seller_name || 'Un vendedor'} ya le había confirmado el pedido al cliente en el chat ${hoursText(soldAt - new Date(s.seller_closed).getTime())} antes de que Athena lo registrara.` });
     }

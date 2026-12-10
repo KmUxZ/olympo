@@ -554,8 +554,17 @@ function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: n
           // en otro chat), no se sube otro. Lo revisa una persona; si después de revisarlo le devuelve el chat, ya se registra.
           if (!dry && (form.homeSheet || form.officeSheet)) {
             const reviewed = (await db.query(`SELECT 1 FROM athena_messages WHERE conversation_id = $1 AND role = 'sistema' AND body LIKE '%ya tiene un pedido en la hoja%' LIMIT 1`, [c.id])).rows.length > 0;
-            const prior = reviewed ? null : await priorSale({ home: form.homeSheet ?? '', office: form.officeSheet ?? '' }, [contactPhone(c, d), c.phone, d.celular2 ?? '']);
-            if (prior) {
+            // Se lee la hoja en este momento, no una copia de hace un minuto: un vendedor pudo subir esta misma venta hace segundos.
+            const prior = await priorSale({ home: form.homeSheet ?? '', office: form.officeSheet ?? '' }, [contactPhone(c, d), c.phone, d.celular2 ?? ''], 7, true);
+            // Ya la revisó una persona y le devolvió el chat a Athena: si lo que hay en la hoja vale lo mismo, es esta misma venta y no se sube otra vez.
+            if (prior && reviewed && Number(prior.value) === (d.total ?? 0) + ship()) {
+              const note = 'Athena no registró la venta: ya está en la hoja con el mismo valor';
+              if (!(await db.query(`SELECT 1 FROM athena_messages WHERE conversation_id = $1 AND role = 'sistema' AND body LIKE $2 LIMIT 1`, [c.id, `${note}%`])).rows.length) {
+                await addMessage(c, 'sistema', `${note} (la subió ${prior.seller || 'alguien del equipo'} el ${prior.when}). Si es una compra nueva, regístrala a mano.`);
+              }
+              return 'No se registró: este pedido ya está en la hoja con el mismo valor, así que la venta ya está hecha. No lo registres ni le mandes otro resumen. Responde solo lo que el cliente escribió, en una frase. Si quiere otra compra distinta o cambiar algo, usa pasar_a_humano con el motivo y lo que pide.';
+            }
+            if (prior && !reviewed) {
               const value = Number(prior.value) > 0 ? `, por ${cop(Number(prior.value))}` : '';
               await handoff(c, `Este celular ya tiene un pedido en la hoja de ${prior.sheet === 'oficina' ? 'oficina' : 'País y Bogotá'} (lo subió ${prior.seller || 'alguien del equipo'} el ${prior.when}${value}). Athena no registró otro: revisar si es la misma venta o una compra nueva. Los datos de este pedido están en la conversación`);
               return 'No se registró otro pedido: este cliente ya tiene uno registrado hace poco. La conversación se pasó a una persona para revisarlo. Dile al cliente, en una frase, que alguien del equipo le confirma su pedido en un momento. No le digas que quedó registrado ni le mandes el resumen.';

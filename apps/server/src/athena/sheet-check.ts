@@ -88,7 +88,7 @@ export async function recentSales(ref: SheetRef, days: number, fresh = false): P
  * El pedido más reciente que ya tiene alguno de esos celulares en las hojas, o null si no hay (o si no se pudieron leer).
  * Mira las dos hojas: quien compró con un vendedor a domicilio puede estar cerrando ahora para oficina.
  */
-export async function priorSale(sheets: { home: string; office: string }, phones: string[], days = 7): Promise<PriorSale | null> {
+export async function priorSale(sheets: { home: string; office: string }, phones: string[], days = 7, fresh = false): Promise<PriorSale | null> {
   const keys = new Set(phones.map(phoneKey).filter(Boolean));
   if (!keys.size) return null;
   let found: PriorSale | null = null;
@@ -96,7 +96,7 @@ export async function priorSale(sheets: { home: string; office: string }, phones
     const ref = url ? sheetRefOf(url) : null;
     if (!ref) continue;
     try {
-      const hit = (await recentSales(ref, days)).filter((s) => s.phones.some((p) => keys.has(p))).at(-1);
+      const hit = (await recentSales(ref, days, fresh)).filter((s) => s.phones.some((p) => keys.has(p))).at(-1);
       if (hit) found = { when: hit.when, seller: hit.seller, value: hit.value, sheet };
     } catch {
       // Sin lectura no hay comprobación: la venta sigue su camino.

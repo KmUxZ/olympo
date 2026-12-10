@@ -141,7 +141,7 @@ check('Bogotá: tipo Bogotá, ciudad de la lista de municipios y manzana en casi
 s = await say('3007770004', 'lo quiero recoger en soacha');
 await say('3007770004', 'sí');
 a = posts.at(-1).a;
-check('oficina: va al otro formulario, con la oficina y la ciudad de la lista de País', posts.length === 3 && posts[2].id === OFFICE && a['entry.1984856248'] === 'Oficina principal de Interrapidísimo' && a['entry.1618801323'] === 'SOACHA/CUNDINAMARCA' && a['entry.970937909'] === 'ASESORA NÚMERO 4' && a['entry.1053425562'] === 'TIENDA 35' && a['entry.213284690'] === 'Promo Buzos', a);
+check('oficina: va al otro formulario, con la oficina y la ciudad de la lista de País', posts.length === 3 && posts[2].id === OFFICE && a['entry.1984856248'] === 'OFICINA INTERRAPIDISIMO CR 7 39A 43, BARRIO LEON XIII' && a['entry.1618801323'] === 'SOACHA/CUNDINAMARCA' && a['entry.970937909'] === 'ASESORA NÚMERO 4' && a['entry.1053425562'] === 'TIENDA 35' && a['entry.213284690'] === 'Promo Buzos', a);
 
 // Si el cliente no sabe la dirección de la oficina, basta el barrio: se escribe como lo hace el equipo.
 s = await say('3007770014', 'la oficina sin nada más');
@@ -301,6 +301,12 @@ await call('POST', `/api/athena/conversations/${s.conversationId}/takeover`, sup
 await say('3007779001', 'sí');
 d = await conv(s.conversationId);
 check('después de que una persona lo revisa y lo devuelve, Athena sí lo registra', posts.length === yaEnviadas + 1 && d.conversation.orderCode === 'FORMULARIO', [posts.length, yaEnviadas, d.conversation, d.messages.slice(-3)]);
+// Pero si lo que hay en la hoja vale lo mismo que este pedido, es la misma venta: aunque le devuelvan el chat, no la sube otra vez.
+s = await say('3007779003', 'hola');
+await call('POST', `/api/athena/conversations/${s.conversationId}/takeover`, sup, { human: false });
+await say('3007779003', 'sí');
+d = await conv(s.conversationId);
+check('si la hoja ya tiene esa venta con el mismo valor, no la sube otra vez aunque le devuelvan el chat', posts.length === yaEnviadas + 1 && d.conversation.orderCode === '' && d.messages.some((m) => m.role === 'sistema' && m.body.startsWith('Athena no registró la venta: ya está en la hoja con el mismo valor') && m.body.includes('Juan David')), [posts.length, yaEnviadas, d.conversation, d.messages.slice(-4).map((m) => `${m.role}: ${m.body.slice(0, 120)}`)]);
 
 // ── Si una persona del equipo ya le confirmó el pedido al cliente en el chat, Athena no lo registra otra vez ──
 yaEnviadas = posts.length;
@@ -362,6 +368,11 @@ check('la vendedora no ve el auditor', (await call('GET', '/api/athena/audit', a
 // ── Buscar un cliente en las ventas del formulario (las hojas) ──
 r = await call('GET', '/api/athena/audit/search?q=300%20777%209001', sup);
 check('busca por celular en las hojas y trae la venta del vendedor', r.status === 200 && r.json.sheets.home === 'ok' && r.json.sales.length === 1 && r.json.sales[0].seller === 'Carolina' && r.json.sales[0].athena === false && r.json.sales[0].sheet === 'País y Bogotá' && r.json.sales[0].value === 116800 && r.json.sales[0].page === 'tienda 35' && r.json.sales[0].at === '2026-12-07T20:20:11.000Z', r.json);
+// El cliente cancela después de que Athena registró la venta: el auditor la marca para quitar la fila de la hoja.
+await say('3007779000', 'mejor cancelen el pedido, ya no lo necesito');
+au = (await call('GET', '/api/athena/audit?days=2', sup)).json;
+const cancelada = au.sales?.find((x) => x.phone.endsWith('3007779000'));
+check('marca en rojo la venta que el cliente canceló después de registrada', cancelada?.level === 'rojo' && cancelada.flags.some((x) => x.code === 'cancelo' && /cancelen el pedido/.test(x.text)) && au.sales.filter((x) => x.flags.some((y) => y.code === 'cancelo')).length === 1, [cancelada, au.sales?.map((x) => [x.phone, x.flags.map((y) => y.code)])]);
 r = await call('GET', '/api/athena/audit/search?q=3007779003', sup);
 check('también lo encuentra por el segundo celular', r.json.sales?.length === 1 && r.json.sales[0].seller === 'Juan David' && r.json.sales[0].phone2 === '3007779003', r.json);
 r = await call('GET', '/api/athena/audit/search?q=3007770005', sup);
