@@ -66,7 +66,9 @@ const VIA_RE = new RegExp(String.raw`\b${VIA}\b\.?`, 'i');
 const PLATE_RE = new RegExp(String.raw`\b${VIA}\b\.?\s*(${NUM})\s*(?:#|n[o°º]\.?|numero|número|nro\.?)?\s*(${NUM})\s*[-–—\s]\s*(\d{1,3})\b`, 'i');
 const BLOCK_RE = /\b(manzana|mza|mz)\b\.?\s*[a-z0-9]+.*\b(casa|cs|lote|lt)\b\.?\s*[a-z0-9]+/i;
 const RURAL_RE = /\b(vereda|vda|corregimiento|finca|parcela|km|kil[oó]metro|v[ií]a a|zona rural)\b/i;
-const BARRIO_RE = /\b(barrio|brr|br|urbanizaci[oó]n|urb|sector|ciudadela|etapa|conjunto|conj|unidad residencial)\b|b\//i;
+/** Misma regla con la que LogiGho decide que la entrega es en oficina: la dirección empieza por «oficina». */
+const OFFICE_RE = /^\s*oficina\b/i;
+const BARRIO_RE =/\b(barrio|brr|br|urbanizaci[oó]n|urb|sector|ciudadela|etapa|conjunto|conj|unidad residencial)\b|b\//i;
 const COMPLEX_RE = /\b(edificio|edif|torre|conjunto|conj|unidad|bloque|bl)\b/i;
 const UNIT_RE = /\b(apartamento|apto|apt|ap|casa|cs|interior|int|local|oficina|of|piso)\b\.?\s*#?\s*[a-z0-9]+/i;
 
@@ -107,7 +109,13 @@ export function checkAddress(rawAddress: string, rawCity: string): AddressCheck 
   const hasVia = VIA_RE.test(address);
   let essential = true;
 
-  if (rural) {
+  // «Oficina Interrapidísimo centro»: el cliente reclama en la oficina de la transportadora, así que no hay
+  // calle, número ni barrio que pedir. Si además trae una dirección con número, se revisa como cualquier otra.
+  const office = OFFICE_RE.test(address) && !plate && !block;
+
+  if (office) {
+    // nada que exigir de la dirección; la ciudad se revisa abajo
+  } else if (rural) {
     add('rural', 'Parece una zona rural (vereda, finca o kilómetro). Muchas transportadoras no entregan en puerta: confirma un punto de referencia y que el cliente pueda recoger en oficina.', 'un punto de referencia claro para la entrega', 'aviso');
   } else if (!plate && !block) {
     essential = false;
@@ -115,8 +123,8 @@ export function checkAddress(rawAddress: string, rawCity: string): AddressCheck 
     else add('sin_placa', 'Falta el número completo de la dirección. Formato esperado: Calle 10 # 5-20.', 'el número completo de la dirección (por ejemplo, # 5-20)');
   }
 
-  if (!rural && !BARRIO_RE.test(address)) add('sin_barrio', 'Falta el barrio.', 'el barrio');
-  if (COMPLEX_RE.test(address) && !UNIT_RE.test(address)) add('sin_unidad', 'Menciona edificio, torre o conjunto pero no el apartamento o la casa.', 'el número de apartamento o casa');
+  if (!office && !rural && !BARRIO_RE.test(address)) add('sin_barrio', 'Falta el barrio.', 'el barrio');
+  if (!office && COMPLEX_RE.test(address) && !UNIT_RE.test(address)) add('sin_unidad', 'Menciona edificio, torre o conjunto pero no el apartamento o la casa.', 'el número de apartamento o casa');
 
   const city = findCity(rawCity);
   if (!rawCity.trim()) add('sin_ciudad', 'Falta la ciudad.', 'la ciudad');
