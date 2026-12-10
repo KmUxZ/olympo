@@ -49,6 +49,13 @@ const orderBody = z.object({
 /** Bandejas de gestión: lo que se le va a pedir a la transportadora por un pedido ya revisado. */
 const REVIEW_LABEL: Record<string, string> = { modificacion: 'Modificación', nuevo_intento: 'Nuevo intento de entrega' };
 
+/**
+ * La transportadora real de un pedido, para filtrar: la de la guía si ya salió y, si no, la que se pidió al importar.
+ * «Interrapidísimo», «INTER RAPIDISIMO» o «inter» quedan todas como INTERRAPIDISIMO; lo que no se reconoce va tal cual, en mayúsculas.
+ */
+const CARRIER_RAW = `upper(replace(translate(coalesce(nullif(o.carrier, ''), o.wanted_carrier), 'áéíóúÁÉÍÓÚ', 'aeiouAEIOU'), ' ', ''))`;
+const CARRIER_SQL = `(CASE WHEN ${CARRIER_RAW} LIKE 'INTER%' THEN 'INTERRAPIDISIMO' WHEN ${CARRIER_RAW} LIKE 'ENVIA%' THEN 'ENVIA' WHEN ${CARRIER_RAW} = 'TCC' THEN 'TCC' WHEN ${CARRIER_RAW} LIKE 'SERVIENTREGA%' THEN 'SERVIENTREGA' ELSE upper(btrim(coalesce(nullif(o.carrier, ''), o.wanted_carrier))) END)`;
+
 const ORDER_COLUMNS = `o.id, o.code, o.customer_name AS "customerName", o.phone, o.address, o.city, o.department, o.notes, o.items, o.total, o.payment,
   o.status, o.awaiting, o.attention, o.attention_reason AS "attentionReason", o.seller_user_id AS "sellerUserId", u.name AS "sellerName",
   o.source, o.external_ref AS "externalRef", o.operator_id AS "operatorId", o.operator_ref AS "operatorRef",
@@ -302,7 +309,7 @@ export function hermesRoutes(app: FastifyInstance): void {
     }
     if (q.carrier) {
       params.push(q.carrier);
-      where += ` AND o.wanted_carrier = $${params.length}`;
+      where += ` AND ${CARRIER_SQL} = $${params.length}`;
     }
     if (q.q) {
       params.push(`%${q.q.toLowerCase()}%`);
@@ -321,13 +328,19 @@ export function hermesRoutes(app: FastifyInstance): void {
       countParams,
     );
     // Líneas y transportadoras que hay en los pedidos sin despachar: son las opciones de los filtros.
-    const groups = await db.query<{ store_name: string; wanted_carrier: string }>(
-      `SELECT DISTINCT o.store_name, o.wanted_carrier FROM hermes_orders o WHERE o.company_id = $1 ${scope}
-          AND o.status IN ('por_confirmar', 'confirmado') AND (o.store_name <> '' OR o.wanted_carrier <> '') LIMIT 200`,
-      countParams,
-    );
+    // Las transportadoras salen de los pedidos de los últimos dos meses, despachados o no: la de la guía si ya salió y, si no, la que se pidió.
+    const [groups, used] = await Promise.all([
+      db.query<{ store_name: string }>(
+        `SELECT DISTINCT o.store_name FROM hermes_orders o WHERE o.company_id = $1 ${scope} AND o.status IN ('por_confirmar', 'confirmado') AND o.store_name <> '' LIMIT 200`,
+        countParams,
+      ),
+      db.query<{ carrier: string }>(
+        `SELECT DISTINCT ${CARRIER_SQL} AS carrier FROM hermes_orders o WHERE o.company_id = $1 ${scope} AND o.created_at > now() - interval '60 days' AND (o.carrier <> '' OR o.wanted_carrier <> '') LIMIT 60`,
+        countParams,
+      ),
+    ]);
     const stores = [...new Set(groups.rows.map((g) => g.store_name).filter(Boolean))].sort();
-    const carriers = [...new Set(groups.rows.map((g) => g.wanted_carrier).filter(Boolean))].sort().map((c) => ({ value: c, label: CARRIER_NAMES[c] ?? c }));
+    const carriers = [...new Set(used.rows.map((g) => g.carrier).filter(Boolean))].sort().map((c) => ({ value: c, label: CARRIER_NAMES[c] ?? c }));
     return { orders: rows, counts: counts.rows, filters: { stores, carriers } };
   });
 

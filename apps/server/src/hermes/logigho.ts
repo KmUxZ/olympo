@@ -247,8 +247,11 @@ export async function createGuide(companyId: string, orderId: string, actor: str
     cfg = { ...cfg, storeId: own.id };
     storeName = own.name;
   }
-  if (opts.carrier) cfg = { ...cfg, carrier: opts.carrier };
-  else if (o.wanted_carrier) {
+  if (opts.carrier) {
+    cfg = { ...cfg, carrier: opts.carrier };
+    // La que se escogió al generar queda anotada en el pedido: así se puede filtrar por ella aunque la guía todavía no haya salido.
+    if (!o.wanted_carrier) await db.query(`UPDATE hermes_orders SET wanted_carrier = $2 WHERE id = $1 AND wanted_carrier = ''`, [o.id, opts.carrier]);
+  } else if (o.wanted_carrier) {
     // El pedido dice por cuál transportadora sale (Inter, Envía…): esa manda sobre la del operador.
     const code = carrierCode(o.wanted_carrier);
     if (!code) throw new GuideError('datos', `La transportadora del pedido («${o.wanted_carrier}») no es una de LogiGho (Interrapidísimo, Envía, TCC o Servientrega). Elígela a mano al generar la guía.`);

@@ -289,6 +289,13 @@ check('la guía del recién importado sale de una, por la tienda de su línea', 
 // Lo que hace la pantalla cuando se elige la transportadora para las filas que no traen la suya.
 r = await guide(c21.id, { carrier: 'ENVIA' });
 check('la transportadora elegida al importar manda en la fila que no trae la suya', r.status === 200 && sent.at(-1).body.transportadora === 'ENVIA', [r.json, sent.at(-1)?.body?.transportadora]);
+{
+  const byEnvia = (await call('GET', '/api/hermes/orders?carrier=ENVIA&limit=300', adm)).json;
+  const byInter = (await call('GET', '/api/hermes/orders?carrier=INTERRAPIDISIMO&limit=300', adm)).json;
+  check('el filtro de transportadora encuentra el pedido por la que se escogió al importar, aunque la hoja no la traía', byEnvia.orders.some((x) => x.id === c21.id) && !byInter.orders.some((x) => x.id === c21.id), [byEnvia.orders.map((x) => [x.code, x.carrier, x.wantedCarrier]), byEnvia.filters]);
+  check('y encuentra los ya despachados por la transportadora de su guía', byInter.orders.length > 0 && byInter.orders.some((x) => x.trackingNumber) && byInter.orders.every((x) => /inter/i.test(`${x.carrier} ${x.wantedCarrier}`)) && byEnvia.orders.every((x) => /env/i.test(`${x.carrier} ${x.wantedCarrier}`)), byInter.orders.map((x) => [x.code, x.carrier, x.wantedCarrier, x.trackingNumber]));
+  check('los botones del filtro traen las transportadoras de los pedidos despachados', ['ENVIA', 'INTERRAPIDISIMO'].every((c) => byEnvia.filters.carriers.some((x) => x.value === c)), byEnvia.filters.carriers);
+}
 await call('PUT', '/api/hermes/settings', adm, { ...hsBase, confirmationMode: 'obligatoria' });
 
 // ───────── Desconectar ─────────
