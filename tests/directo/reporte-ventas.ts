@@ -70,13 +70,14 @@ check('cuenta las ventas de Athena por página, en las dos hojas', JSON.stringif
 check('cuenta las de los vendedores juntando las páginas mal escritas', JSON.stringify(obj(rep.sellers)) === JSON.stringify({ 'Basicas Store': 2, 'Outlet Colombia': 1 }), obj(rep.sellers));
 check('separa cada hoja, los celulares repetidos, la última fila y el corte', JSON.stringify(rep.bySheet) === JSON.stringify([{ name: 'País y Bogotá', athena: 2, sellers: 3 }, { name: 'Oficina', athena: 1, sellers: 0 }]) && rep.repeated === 1 && rep.lastRow === '17:38' && rep.cut === '5:41 p. m.', rep);
 check('trae lo reportado en el grupo', JSON.stringify(obj(rep.reported)) === JSON.stringify({ 'Basicas Store': 2, 'Outlet Colombia': 1 }) && rep.reportedAt === '5:41 p. m.', obj(rep.reported));
-check('el pie de la imagen solo lleva cantidades', R.caption(rep) === 'Ventas 9/12 · corte 5:41 p. m.\nAthena 3 · Vendedores 3 · Total 6\nReportado por los vendedores: 3', R.caption(rep));
+check('el pie de la imagen solo lleva cantidades', R.caption(rep) === 'Ventas 9/12 · corte 5:41 p. m.\nAthena 3 · Vendedores 3 · Total 6', R.caption(rep));
 
 const png = await R.drawReport(rep);
 if (process.env.REPORTE_PNG) writeFileSync(process.env.REPORTE_PNG, png);
 check('dibuja la imagen (PNG de 1440 de ancho)', png.subarray(1, 4).toString() === 'PNG' && png.readUInt32BE(16) === 1440 && png.length > 20_000, png.length);
 const sinNotas = await R.drawReport({ ...rep, reported: new Map(), reportedAt: '' });
-check('sin reportes de vendedores la imagen sale sin esa columna', sinNotas.subarray(1, 4).toString() === 'PNG' && sinNotas.length !== png.length);
+check('sin reportes de vendedores la imagen sale solo con lo de Athena', sinNotas.subarray(1, 4).toString() === 'PNG' && sinNotas.length !== png.length && R.caption({ ...rep, reported: new Map(), reportedAt: '' }).includes('Athena 3 · Vendedores 0 · Total 3'));
+check('los vendedores cuentan por lo reportado en el grupo, no por la hoja', R.caption({ ...rep, reported: new Map([['The Basic', 7]]) }).includes('Athena 3 · Vendedores 7 · Total 10') && R.asText({ ...rep, reported: new Map([['The Basic', 7]]) }).includes('The Basic: 2 / 7 / 9'));
 
 // ── /reporte y el envío de cada hora ──
 calls.length = 0;

@@ -131,9 +131,9 @@ repetidos = sum(1 for n in celulares.values() if n > 1)
 corte = ahora.strftime('%I:%M %p').lstrip('0').lower().replace('am', 'a. m.').replace('pm', 'p. m.') if dia == ahora.date() else 'día completo'
 if not EN_GITHUB:  # los registros de GitHub son públicos: allá no se imprimen cifras
     print(f'VENTAS {dia.day}/{dia.month}/{dia.year} · corte {corte}')
-    print(f'Athena {ta} · Vendedores {tv} · Total {ta + tv}')
+    print(f'En la hoja: Athena {ta} · Vendedores {tv} · Total {ta + tv}')
     print()
-    print('Página: Athena / Vendedores / Total')
+    print('Página: Athena / Vendedores en hoja / Total')
     for pag in sorted(set(athena) | set(vendedores), key=lambda k: (-(athena[k] + vendedores[k]), k)):
         print(f'{pag}: {athena[pag]} / {vendedores[pag]} / {athena[pag] + vendedores[pag]}')
     print()
@@ -240,23 +240,16 @@ ANCHO, FILA = 720, 46
 
 
 def dibujar(destino):
-    paginas = sorted(set(athena) | set(vendedores) | set(reportado), key=lambda k: (-(athena[k] + vendedores[k]), -reportado[k], k))
-    tope = max([athena[k] + vendedores[k] for k in paginas] or [1])
-    # Lo reportado y lo que falta por subir van aparte, después del total: no se suman. Lo que falta va en ámbar.
-    falta = lambda k: max(0, reportado[k] - vendedores[k])
-    faltan = sum(falta(k) for k in paginas)
-    rep = (lambda k: f'<td class="rep sep">{reportado[k] or "·"}</td><td class="{"dif" if falta(k) else "rep"}">{falta(k) or "·"}</td>') if reportado else (lambda k: '')
-    ant = ' ant' if reportado else ''
+    # Los vendedores cuentan por lo que reportan en el grupo con /ventas, no por lo que llevan subido a la hoja.
+    paginas = sorted(set(athena) | set(reportado), key=lambda k: (-(athena[k] + reportado[k]), k))
+    tope = max([athena[k] + reportado[k] for k in paginas] or [1])
     cuerpo = ''.join(
-        f'<tr><td class="pag">{html.escape(k)}<i style="width:{round(100 * (athena[k] + vendedores[k]) / tope)}%"></i></td>'
-        f'<td class="a">{athena[k] or "·"}</td><td>{vendedores[k] or "·"}</td><td class="t{ant}">{athena[k] + vendedores[k]}</td>{rep(k)}</tr>' for k in paginas)
-    col_vend = 'En hoja' if reportado else 'Vendedores'
-    th_rep = '<th class="amb sep">Reportado</th><th class="amb">Faltan</th>' if reportado else ''
-    td_rep = f'<td class="rep sep">{tr}</td><td class="{"dif" if faltan else "rep"}">{faltan}</td>' if reportado else ''
-    pie_rep = f'<br>Total = Athena + en hoja. Reportado ({hora_reporte}) es lo que dijeron en el grupo y no se suma;<br>Faltan = reportadas que aún no están en la hoja.' if reportado else ''
-    ancho_num = 88 if reportado else 110
-    hojas = ' &nbsp;·&nbsp; '.join(f'{html.escape(n)}: Athena {a}, vendedores {o}' for n, (a, o) in por_hoja.items())
-    alto = 236 + 44 + FILA * len(paginas) + 58 + 96 + (48 if reportado else 0)
+        f'<tr><td class="pag">{html.escape(k)}<i style="width:{round(100 * (athena[k] + reportado[k]) / tope)}%"></i></td>'
+        f'<td class="a">{athena[k] or "·"}</td><td>{reportado[k] or "·"}</td><td class="t">{athena[k] + reportado[k]}</td></tr>' for k in paginas)
+    pie_rep = f'Vendedores: lo que reportaron en el grupo con /ventas ({hora_reporte})' if reportado else 'Vendedores: no se leyó ningún reporte del grupo (/ventas)'
+    ancho_num = 110
+    hojas = 'Athena en la hoja — ' + ' &nbsp;·&nbsp; '.join(f'{html.escape(n)}: {a}' for n, (a, o) in por_hoja.items())
+    alto = 236 + 44 + FILA * len(paginas) + 58 + 96 + 24
     doc = f"""<!doctype html><meta charset="utf-8"><style>
 *{{box-sizing:border-box;margin:0}} html,body{{width:{ANCHO}px;height:{alto}px;overflow:hidden}}
 body{{background:radial-gradient(900px 420px at 85% -10%,#12233d 0%,#080b14 60%);color:#ece7da;font:17px "Segoe UI","Noto Sans","DejaVu Sans",sans-serif;padding:30px 34px}}
@@ -282,10 +275,10 @@ tr.total td{{height:58px;border-bottom:0;border-top:1px solid rgb(111 211 255/45
 <div class="sup">Olympo · Athena</div>
 <h1>Ventas del {dia.day}/{dia.month}/{dia.year}</h1>
 <div class="corte">Corte: {corte}</div>
-<div class="kpis"><div class="kpi"><span>Athena</span><b>{ta}</b></div><div class="kpi"><span>Vendedores</span><b>{tv}</b></div><div class="kpi tot"><span>Total</span><b>{ta + tv}</b></div></div>
-<table><tr><th>Página</th><th>Athena</th><th>{col_vend}</th><th class="{ant}">Total</th>{th_rep}</tr>{cuerpo}
-<tr class="total"><td>Total</td><td>{ta}</td><td>{tv}</td><td class="t{ant}">{ta + tv}</td>{td_rep}</tr></table>
-<div class="pie">{hojas}<br>Celulares repetidos: {repetidos}{f" &nbsp;·&nbsp; Última fila: {ultima[:5]}" if ultima else ""}{pie_rep}</div>"""
+<div class="kpis"><div class="kpi"><span>Athena</span><b>{ta}</b></div><div class="kpi"><span>Vendedores</span><b>{tr}</b></div><div class="kpi tot"><span>Total</span><b>{ta + tr}</b></div></div>
+<table><tr><th>Página</th><th>Athena</th><th>Vendedores</th><th>Total</th></tr>{cuerpo}
+<tr class="total"><td>Total</td><td>{ta}</td><td>{tr}</td><td class="t">{ta + tr}</td></tr></table>
+<div class="pie">{hojas}<br>{pie_rep}<br>Subidas a la hoja por vendedores: {tv} &nbsp;·&nbsp; Celulares repetidos: {repetidos}{f" &nbsp;·&nbsp; Última fila: {ultima[:5]}" if ultima else ""}</div>"""
     # Se prueba cada navegador instalado hasta que uno deje la imagen: a veces uno no la escribe (por ejemplo Edge
     # cuando ya está abierto) y no avisa.
     navegadores = [n for n in NAVEGADORES if os.path.exists(n)] + [n for n in (shutil.which('google-chrome'), shutil.which('chromium'), shutil.which('chromium-browser')) if n]
@@ -319,7 +312,7 @@ if imagen or enviar:
         chat = privado('TELEGRAM_CHAT', 'telegram-chat.txt')
         if not chat:
             raise SystemExit('FALTA_CONFIGURAR: no está el grupo de Telegram (TELEGRAM_CHAT)')
-        telegram('sendPhoto', {'chat_id': chat, 'caption': f'Ventas {dia.day}/{dia.month} · corte {corte}\nAthena {ta} · Vendedores {tv} · Total {ta + tv}' + (f'\nReportado por los vendedores: {tr}' if reportado else '')}, ruta)
+        telegram('sendPhoto', {'chat_id': chat, 'caption': f'Ventas {dia.day}/{dia.month} · corte {corte}\nAthena {ta} · Vendedores {tr} · Total {ta + tr}'}, ruta)
         print('Enviado a Telegram.')
 
 if solo_chats:
