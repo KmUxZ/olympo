@@ -17,6 +17,8 @@ export function AthenaCatalog() {
   const products = useApi<{ products: Product[] }>('/api/athena/products');
   const faqs = useApi<{ items: Faq[] }>('/api/athena/knowledge');
   const ads = useApi<{ ads: Ad[] }>('/api/athena/ads');
+  /** Lo que se acaba de escoger en cada anuncio: se muestra de una vez, sin esperar a que la lista vuelva del servidor. */
+  const [picked, setPicked] = useState<Record<string, string>>({});
   const lines = useApi<{ lines: LineOption[] }>('/api/athena/lines').data?.lines ?? [];
   /** Todas las páginas de un producto: la principal y las demás. */
   const pagesOf = (p: Product) => [p.formPage, ...(p.extraPages ?? []).map((x) => x.page)].filter(Boolean);
@@ -81,11 +83,14 @@ export function AthenaCatalog() {
   /** Decirle a Athena de qué producto es un anuncio. */
   async function assignAd(link: string, productId: string, page = '') {
     setError(null);
+    setPicked((p) => ({ ...p, [link]: productId }));
     try {
       await api('PUT', '/api/athena/ads', { link, productId: productId || null, page });
       await Promise.all([ads.reload(), products.reload(), found ? findFacebookAd(found.url) : null]);
     } catch (err) {
       setError((err as Error).message);
+    } finally {
+      setPicked((p) => { const { [link]: _, ...rest } = p; return rest; });
     }
   }
 
@@ -189,7 +194,7 @@ export function AthenaCatalog() {
                     <td>{a.sales || <span className="muted">—</span>}</td>
                     <td className="nowrap">{new Date(a.lastAt).toLocaleString('es-CO', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}</td>
                     <td>
-                      <select aria-label={`Producto del anuncio ${a.link}`} value={a.productId ?? ''} onChange={(e) => void assignAd(a.link, e.target.value)} style={a.productId ? undefined : { borderColor: 'var(--color-danger)' }}>
+                      <select aria-label={`Producto del anuncio ${a.link}`} value={picked[a.link] ?? a.productId ?? ''} onChange={(e) => void assignAd(a.link, e.target.value)} style={(picked[a.link] ?? a.productId) ? undefined : { borderColor: 'var(--color-danger)' }}>
                         <option value="">Sin asignar</option>
                         {list.map((p) => <option key={p.id} value={p.id}>{p.name}{p.origin === 'anuncio' && !p.active ? ' (borrador)' : ''}</option>)}
                       </select>

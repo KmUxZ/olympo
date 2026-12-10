@@ -254,10 +254,9 @@ export function athenaRoutes(app: FastifyInstance): void {
   app.get('/api/athena/ads', guard('admin', 'supervisor'), async (req) => {
     // Con `links` se traen esos anuncios aunque no estén entre los 300 más recientes (lo que encontró la búsqueda por enlace de Facebook).
     const { links } = parse(z.object({ links: z.string().max(4000).optional().transform((v) => (v ? v.split(',').map((x) => x.trim()).filter(Boolean).slice(0, 50) : [])) }), req.query);
-    const [seen, products, perLine, infos] = await Promise.all([
-      db.query<{ link: string; chats: number; sales: number; lastAt: Date; lineName: string | null }>(
-        `SELECT a.link, count(DISTINCT a.chat_key)::int AS chats, max(a.seen_at) AS "lastAt", max(l.name) AS "lineName",
-                (SELECT count(*)::int FROM athena_conversations c WHERE c.company_id = $1 AND c.ad_link = a.link AND c.order_code <> '' AND NOT c.is_shadow AND NOT c.is_test) AS sales
+    const [seen, products, perLine, infos, sold] = await Promise.all([
+      db.query<{ link: string; chats: number; lastAt: Date; lineName: string | null }>(
+        `SELECT a.link, count(DISTINCT a.chat_key)::int AS chats, max(a.seen_at) AS "lastAt", max(l.name) AS "lineName"
            FROM athena_ad_sightings a LEFT JOIN athena_lines l ON l.id = a.line_id
           WHERE a.company_id = $1 ${links.length ? 'AND a.link = ANY($2::text[])' : ''} GROUP BY a.link ORDER BY max(a.seen_at) DESC LIMIT 300`,
         links.length ? [req.ctx.companyId, links] : [req.ctx.companyId],
@@ -276,7 +275,14 @@ export function athenaRoutes(app: FastifyInstance): void {
            FROM athena_ad_info i LEFT JOIN athena_products p ON p.id = i.product_id WHERE i.company_id = $1`,
         [req.ctx.companyId],
       ),
+      // Las ventas de cada anuncio, en una sola pasada (antes era una consulta por anuncio y la pantalla tardaba).
+      db.query<{ link: string; sales: number }>(
+        `SELECT ad_link AS link, count(*)::int AS sales FROM athena_conversations
+          WHERE company_id = $1 AND ad_link <> '' AND order_code <> '' AND NOT is_shadow AND NOT is_test GROUP BY ad_link`,
+        [req.ctx.companyId],
+      ),
     ]);
+    const salesOf = new Map(sold.rows.map((r) => [r.link, r.sales]));
     const infoOf = new Map(infos.rows.map((i) => [i.link, {
       pageName: i.page_name, text: i.body.slice(0, 600), status: i.status, decision: i.decision, reason: i.reason,
       product: i.product_id ? { id: i.product_id, name: i.product_name ?? '', page: i.page, confidence: i.confidence } : null,
@@ -287,7 +293,7 @@ export function athenaRoutes(app: FastifyInstance): void {
     const owner = new Map<string, { id: string; name: string; page: string }>();
     for (const p of products.rows) for (const link of p.ad_links ?? []) if (!owner.has(link)) owner.set(link, { id: p.id, name: p.name, page: (p.extra_pages ?? []).find((x) => x.links.includes(link))?.page ?? p.form_page });
     // «lineName» es la línea por la que más chats han entrado; «lines», todas, con su cuenta.
-    return { ads: seen.rows.map((a) => ({ ...a, lineName: linesOf.get(a.link)?.[0]?.name ?? null, lines: linesOf.get(a.link) ?? [], productId: owner.get(a.link)?.id ?? null, productName: owner.get(a.link)?.name ?? null, page: owner.get(a.link)?.page ?? '', info: infoOf.get(a.link) ?? null })) };
+    return { ads: seen.rows.map((a) => ({ ...a, sales: salesOf.get(a.link) ?? 0, lineName: linesOf.get(a.link)?.[0]?.name ?? null, lines: linesOf.get(a.link) ?? [], productId: owner.get(a.link)?.id ?? null, productName: owner.get(a.link)?.name ?? null, page: owner.get(a.link)?.page ?? '', info: infoOf.get(a.link) ?? null })) };
   });
   /** Encuentra el anuncio de un enlace de Facebook que no es el del clic (compartir un video, el reel, la publicación). */
   app.get('/api/athena/ads/find', guard('admin', 'supervisor'), async (req) => {

@@ -375,6 +375,7 @@ write(AD3, 'Hola, sigo interesado', new Date(), adClick('GadgetDos'));
 const aiBefore = seen.length, convsBefore = (await inbox()).length + (await inbox('?view=sombra')).length;
 await poll(); await poll();
 let adList = (await call('GET', '/api/athena/ads', sup)).json.ads;
+check('cada anuncio trae su cuenta de ventas', adList.length > 0 && adList.every((x) => Number.isInteger(x.sales)), adList.map((x) => [x.link, x.sales]));
 const g1 = adList.find((x) => x.link === 'fb.me/GadgetUno'), g2 = adList.find((x) => x.link === 'fb.me/GadgetDos');
 check('anota desde qué anuncio llegó cada cliente, contando cada chat una vez, también a los clientes antiguos', g1?.chats === 2 && g1.lineName === 'Gadgets' && g2?.chats === 1 && g1.productId === null, adList);
 check('sin pedirle nada a la IA y sin guardar las conversaciones', seen.length === aiBefore && (await inbox()).length + (await inbox('?view=sombra')).length === convsBefore && athenaTo(AD1).length === 0, [seen.length - aiBefore]);
