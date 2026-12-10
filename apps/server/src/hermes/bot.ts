@@ -275,6 +275,17 @@ export const MESSAGES = {
 };
 
 // ───────── Utilidades ─────────
+/**
+ * Por qué no sirve un teléfono para un pedido: Hermes le escribe al cliente por WhatsApp, así que solo vale un celular de Colombia
+ * (10 dígitos que empiezan por 3, con o sin el 57). '' si sirve. Recibe el teléfono ya normalizado.
+ */
+export function phoneProblem(normalized: string): string {
+  if (/^573\d{9}$/.test(normalized)) return '';
+  if (normalized.length < 10) return 'El teléfono está incompleto: un celular tiene 10 dígitos.';
+  if (/^(57)?60\d{8}$/.test(normalized) || /^(57)?[1-8]\d{6,7}$/.test(normalized)) return 'Ese número es un teléfono fijo. Solo se reciben celulares de Colombia (10 dígitos que empiezan por 3).';
+  return 'Ese número no es un celular de Colombia. Solo se reciben celulares colombianos (10 dígitos que empiezan por 3).';
+}
+
 export function normalizePhone(raw: string): string {
   const digits = raw.replace(/\D/g, '');
   return digits.length === 10 && digits.startsWith('3') ? `57${digits}` : digits; // celular colombiano sin indicativo

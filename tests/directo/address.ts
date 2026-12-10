@@ -29,7 +29,7 @@ check('Diagonal y Transversal', checkAddress('Dg 40 sur # 12-08 barrio Kennedy',
 check('barrio en campo aparte se une a la dirección', composeAddress('Calle 10 # 5-20', 'Centro') === 'Calle 10 # 5-20, barrio Centro' && composeAddress('Calle 10 # 5-20 barrio Centro', 'centro') === 'Calle 10 # 5-20 barrio Centro' && checkAddress(composeAddress('Calle 10 # 5-20', 'Barrio Centro'), 'Cali').level === 'completa');
 check('celular válido sin avisos', checkContact('573001234567', 'Laura Gómez').length === 0);
 check('teléfono corto es error', checkContact('30012345', 'Laura Gómez')[0]?.severity === 'error');
-check('fijo o extranjero es aviso', checkContact('5716012345678', 'Laura Gómez')[0]?.code === 'telefono_no_celular');
+check('fijo o extranjero no se recibe', checkContact('5716012345678', 'Laura Gómez')[0]?.code === 'telefono_no_celular' && checkContact('5716012345678', 'Laura Gómez')[0]?.severity === 'error');
 check('solo nombre → aviso', checkContact('573001234567', 'Laura')[0]?.code === 'nombre_incompleto');
 
 check('riesgo alto: devolvió y nunca recibió', summarizeHistory({ delivered: 0, returned: 2, cancelled: 0, refused: 0, open: 0 }).risk === 'alto');

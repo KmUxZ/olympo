@@ -139,7 +139,7 @@ export function checkContact(normalizedPhone: string, customerName: string): Iss
   const issues: Issue[] = [];
   if (!/^57 ?3\d{9}$/.test(normalizedPhone)) {
     if (normalizedPhone.length < 10) issues.push({ code: 'telefono_corto', message: 'El teléfono está incompleto: un celular tiene 10 dígitos.', severity: 'error' });
-    else issues.push({ code: 'telefono_no_celular', message: 'El número no parece un celular colombiano (10 dígitos que empiezan por 3). El bot escribe por WhatsApp: verifica que lo tenga.', severity: 'aviso' });
+    else issues.push({ code: 'telefono_no_celular', message: 'Ese número no es un celular de Colombia (10 dígitos que empiezan por 3). No se reciben fijos ni números de otro país.', severity: 'error' });
   }
   if (customerName.trim().split(/\s+/).length < 2) issues.push({ code: 'nombre_incompleto', message: 'Escribe nombre y apellido: la transportadora los pide para entregar.', severity: 'aviso' });
   return issues;

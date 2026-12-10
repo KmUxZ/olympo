@@ -3,7 +3,7 @@
 import { db } from '../db/db.ts';
 import { decryptSecret } from '../core/secrets.ts';
 import * as pancake from '../hermes/pancake.ts';
-import { normalizePhone } from '../hermes/bot.ts';
+import { normalizePhone, phoneProblem } from '../hermes/bot.ts';
 import { checkAddress, composeAddress } from '../hermes/address.ts';
 import { createOrder, inspectOrder, parseOrder } from '../hermes/routes.ts';
 import { aiReady, complaintByWords, looksLikeComplaint, replyWithAI, replyWithScript } from './brain.ts';
@@ -591,7 +591,8 @@ function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: n
       }
       // El pedido sigue ligado al número del chat (por ahí le escribe Hermes); los celulares que dio para la entrega van en las notas.
       // Hay chats de Pancake que no traen el número del cliente: ahí el pedido va con el celular que él dio.
-      const orderPhone = c.phone || contactPhone(c, d);
+      // Hermes solo recibe celulares de Colombia: si el chat es de un número de otro país, el pedido va con el celular colombiano que dio.
+      const orderPhone = c.phone && !phoneProblem(normalizePhone(c.phone)) ? c.phone : contactPhone(c, d) || c.phone;
       const review = toReview(d);
       const parsed = parseOrder({
         customerName: d.nombre, phone: orderPhone, address: d.direccion, neighborhood: d.barrio ?? '', city: d.ciudad,

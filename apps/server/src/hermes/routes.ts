@@ -116,8 +116,8 @@ export async function inspectOrder(ctx: OrderActor, b: OrderData, opts: { lenien
     if (!errors.length) errorCode = code;
     errors.push(message);
   };
-  const phoneOk = phone.length >= 10;
-  if (!phoneOk) fail('telefono_invalido', 'El teléfono no parece válido. Escríbelo con indicativo o como celular de 10 dígitos.');
+  const phoneOk = !bot.phoneProblem(phone);
+  if (!phoneOk) fail('telefono_invalido', bot.phoneProblem(phone));
 
   const fullAddress = composeAddress(b.address, b.neighborhood);
   const addressCheck = checkAddress(fullAddress, b.city);
@@ -472,7 +472,7 @@ export function hermesRoutes(app: FastifyInstance): void {
     if (['entregado', 'devuelto', 'cancelado'].includes(o.status)) throw badRequest('El pedido ya está cerrado.', 'estado_no_valido');
 
     const phone = bot.normalizePhone(b.phone);
-    if (phone.length < 10) throw badRequest('El teléfono no parece válido. Escríbelo con indicativo o como celular de 10 dígitos.', 'telefono_invalido');
+    if (bot.phoneProblem(phone)) throw badRequest(bot.phoneProblem(phone), 'telefono_invalido');
     const check = checkAddress(composeAddress(b.address, ''), b.city);
     const addressErrors = check.issues.filter((i) => i.severity === 'error');
     if (addressErrors.length) throw badRequest(`La dirección está incompleta. ${addressErrors.map((i) => i.message).join(' ')}`, 'direccion_incompleta');

@@ -38,6 +38,13 @@ check('entregado', d.order.status === 'entregado' && lastOut(d).template === 'he
 check('una acción fuera de orden se rechaza', (await act(o1.json.id, { action: 'despachar', carrier: 'Xyz', trackingNumber: '123' })).status === 400);
 
 // ── 2. Corregir dirección y confirmar escribiendo "sí"
+// Solo celulares de Colombia: ni fijos ni números de otro país.
+{
+  const tryPhone = async (phone) => (await call('POST', '/api/hermes/orders', admin, { ...base, phone, customerName: 'Carla Soto' }));
+  const fijo = await tryPhone('601 234 5678'), fijo7 = await tryPhone('6012345'), usa = await tryPhone('+1 305 555 0142'), mex = await tryPhone('+52 55 1234 5678'), ven = await tryPhone('584121234567');
+  check('no recibe un teléfono fijo', fijo.status === 400 && fijo.json.error?.code === 'telefono_invalido' && /fijo/.test(fijo.json.error.message) && fijo7.status === 400, [fijo.json, fijo7.json]);
+  check('no recibe un número de otro país', [usa, mex, ven].every((x) => x.status === 400 && x.json.error?.code === 'telefono_invalido' && /Colombia/.test(x.json.error.message)), [usa.json, mex.json, ven.json]);
+}
 const o2 = (await call('POST', '/api/hermes/orders', admin, { ...base, phone: '3009990000', customerName: 'Pedro Ruiz' })).json;
 await reply(o2.id, { payload: 'CORREGIR' });
 d = await get(o2.id);
