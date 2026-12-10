@@ -143,6 +143,12 @@ if (link) {
   const today = await open('/api/hermes/labels?status=despachado&today=1', adm);
   const todayText = await today.text();
   check('la hoja por filtros trae las etiquetas de los despachados, y se puede dejar solo las de hoy', byFilter.includes(`/api/hermes/orders/${o1.id}/label.jpg`) && !byFilter.includes(noGuide.id) && today.status === 200 && todayText.includes(`/api/hermes/orders/${o1.id}/label.jpg`) && /Ver todas/.test(todayText), [byFilter.slice(0, 300), today.status]);
+  // La hoja siguiente empieza justo después de la última etiqueta de la anterior: no repite ni se salta ninguna.
+  const idsIn = (html) => [...html.matchAll(/orders\/([0-9a-f-]{36})\/label\.jpg" data-src/g)].map((m) => m[1]);
+  const inOrder = idsIn(byFilter);
+  const next = await open('/api/hermes/labels?status=despachado&page=2&after=' + inOrder[0], adm);
+  const nextIds = next.status === 200 ? idsIn(await next.text()) : [];
+  check('cada hoja sigue donde quedó la anterior', inOrder.length >= 1 && (inOrder.length === 1 ? next.status === 404 : next.status === 200) && nextIds.join() === inOrder.slice(1).join(), [next.status, inOrder.length, nextIds.length]);
   check('una hoja que no existe o un filtro sin pedidos no falla', (await open('/api/hermes/labels?status=despachado&page=9', adm)).status === 404 && (await open('/api/hermes/labels?q=nadie-se-llama-asi', adm)).status === 404 && (await open('/api/hermes/labels?status=confirmado', adm)).status === 404);
   res = await open(`/api/hermes/orders/${o1.id}/label.jpg`, adm);
   const jpg = Buffer.from(await res.arrayBuffer());
