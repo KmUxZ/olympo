@@ -13,7 +13,7 @@ import { categoriesOf, missingForForm, sendSale } from './form-orders.ts';
 import type { FormConfig } from './form-orders.ts';
 import { FormError } from './gforms.ts';
 import { priorSale } from './sheet-check.ts';
-import { recordSpend, spendOf, usageMeta } from './health.ts';
+import { noteAI, recordSpend, spendOf, usageMeta } from './health.ts';
 import { BASE_MODEL, pickModel } from './model-select.ts';
 import { notify } from './alerts.ts';
 
@@ -236,8 +236,10 @@ async function askAI(companyId: string, ...args: Parameters<typeof replyWithAI>)
   try {
     const out = await replyWithAI(...args);
     if (!out.reply) await recordSpend(companyId, 'sin_respuesta', args[1], out.usage);
+    noteAI(true);
     return out;
   } catch (err) {
+    noteAI(false, err);
     await recordSpend(companyId, 'fallida', args[1], (err as { usage?: { input: number; output: number; cached: number; write: number } } | null)?.usage);
     throw err;
   }

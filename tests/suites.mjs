@@ -58,6 +58,7 @@ export const SUITES = [
   { name: 'barrido-horas', kind: 'directo', file: 'barrido-horas.ts', what: 'Barrido por turnos: a qué hora le toca a cada línea' },
   { name: 'athena-reglas', kind: 'directo', file: 'athena-reglas.ts', what: 'Athena · frenos sin IA: no pasar un chat por un color y repasar las tallas del pedido' },
   { name: 'pedido-no-se-pasa', kind: 'directo', file: 'pedido-no-se-pasa.ts', what: 'Athena registra el pedido listo en vez de pasarlo a una persona' },
+  { name: 'avisos-telegram', kind: 'directo', file: 'avisos-telegram.ts', what: 'Avisos al celular por Telegram: línea caída, IA que no responde y cuando vuelve' },
   { name: 'reporte-ventas', kind: 'directo', file: 'reporte-ventas.ts', what: 'Reporte de ventas en Telegram: conteo, imagen, /ventas, /reporte y envío de cada hora' },
   { name: 'solo-gracias', kind: 'directo', file: 'solo-gracias.ts', what: 'Athena no repite la despedida cuando el cliente solo vuelve a agradecer' },
   { name: 'producto-vendido', kind: 'directo', file: 'producto-vendido.ts', what: 'La venta se registra con el producto que pidió el cliente, no con uno parecido' },

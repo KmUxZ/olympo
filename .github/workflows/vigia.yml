@@ -1,0 +1,53 @@
+# Vigía de OLYMPO: mira desde afuera si el servidor está respondiendo y, si no, avisa al grupo de Telegram.
+#
+# Es el aviso para cuando se cae TODO el servidor (ahí el servidor no puede avisar de sí mismo). Lo demás —una línea
+# que deja de leerse, la IA que no responde— lo avisa el propio servidor (apps/server/src/athena/alerts.ts).
+#
+# GitHub no garantiza la hora exacta de las tareas programadas: puede tardar varios minutos más de lo que dice el cron.
+#
+# El repositorio es público: aquí no hay datos privados. Usa el secreto TELEGRAM_TOKEN (el mismo del reporte de ventas).
+name: Vigía del servidor
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: vigia
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  vigia:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Revisar el servidor y avisar si no responde
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT: '-5388473583' # el grupo «Reporte ADS»; sin el token no sirve para nada
+          SERVIDOR: https://olympo-xe8m.onrender.com/api/health
+        run: |
+          # Cinco intentos en unos tres minutos: una publicación reinicia el servidor cerca de un minuto y eso no es una caída.
+          for intento in 1 2 3 4 5; do
+            codigo=$(curl -s -o /tmp/salud.json -w '%{http_code}' --max-time 20 "$SERVIDOR" || true)
+            if [ "$codigo" = "200" ] && grep -q '"ok":true' /tmp/salud.json; then
+              echo "El servidor responde (intento $intento)."
+              exit 0
+            fi
+            echo "Intento $intento: no respondió bien (código ${codigo:-sin respuesta})."
+            [ "$intento" -lt 5 ] && sleep 40
+          done
+          if [ -z "$TELEGRAM_TOKEN" ]; then
+            echo "Falta el secreto TELEGRAM_TOKEN: no se puede avisar."
+            exit 1
+          fi
+          hora=$(TZ=America/Bogota date '+%-I:%M %p')
+          curl -s -o /dev/null --max-time 20 "https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendMessage" \
+            --data-urlencode "chat_id=${TELEGRAM_CHAT}" \
+            --data-urlencode "text=🚨 OLYMPO está caído: el servidor no responde desde hace varios minutos (revisado a las ${hora}). Athena y Hermes no están contestando. Mira el estado en Render." \
+            || echo "No se pudo mandar el aviso a Telegram."
+          exit 1

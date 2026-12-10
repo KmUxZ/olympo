@@ -32,6 +32,26 @@ export async function recordSpend(companyId: string, kind: 'anuncio' | 'fallida'
   }
 }
 
+// ── La IA: respuestas seguidas que fallan ──
+// Se lleva en memoria (un solo servidor): cuántas consultas seguidas han fallado y desde cuándo. Una que sale bien lo borra.
+const ai = { failures: 0, since: 0, status: 0 };
+/** Fallas seguidas a partir de las cuales se avisa que la IA está caída. */
+const AI_FAILURES = () => Math.max(1, Number(process.env.ATHENA_AI_ALERT_FAILURES) || 3);
+/** Lo llama cada consulta a la IA al terminar: `ok` si respondió, o el error si falló. */
+export function noteAI(ok: boolean, err?: unknown): void {
+  if (ok) { ai.failures = 0; ai.since = 0; ai.status = 0; return; }
+  if (!ai.failures) ai.since = Date.now();
+  ai.failures++;
+  ai.status = Number((err as { status?: unknown } | null)?.status) || 0;
+}
+/** El aviso de la IA caída, o nulo si está respondiendo. */
+export function aiAlert(now = Date.now()): { key: string; text: string } | null {
+  if (ai.failures < AI_FAILURES()) return null;
+  const min = Math.max(1, Math.round((now - ai.since) / 60_000));
+  const why = ai.status === 429 ? ' (la IA dice que se pasó el límite de consultas)' : ai.status === 401 || ai.status === 403 ? ' (la IA rechazó la llave)' : ai.status >= 500 ? ' (el servicio de la IA está fallando)' : '';
+  return { key: 'ia:caida', text: `La IA lleva ${ai.failures} respuestas seguidas fallando desde hace ${min} min${why}: Athena no está respondiendo a los clientes.` };
+}
+
 /** Segundos sin leer una línea (o fallando) a partir de los cuales se avisa. */
 const staleSeconds = () => Math.max(1, Number(process.env.ATHENA_STALE_SECONDS) || 300);
 
@@ -115,6 +135,9 @@ export async function healthOf(companyId: string): Promise<Health> {
   }
   const warnings = lines.map((l) => l.problem);
   const alerts = lines.map((l) => ({ key: `linea:${l.id}`, text: l.problem }));
+  // La IA caída solo importa donde Athena responde en vivo.
+  const down = rows.some((l) => l.live) ? aiAlert() : null;
+  if (down) { warnings.unshift(down.text); alerts.unshift(down); }
   // El permiso de Meta para leer los anuncios: si Meta lo rechaza o está por vencer, los anuncios nuevos dejan de asignarse solos.
   const meta = (await db.query<{ failing: boolean; days: number | null }>(`SELECT failing_since IS NOT NULL AS failing, extract(epoch FROM expires_at - now())::float / 86400 AS days FROM athena_meta WHERE company_id = $1`, [companyId])).rows[0];
   if (meta?.failing) {
