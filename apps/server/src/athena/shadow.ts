@@ -783,6 +783,14 @@ async function ingestLive(s: ShadowRow, conv: engine.Conversation, dated: pancak
   if (Date.now() - lastCustomerAt.getTime() > (adopting ? SWEEP_LOOKBACK_MS : LIVE_BACKLOG_MS + 30 * 60_000)) return 0;
   // Si el cliente está escogiendo, se espera a que termine de mandar antes de responder.
   if (!adopting && (await holdFor(conv.id, lastCustomerAt))) return 0;
+  // Hermes le está llevando un pedido a este cliente por esta línea (le escribió en estos días o tiene un pedido en curso):
+  // lo que el cliente responda ahora es para Hermes, aunque Athena ya lo viniera atendiendo. Athena no contesta.
+  if (conv.external_id && (await hermesOwns(s, conv.external_id))) {
+    const HERMES_NOTE = 'Hermes le está llevando un pedido a este cliente por esta línea: Athena no le responde.';
+    const noted = (await db.query(`SELECT 1 FROM athena_messages WHERE conversation_id = $1 AND role = 'sistema' AND body = $2 AND created_at > now() - interval '1 day' LIMIT 1`, [conv.id, HERMES_NOTE])).rows.length > 0;
+    if (!noted) await engine.addMessage(conv, 'sistema', HERMES_NOTE);
+    return 0;
+  }
   return (await engine.liveReply(s.company_id, conv.id, lastCustomerAt)) ? 1 : 0;
 }
 

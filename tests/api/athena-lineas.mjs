@@ -183,6 +183,12 @@ write(CN, 'hola, info');
 await poll(); await poll();
 check('Athena no le responde al cliente que Hermes está atendiendo, aunque atienda todos los chats de la línea', athenaTo(CH).length === 0 && !(await inbox(`?line=${LA}`)).some((c) => c.phone.endsWith('3004445566')), [athenaTo(CH), sent.filter((s) => s.conv === CH)]);
 check('pero sí a un cliente nuevo de esa misma línea', athenaTo(CN).length === 1, athenaTo(CN));
+// Ese cliente que Athena ya atendía pasa a tener un pedido en Hermes: desde ahí lo que responda es para Hermes.
+await call('POST', '/api/hermes/orders', adm, { customerName: 'Pedro Ruiz', phone: '3001110009', address: 'Calle 12 # 5-20', neighborhood: 'Centro', city: 'Cali', items: [{ free: true, name: '12 bóxers', qty: 1, price: 99900 }] });
+for (let i = 0; i < 40 && !sent.some((s) => s.conv === CN && s.template_id === 'tpl_conf'); i++) await wait(300);
+write(CN, 'sí, confirmo');
+await poll(); await poll();
+check('y cuando Hermes le escribe a un cliente que Athena ya atendía, Athena deja de responderle', sent.some((s) => s.conv === CN && s.template_id === 'tpl_conf') && athenaTo(CN).length === 1, [athenaTo(CN), sent.filter((s) => s.conv === CN)]);
 
 // La otra línea no es la de Hermes: ahí la protección se activa marcándola como línea de despachos.
 r = await call('PUT', `/api/athena/lines/${LB}`, adm, { skipHermes: true });
