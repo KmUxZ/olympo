@@ -181,7 +181,7 @@ export function logighoRoutes(app: FastifyInstance): void {
     const q = parse(
       z.object({
         ids: z.string().max(4000).optional(), status: z.string().trim().max(30).optional(), attention: z.enum(['1']).optional(), operator: z.uuid().or(z.literal('ninguno')).optional(),
-        store: z.string().trim().max(80).optional(), carrier: z.string().trim().max(40).optional(), q: z.string().trim().max(80).optional(), today: z.enum(['1']).optional(), page: z.coerce.number().int().min(1).max(500).default(1),
+        store: z.string().trim().max(80).optional(), carrier: z.string().trim().max(40).optional(), q: z.string().trim().max(80).optional(), today: z.enum(['1']).optional(), page: z.coerce.number().int().min(1).max(500).default(1), after: z.uuid().optional(),
       }),
       req.query,
     );
@@ -198,6 +198,8 @@ export function logighoRoutes(app: FastifyInstance): void {
       total = withGuide.length;
     } else {
       // Los mismos filtros de la lista de pedidos: salen todos los que cumplen, de a 100 por hoja.
+      // Van de la más antigua a la más nueva, y cada hoja empieza justo después de la última etiqueta de la anterior
+      // (`after`): así, si se despachan guías mientras se imprime, quedan al final y ninguna se repite ni se salta.
       const params: unknown[] = [req.ctx.companyId];
       let where = `o.company_id = $1 AND o.tracking_number <> '' AND o.operator_id IS NOT NULL`;
       const add = (sql: string, value: unknown) => { params.push(value); where += ` AND ${sql.replace('?', `$${params.length}`)}`; };
@@ -210,8 +212,16 @@ export function logighoRoutes(app: FastifyInstance): void {
       if (q.q) { params.push(`%${q.q.toLowerCase()}%`); where += ` AND (lower(o.customer_name) LIKE $${params.length} OR o.phone LIKE $${params.length} OR lower(o.code) LIKE $${params.length} OR o.tracking_number LIKE $${params.length})`; }
       if (q.today) where += ` AND o.dispatched_at >= (date_trunc('day', now() AT TIME ZONE 'America/Bogota') AT TIME ZONE 'America/Bogota')`;
       total = (await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM hermes_orders o WHERE ${where}`, params)).rows[0].n;
+      const ORDER_KEY = (t: string) => `coalesce(${t}.dispatched_at, 'infinity'::timestamptz), ${t}.created_at, ${t}.id`;
+      let from = `OFFSET ${(q.page - 1) * LABELS_PER_SHEET}`;
+      let pageWhere = where;
+      if (q.after) {
+        params.push(q.after);
+        pageWhere += ` AND (${ORDER_KEY('o')}) > (SELECT ${ORDER_KEY('a')} FROM hermes_orders a WHERE a.id = $${params.length} AND a.company_id = $1)`;
+        from = '';
+      }
       withGuide = (await db.query<{ id: string; code: string; tracking_number: string }>(
-        `SELECT o.id, o.code, o.tracking_number FROM hermes_orders o WHERE ${where} ORDER BY o.dispatched_at DESC NULLS LAST, o.created_at DESC, o.id LIMIT ${LABELS_PER_SHEET} OFFSET ${(q.page - 1) * LABELS_PER_SHEET}`,
+        `SELECT o.id, o.code, o.tracking_number FROM hermes_orders o WHERE ${pageWhere} ORDER BY coalesce(o.dispatched_at, 'infinity'::timestamptz), o.created_at, o.id LIMIT ${LABELS_PER_SHEET} ${from}`,
         params,
       )).rows;
     }
@@ -227,7 +237,7 @@ export function logighoRoutes(app: FastifyInstance): void {
     };
     const style = `body{font-family:system-ui,sans-serif;margin:0;color:#1c2430;background:#eef1f5}.bar{padding:16px 24px;background:#fff;border-bottom:1px solid #d9dee6}.bar h1{font-size:18px;margin:0 0 4px}.bar p{margin:2px 0;color:#5b6675;font-size:14px}.label{background:#fff;margin:16px auto;padding:8px;max-width:820px;text-align:center}.label img{max-width:100%;max-height:96vh}.label span{display:block;font-size:12px;color:#5b6675;padding:4px}.bar button{margin:8px 0 4px;padding:8px 18px;font-size:15px;border:0;border-radius:8px;background:#1f6feb;color:#fff;cursor:pointer}.bar button:disabled{background:#b6c0cd;cursor:default}.espera{display:none}@media print{body{background:#fff}.bar{display:none}body.cargando .label,.label.fallo{display:none}body.cargando .espera{display:block;padding:40px;font-size:22px}.label{margin:0;padding:0;max-width:none;page-break-after:always;break-after:page}.label:last-child{page-break-after:auto;break-after:auto}.label img{max-height:100vh;width:auto;max-width:100%}.label span{display:none}}`;
     const labels = withGuide.map((o) => `<div class="label"><img src="/api/hermes/orders/${o.id}/label.jpg" data-src="/api/hermes/orders/${o.id}/label.jpg" data-code="${esc(o.code)}" alt="Etiqueta del pedido ${esc(o.code)}: si no aparece, su PDF aún no está listo; recarga la página"><span>${esc(o.code)} · guía ${esc(o.tracking_number)}</span></div>`).join('');
-    return send(200, `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Etiquetas (${withGuide.length})</title><style>${style}</style></head><body class="cargando"><div class="bar"><h1>${pages > 1 ? `Etiquetas ${first} a ${first + withGuide.length - 1} de ${total} · hoja ${q.page} de ${pages}` : `${withGuide.length} etiqueta(s) para imprimir`}</h1><p id="estado">Cargando etiquetas. Espera a que terminen antes de imprimir.</p><button id="imprimir" type="button" disabled>Imprimir</button><p>Sale una etiqueta por página. También sirve <strong>Ctrl+P</strong> cuando diga que están listas.</p>${pages > 1 ? `<p>Van de a ${LABELS_PER_SHEET} por hoja: imprime esta y pasa a la siguiente. ${q.page > 1 ? `<a href="${esc(link({ page: String(q.page - 1) }))}">← Hoja anterior</a> · ` : ''}${q.page < pages ? `<a href="${esc(link({ page: String(q.page + 1) }))}"><strong>Hoja siguiente →</strong></a>` : 'Esta es la última.'}</p>` : ''}${q.ids === undefined ? `<p>${q.today ? `Solo las despachadas hoy. <a href="${esc(link({ today: '', page: '1' }))}">Ver todas</a>` : `<a href="${esc(link({ today: '1', page: '1' }))}">Ver solo las despachadas hoy</a>`}</p>` : ''}${without.length ? `<p>Sin guía todavía, no salen aquí: ${esc(without.map((o) => o.code).join(', '))}.</p>` : ''}</div><p class="espera">Las etiquetas todavía están cargando. Cierra esta ventana de impresión, espera a que la página diga que están listas y vuelve a imprimir.</p>${labels}<script src="/api/hermes/labels.js"></script></body></html>`);
+    return send(200, `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Etiquetas (${withGuide.length})</title><style>${style}</style></head><body class="cargando"><div class="bar"><h1>${pages > 1 ? `Etiquetas ${first} a ${first + withGuide.length - 1} de ${total} · hoja ${q.page} de ${pages}` : `${withGuide.length} etiqueta(s) para imprimir`}</h1><p id="estado">Cargando etiquetas. Espera a que terminen antes de imprimir.</p><button id="imprimir" type="button" disabled>Imprimir</button><p>Sale una etiqueta por página. También sirve <strong>Ctrl+P</strong> cuando diga que están listas.</p>${pages > 1 ? `<p>Van de a ${LABELS_PER_SHEET} por hoja: imprime esta y pasa a la siguiente. ${q.page < pages ? `<a href="${esc(link({ page: String(q.page + 1), after: withGuide[withGuide.length - 1].id }))}"><strong>Hoja siguiente →</strong></a>` : 'Esta es la última.'}${q.page > 1 ? ' Para volver a la anterior usa la flecha atrás del navegador.' : ''}</p>` : ''}${q.ids === undefined ? `<p>${q.today ? `Solo las despachadas hoy. <a href="${esc(link({ today: '', page: '1', after: '' }))}">Ver todas</a>` : `<a href="${esc(link({ today: '1', page: '1', after: '' }))}">Ver solo las despachadas hoy</a>`}</p>` : ''}${without.length ? `<p>Sin guía todavía, no salen aquí: ${esc(without.map((o) => o.code).join(', '))}.</p>` : ''}</div><p class="espera">Las etiquetas todavía están cargando. Cierra esta ventana de impresión, espera a que la página diga que están listas y vuelve a imprimir.</p>${labels}<script src="/api/hermes/labels.js"></script></body></html>`);
   });
 
   app.post('/api/hermes/orders/:id/guide/cancel', guard('admin', 'supervisor'), async (req) => {
