@@ -75,6 +75,9 @@ export function daneCode(rawCity: string, rawDepartment = ''): string | null {
     // Un nombre exacto en otro departamento no sirve si la persona escribió el suyo: mejor no adivinar.
     if (exact.length) return pick(exact);
     if (ALIASES[name]) return BY_CODE.get(ALIASES[name]) ?? null;
+    // «DON MATIAS» es «DONMATIAS» para el DANE, y «EL PEÑOL» a veces va pegado: se compara también sin espacios.
+    const glued = PLACES.filter((p) => p.name.replace(/ /g, '') === name.replace(/ /g, ''));
+    if (glued.length) return pick(glued);
     // «Cúcuta» → «San José de Cúcuta», «Buga» → «Guadalajara de Buga»: el nombre corto al final del oficial.
     return pick(PLACES.filter((p) => p.name.endsWith(` ${name}`) || p.name.startsWith(`${name} `)));
   };

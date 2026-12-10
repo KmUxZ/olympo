@@ -144,7 +144,8 @@ export function parseSheet(text: string): { rows: Row[]; usedHeader: boolean; pl
 export const CARRIER_LABEL: Record<string, string> = { INTERRAPIDISIMO: 'Interrapidísimo', ENVIA: 'Envía', TCC: 'TCC', SERVIENTREGA: 'Servientrega' };
 export const carrierLabel = (c: string | null | undefined) => (c ? CARRIER_LABEL[c] ?? c : '');
 
-const storeKey = (s: string) => plain(s).replace(/[^a-z0-9]+/g, ' ').trim();
+// El plural no cuenta: «MEGA OFERTA 24-7» es la tienda «MEGA OFERTAS 24-7».
+const storeKey = (s: string) => plain(s).replace(/[^a-z0-9]+/g, ' ').replace(/([a-z])s\b/g, '$1').trim();
 /** La tienda de LogiGho que se llama como la línea del pedido (la misma regla del servidor). */
 export function storeForLine(cfg: { storeId?: number; storeName?: string; stores?: { id: number; name: string }[] } | null | undefined, line: string | null | undefined): number | null {
   const key = storeKey(line ?? '');

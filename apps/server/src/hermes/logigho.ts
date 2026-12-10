@@ -37,7 +37,8 @@ export class GuideError extends Error {
   }
 }
 
-const storeKey = (s: string) => s.toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu, '').replace(/[^a-z0-9]+/g, ' ').trim();
+// El plural no cuenta: la hoja dice «MEGA OFERTA 24-7» y la tienda de LogiGho «MEGA OFERTAS 24-7».
+const storeKey = (s: string) => s.toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu, '').replace(/[^a-z0-9]+/g, ' ').replace(/([a-z])s\b/g, '$1').trim();
 
 /** Todas las tiendas de la cuenta: la de siempre y las demás. */
 export function storesOf(cfg: Pick<LogighoConfig, 'storeId' | 'storeName' | 'stores'>): { id: number; name: string }[] {

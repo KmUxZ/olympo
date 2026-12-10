@@ -14,5 +14,7 @@ check('corregimiento con el departamento aparte', daneCode('Chicoral', 'Tolima')
 check('corregimiento / municipio / departamento', daneCode('GAITANIA/PLANADAS/TOLIMA'), '73555002');
 check('corregimiento repetido en el departamento: no se adivina', daneCode('BUENAVISTA/MAGDALENA'), null);
 check('lugar que no existe', daneCode('Villa Inventada/Tolima'), null);
+check('nombre que el DANE escribe pegado: «DON MATIAS/ANTIOQUIA» es Donmatías', daneCode('DON MATIAS/ANTIOQUIA'), '05237000');
+check('y escrito con tilde y sin departamento', daneCode('Don Matías'), '05237000');
 console.log(f ? `\n${f} FALLOS` : '\nTODO OK');
 process.exit(f ? 1 : 0);
