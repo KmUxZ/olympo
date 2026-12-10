@@ -7,7 +7,7 @@ import { Badge, Empty, ErrorNote, Field, FormModal, Loading, PageHero } from '..
 interface Product { id: string; name: string; description: string; price: number; offers: string; category: string; active: boolean; images: string[]; videos?: string[]; adLinks: string[]; formPage: string; extraPages?: { page: string; links: string[] }[]; welcomeMessage: string; origin?: string }
 interface LineOption { id: string; name: string; pageId: string; formPages: string[] }
 /** Lo que se leyó del anuncio en Meta y lo que Athena decidió con él. */
-interface AdInfo { pageName: string; text: string; status: string; decision: string; reason: string; product: { id: string; name: string; page: string; confidence: string } | null }
+interface AdInfo { pageName: string; text: string; status: string; decision: string; reason: string; product: { id: string; name: string; page: string; confidence: string; active?: boolean } | null }
 interface Ad { link: string; chats: number; sales: number; lastAt: string; lineName: string | null; lines?: { name: string; chats: number }[]; productId: string | null; productName: string | null; page: string; info?: AdInfo | null }
 interface MetaStatus { connected: boolean; userName: string; accounts: number; expiresAt: string | null; autoAssign: boolean; status: string; failing: boolean; syncedAt: string | null; ads: number; reviewing: boolean }
 interface Faq { id: string; question: string; answer: string; active: boolean }
@@ -253,7 +253,8 @@ function AdNote({ ad, onAccept }: { ad: Ad; onAccept: (productId: string, page: 
   if (!i) return null;
   const confidence: Record<string, string> = { alta: 'muy probable', media: 'probable', baja: 'poco seguro' };
   if (ad.productId && i.decision === 'auto' && i.product?.id === ad.productId) return <span className="sub" title={i.reason}>Lo asignó Athena por el texto del anuncio</span>;
-  if (ad.productId && i.decision === 'nuevo' && i.product?.id === ad.productId) return <span className="sub" style={{ color: 'var(--color-warn, #b45309)' }} title={i.reason}>Producto nuevo: Athena creó un borrador apagado. Revísalo en Productos.</span>;
+  if (ad.productId && i.decision === 'nuevo' && i.product?.id === ad.productId && i.product.active === false) return <span className="sub" style={{ color: 'var(--color-warn, #b45309)' }} title={i.reason}>Producto nuevo: Athena creó un borrador apagado. Revísalo en Productos.</span>;
+  if (ad.productId && i.decision === 'nuevo' && i.product?.id === ad.productId) return <span className="sub" title={i.reason}>Producto nuevo que detectó Athena; ya está encendido</span>;
   if (ad.productId) return null;
   if (i.decision === 'sugerido' && i.product) {
     return (

@@ -192,6 +192,7 @@ const drafts = products.filter((p) => p.name === 'Reloj inteligente');
 check('un anuncio de algo que no está en el catálogo crea un borrador apagado, con precio, ofertas y el texto del anuncio', drafts.length === 1 && !drafts[0].active && drafts[0].origin === 'anuncio' && drafts[0].price === 79900 && drafts[0].offers === '2 por $139.900' && drafts[0].description.includes('Reloj inteligente'), drafts);
 check('dos anuncios del mismo producto nuevo usan el mismo borrador', drafts[0]?.adLinks.includes('fb.me/reloj1') && drafts[0]?.adLinks.includes('fb.me/reloj2'), drafts[0]?.adLinks);
 check('el borrador se le muestra a quien revisa', (await adOf('reloj1')).info.decision === 'nuevo' && (await adOf('reloj1')).productId === drafts[0]?.id);
+check('y el aviso de borrador solo aplica mientras el producto siga apagado', (await ads()).every((x) => !x.info?.product || x.info.product.active === (x.info.product.id !== drafts[0]?.id)), (await ads()).map((x) => x.info?.product));
 for (const code of ['reloj3', 'reloj4']) {
   a = await adOf(code);
   check(`un anuncio de video con varios textos se encuentra por el número del video (${code}) y se lee su texto`, a.productId === drafts[0]?.id && a.info.text.includes('sumergible') && a.info.pageName === 'Gadgets Store', a);

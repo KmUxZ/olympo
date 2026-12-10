@@ -270,8 +270,8 @@ export function athenaRoutes(app: FastifyInstance): void {
         [req.ctx.companyId],
       ),
       // Lo que se leyó de cada anuncio en Meta y lo que Athena decidió con él.
-      db.query<{ link: string; page_name: string; body: string; status: string; decision: string; product_id: string | null; product_name: string | null; page: string; confidence: string; reason: string }>(
-        `SELECT i.link, i.page_name, i.body, i.status, i.decision, i.product_id, p.name AS product_name, i.page, i.confidence, i.reason
+      db.query<{ link: string; page_name: string; body: string; status: string; decision: string; product_id: string | null; product_name: string | null; product_active: boolean | null; page: string; confidence: string; reason: string }>(
+        `SELECT i.link, i.page_name, i.body, i.status, i.decision, i.product_id, p.name AS product_name, p.active AS product_active, i.page, i.confidence, i.reason
            FROM athena_ad_info i LEFT JOIN athena_products p ON p.id = i.product_id WHERE i.company_id = $1`,
         [req.ctx.companyId],
       ),
@@ -285,7 +285,7 @@ export function athenaRoutes(app: FastifyInstance): void {
     const salesOf = new Map(sold.rows.map((r) => [r.link, r.sales]));
     const infoOf = new Map(infos.rows.map((i) => [i.link, {
       pageName: i.page_name, text: i.body.slice(0, 600), status: i.status, decision: i.decision, reason: i.reason,
-      product: i.product_id ? { id: i.product_id, name: i.product_name ?? '', page: i.page, confidence: i.confidence } : null,
+      product: i.product_id ? { id: i.product_id, name: i.product_name ?? '', page: i.page, confidence: i.confidence, active: i.product_active !== false } : null,
     }]));
     const linesOf = new Map<string, { name: string; chats: number }[]>();
     for (const r of perLine.rows) if (r.name) linesOf.set(r.link, [...(linesOf.get(r.link) ?? []), { name: r.name, chats: r.chats }]);
