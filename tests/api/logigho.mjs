@@ -135,6 +135,12 @@ if (link) {
   res = await open(`/api/hermes/labels?ids=${o1.id},${noGuide.id},no-es-un-id`, adm);
   const sheet = await res.text();
   check('la hoja de etiquetas trae la del pedido con guía y avisa del que no tiene', res.status === 200 && sheet.includes(`/api/hermes/orders/${o1.id}/label.jpg`) && !sheet.includes(`/api/hermes/orders/${noGuide.id}/label.jpg`) && sheet.includes(noGuide.code) && /Ctrl\+P/.test(sheet), sheet.slice(0, 600));
+  // Con los filtros de la lista salen todas las que cumplen, no solo las que se ven en pantalla.
+  const byFilter = await (await open('/api/hermes/labels?status=despachado', adm)).text();
+  const today = await open('/api/hermes/labels?status=despachado&today=1', adm);
+  const todayText = await today.text();
+  check('la hoja por filtros trae las etiquetas de los despachados, y se puede dejar solo las de hoy', byFilter.includes(`/api/hermes/orders/${o1.id}/label.jpg`) && !byFilter.includes(noGuide.id) && today.status === 200 && todayText.includes(`/api/hermes/orders/${o1.id}/label.jpg`) && /Ver todas/.test(todayText), [byFilter.slice(0, 300), today.status]);
+  check('una hoja que no existe o un filtro sin pedidos no falla', (await open('/api/hermes/labels?status=despachado&page=9', adm)).status === 404 && (await open('/api/hermes/labels?q=nadie-se-llama-asi', adm)).status === 404 && (await open('/api/hermes/labels?status=confirmado', adm)).status === 404);
   res = await open(`/api/hermes/orders/${o1.id}/label.jpg`, adm);
   const jpg = Buffer.from(await res.arrayBuffer());
   check('la etiqueta sale como imagen grande para imprimir', res.status === 200 && res.headers.get('content-type') === 'image/jpeg' && jpg[0] === 0xff && jpg[1] === 0xd8 && jpg.length > 20_000 && pdfHits > 0, [res.status, jpg.length, pdfHits]);

@@ -54,7 +54,7 @@ const REVIEW_LABEL: Record<string, string> = { modificacion: 'Modificación', nu
  * «Interrapidísimo», «INTER RAPIDISIMO» o «inter» quedan todas como INTERRAPIDISIMO; lo que no se reconoce va tal cual, en mayúsculas.
  */
 const CARRIER_RAW = `upper(replace(translate(coalesce(nullif(o.carrier, ''), o.wanted_carrier), 'áéíóúÁÉÍÓÚ', 'aeiouAEIOU'), ' ', ''))`;
-const CARRIER_SQL = `(CASE WHEN ${CARRIER_RAW} LIKE 'INTER%' THEN 'INTERRAPIDISIMO' WHEN ${CARRIER_RAW} LIKE 'ENVIA%' THEN 'ENVIA' WHEN ${CARRIER_RAW} = 'TCC' THEN 'TCC' WHEN ${CARRIER_RAW} LIKE 'SERVIENTREGA%' THEN 'SERVIENTREGA' ELSE upper(btrim(coalesce(nullif(o.carrier, ''), o.wanted_carrier))) END)`;
+export const CARRIER_SQL = `(CASE WHEN ${CARRIER_RAW} LIKE 'INTER%' THEN 'INTERRAPIDISIMO' WHEN ${CARRIER_RAW} LIKE 'ENVIA%' THEN 'ENVIA' WHEN ${CARRIER_RAW} = 'TCC' THEN 'TCC' WHEN ${CARRIER_RAW} LIKE 'SERVIENTREGA%' THEN 'SERVIENTREGA' ELSE upper(btrim(coalesce(nullif(o.carrier, ''), o.wanted_carrier))) END)`;
 
 const ORDER_COLUMNS = `o.id, o.code, o.customer_name AS "customerName", o.phone, o.address, o.city, o.department, o.notes, o.items, o.total, o.payment,
   o.status, o.awaiting, o.attention, o.attention_reason AS "attentionReason", o.seller_user_id AS "sellerUserId", u.name AS "sellerName",

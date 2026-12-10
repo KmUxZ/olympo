@@ -145,7 +145,14 @@ export function ImportModal({ onClose, onImported }: { onClose: () => void; onIm
                 <div className="small" role="status">
                   <strong>Guías de LogiGho:</strong> {busy ? progress || 'Generando…' : `${Object.values(guides).filter((g) => g.ok).length} pedida(s)${Object.values(guides).some((g) => !g.ok) ? `, ${Object.values(guides).filter((g) => !g.ok).length} sin crear` : ''}.`}
                   {!busy && ' Las que no se crearon se generan en Pedidos, después de corregir lo que dice cada una.'}
-                  {!busy && result.created.some((c) => c.id && guides[c.code]?.ok) && <> <a href={`/api/hermes/labels?ids=${result.created.filter((c) => c.id && guides[c.code]?.ok).slice(0, 100).map((c) => c.id).join(',')}`} target="_blank" rel="noopener noreferrer"><strong>Imprimir las etiquetas de este lote</strong></a></>}
+                  {!busy && (() => {
+                    // De a 100 por hoja: un lote grande trae varios enlaces, uno por cada tanda.
+                    const ready = result.created.filter((c) => c.id && guides[c.code]?.ok);
+                    const sheets = Array.from({ length: Math.ceil(ready.length / 100) }, (_, n) => ready.slice(n * 100, n * 100 + 100));
+                    return sheets.map((sheet, n) => (
+                      <span key={n}> <a href={`/api/hermes/labels?ids=${sheet.map((c) => c.id).join(',')}`} target="_blank" rel="noopener noreferrer"><strong>{sheets.length === 1 ? 'Imprimir las etiquetas de este lote' : `Imprimir etiquetas ${n * 100 + 1} a ${n * 100 + sheet.length}`}</strong></a>{n < sheets.length - 1 && ' ·'}</span>
+                    ));
+                  })()}
                 </div>
                 <div className="table-wrap" style={{ maxHeight: '40vh', overflowY: 'auto' }}>
                   <table>

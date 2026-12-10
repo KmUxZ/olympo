@@ -7,6 +7,7 @@ import { decryptSecret, encryptSecret } from '../core/secrets.ts';
 import * as api from './logigho-api.ts';
 import { cancelGuide, createGuide, GuideError, validDocument, type LogighoConfig } from './logigho.ts';
 import { guidePdfUrl, labelImage } from './guide-image.ts';
+import { CARRIER_SQL } from './routes.ts';
 
 /** Cuántas etiquetas caben en una hoja de impresión. */
 const LABELS_PER_SHEET = 100;
@@ -136,17 +137,56 @@ export function logighoRoutes(app: FastifyInstance): void {
 
   /** Hoja para imprimir las etiquetas de varios pedidos de una vez: una por página. Se imprime con Ctrl+P. */
   app.get('/api/hermes/labels', guard('admin', 'supervisor'), async (req, reply) => {
-    const q = parse(z.object({ ids: z.string().max(4000) }), req.query);
-    const ids = [...new Set(q.ids.split(',').map((x) => x.trim()).filter((x) => /^[0-9a-f-]{36}$/i.test(x)))].slice(0, LABELS_PER_SHEET);
-    const found = ids.length ? await ownOrders(req.ctx.companyId, ids) : [];
-    const rows = ids.map((id) => found.find((o) => o.id === id)).filter((o): o is NonNullable<typeof o> => Boolean(o));
-    const withGuide = rows.filter((o) => o.tracking_number);
-    const without = rows.filter((o) => !o.tracking_number);
+    const q = parse(
+      z.object({
+        ids: z.string().max(4000).optional(), status: z.string().trim().max(30).optional(), attention: z.enum(['1']).optional(), operator: z.uuid().or(z.literal('ninguno')).optional(),
+        store: z.string().trim().max(80).optional(), carrier: z.string().trim().max(40).optional(), q: z.string().trim().max(80).optional(), today: z.enum(['1']).optional(), page: z.coerce.number().int().min(1).max(500).default(1),
+      }),
+      req.query,
+    );
+    let withGuide: { id: string; code: string; tracking_number: string }[] = [];
+    let without: typeof withGuide = [];
+    let total = 0;
+    if (q.ids !== undefined) {
+      // Pedidos escogidos uno por uno (el lote recién importado).
+      const ids = [...new Set(q.ids.split(',').map((x) => x.trim()).filter((x) => /^[0-9a-f-]{36}$/i.test(x)))].slice(0, LABELS_PER_SHEET);
+      const found = ids.length ? await ownOrders(req.ctx.companyId, ids) : [];
+      const rows = ids.map((id) => found.find((o) => o.id === id)).filter((o): o is NonNullable<typeof o> => Boolean(o));
+      withGuide = rows.filter((o) => o.tracking_number);
+      without = rows.filter((o) => !o.tracking_number);
+      total = withGuide.length;
+    } else {
+      // Los mismos filtros de la lista de pedidos: salen todos los que cumplen, de a 100 por hoja.
+      const params: unknown[] = [req.ctx.companyId];
+      let where = `o.company_id = $1 AND o.tracking_number <> '' AND o.operator_id IS NOT NULL`;
+      const add = (sql: string, value: unknown) => { params.push(value); where += ` AND ${sql.replace('?', `$${params.length}`)}`; };
+      if (q.status) add('o.status = ?', q.status);
+      else if (!q.attention) where += ` AND o.status NOT IN ('cancelado', 'devuelto', 'entregado')`;
+      if (q.attention) where += ' AND o.attention';
+      if (q.operator && q.operator !== 'ninguno') add('o.operator_id = ?', q.operator);
+      if (q.store) add('o.store_name = ?', q.store);
+      if (q.carrier) add(`${CARRIER_SQL} = ?`, q.carrier);
+      if (q.q) { params.push(`%${q.q.toLowerCase()}%`); where += ` AND (lower(o.customer_name) LIKE $${params.length} OR o.phone LIKE $${params.length} OR lower(o.code) LIKE $${params.length} OR o.tracking_number LIKE $${params.length})`; }
+      if (q.today) where += ` AND o.dispatched_at >= (date_trunc('day', now() AT TIME ZONE 'America/Bogota') AT TIME ZONE 'America/Bogota')`;
+      total = (await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM hermes_orders o WHERE ${where}`, params)).rows[0].n;
+      withGuide = (await db.query<{ id: string; code: string; tracking_number: string }>(
+        `SELECT o.id, o.code, o.tracking_number FROM hermes_orders o WHERE ${where} ORDER BY o.dispatched_at DESC NULLS LAST, o.created_at DESC, o.id LIMIT ${LABELS_PER_SHEET} OFFSET ${(q.page - 1) * LABELS_PER_SHEET}`,
+        params,
+      )).rows;
+    }
     const send = (status: number, body: string) => reply.status(status).header('content-type', 'text/html; charset=utf-8').header('cache-control', 'no-store').send(body);
-    if (!withGuide.length) return send(404, note('No hay etiquetas para imprimir', 'Ninguno de esos pedidos tiene guía todavía.'));
+    if (!withGuide.length) return send(404, note('No hay etiquetas para imprimir', q.today ? 'Hoy no se ha despachado ningún pedido con esos filtros.' : 'Ninguno de esos pedidos tiene guía todavía.'));
+    const pages = Math.max(1, Math.ceil(total / LABELS_PER_SHEET));
+    const first = (q.page - 1) * LABELS_PER_SHEET + 1;
+    // La misma hoja con otro número de página u otro filtro: se conservan los demás.
+    const link = (change: Record<string, string>) => {
+      const u = new URLSearchParams();
+      for (const [k, v] of Object.entries({ ...(req.query as Record<string, string>), ...change })) if (typeof v === 'string' && v) u.set(k, v);
+      return `/api/hermes/labels?${u}`;
+    };
     const style = `body{font-family:system-ui,sans-serif;margin:0;color:#1c2430;background:#eef1f5}.bar{padding:16px 24px;background:#fff;border-bottom:1px solid #d9dee6}.bar h1{font-size:18px;margin:0 0 4px}.bar p{margin:2px 0;color:#5b6675;font-size:14px}.label{background:#fff;margin:16px auto;padding:8px;max-width:820px;text-align:center}.label img{max-width:100%;max-height:96vh}.label span{display:block;font-size:12px;color:#5b6675;padding:4px}@media print{body{background:#fff}.bar{display:none}.label{margin:0;padding:0;max-width:none;page-break-after:always;break-after:page}.label:last-child{page-break-after:auto;break-after:auto}.label img{max-height:100vh;width:auto;max-width:100%}.label span{display:none}}`;
     const labels = withGuide.map((o) => `<div class="label"><img src="/api/hermes/orders/${o.id}/label.jpg" alt="Etiqueta del pedido ${esc(o.code)}: si no aparece, su PDF aún no está listo; recarga la página"><span>${esc(o.code)} · guía ${esc(o.tracking_number)}</span></div>`).join('');
-    return send(200, `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Etiquetas (${withGuide.length})</title><style>${style}</style></head><body><div class="bar"><h1>${withGuide.length} etiqueta(s) para imprimir</h1><p>Espera a que carguen todas y presiona <strong>Ctrl+P</strong>. Sale una etiqueta por página.</p>${without.length ? `<p>Sin guía todavía, no salen aquí: ${esc(without.map((o) => o.code).join(', '))}.</p>` : ''}</div>${labels}</body></html>`);
+    return send(200, `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Etiquetas (${withGuide.length})</title><style>${style}</style></head><body><div class="bar"><h1>${pages > 1 ? `Etiquetas ${first} a ${first + withGuide.length - 1} de ${total} · hoja ${q.page} de ${pages}` : `${withGuide.length} etiqueta(s) para imprimir`}</h1><p>Espera a que carguen todas y presiona <strong>Ctrl+P</strong>. Sale una etiqueta por página.</p>${pages > 1 ? `<p>Van de a ${LABELS_PER_SHEET} por hoja: imprime esta y pasa a la siguiente. ${q.page > 1 ? `<a href="${esc(link({ page: String(q.page - 1) }))}">← Hoja anterior</a> · ` : ''}${q.page < pages ? `<a href="${esc(link({ page: String(q.page + 1) }))}"><strong>Hoja siguiente →</strong></a>` : 'Esta es la última.'}</p>` : ''}${q.ids === undefined ? `<p>${q.today ? `Solo las despachadas hoy. <a href="${esc(link({ today: '', page: '1' }))}">Ver todas</a>` : `<a href="${esc(link({ today: '1', page: '1' }))}">Ver solo las despachadas hoy</a>`}</p>` : ''}${without.length ? `<p>Sin guía todavía, no salen aquí: ${esc(without.map((o) => o.code).join(', '))}.</p>` : ''}</div>${labels}</body></html>`);
   });
 
   app.post('/api/hermes/orders/:id/guide/cancel', guard('admin', 'supervisor'), async (req) => {
