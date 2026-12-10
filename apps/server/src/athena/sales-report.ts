@@ -198,10 +198,13 @@ export async function drawReport(r: SalesReport): Promise<Buffer> {
   const pages = pagesOf(r);
   const withNotes = r.reported.size > 0;
   const a = sum(r.athena), v = sum(r.sellers), rep = sum(r.reported);
+  // Lo que los vendedores dijeron en el grupo y todavía no está en la hoja, página por página.
+  const missing = (k: string) => Math.max(0, (r.reported.get(k) ?? 0) - (r.sellers.get(k) ?? 0));
+  const miss = pages.reduce((n, k) => n + missing(k), 0);
   const footer = [
     r.bySheet.map((s) => `${s.name}: Athena ${s.athena}, vendedores ${s.sellers}`).join('   ·   '),
     `Celulares repetidos: ${r.repeated}${r.lastRow ? `   ·   Última fila: ${r.lastRow}` : ''}`,
-    ...(withNotes ? [`Reportado por los vendedores: ${rep} (pegado a las ${r.reportedAt})   ·   en hoja: ${v}`] : []),
+    ...(withNotes ? [`Total = Athena + en hoja. Reportado (${r.reportedAt}) es lo que dijeron en el grupo y no se suma;`, 'Faltan = reportadas que aún no están en la hoja.'] : []),
   ];
   const tableTop = 236, H = tableTop + 44 + ROW * pages.length + 58 + 22 + 23 * footer.length + 26;
   const canvas = createCanvas(W * SCALE, H * SCALE);
@@ -235,12 +238,13 @@ export async function drawReport(r: SalesReport): Promise<Buffer> {
   });
 
   // Tabla: la página a la izquierda y las cifras a la derecha.
-  const numW = withNotes ? 92 : 110;
-  const heads = ['ATHENA', withNotes ? 'EN HOJA' : 'VENDEDORES', ...(withNotes ? ['REPORTADO'] : []), 'TOTAL'];
+  // El total va pegado a lo que suma (Athena y lo que hay en la hoja); lo reportado y lo que falta van aparte, a la derecha.
+  const numW = withNotes ? 88 : 110;
+  const heads = ['ATHENA', withNotes ? 'EN HOJA' : 'VENDEDORES', 'TOTAL', ...(withNotes ? ['REPORTADO', 'FALTAN'] : [])];
   const right = (i: number) => W - PAD - (heads.length - 1 - i) * numW;
   const pageW = W - 2 * PAD - heads.length * numW - 10;
   font(12, true); text('PÁGINA', PAD, tableTop + 28, DIM);
-  heads.forEach((h, i) => text(h, right(i), tableTop + 28, DIM, 'right'));
+  heads.forEach((h, i) => text(h, right(i), tableTop + 28, i > 2 ? AMBER : DIM, 'right'));
   line(tableTop + 43, 'rgba(111,211,255,0.30)');
   const top = Math.max(1, ...pages.map((k) => (r.athena.get(k) ?? 0) + (r.sellers.get(k) ?? 0)));
   const dot = (n: number) => (n ? String(n) : '·');
@@ -255,19 +259,23 @@ export async function drawReport(r: SalesReport): Promise<Buffer> {
     bar.addColorStop(0, BOLT); bar.addColorStop(1, 'rgba(111,211,255,0.15)');
     ctx.fillStyle = bar; ctx.fillRect(PAD, y + 37, Math.max(3, pageW * (pa + pv) / top), 3);
     font(17); text(dot(pa), right(0), y + 28, SOFT, 'right'); text(dot(pv), right(1), y + 28, SOFT, 'right');
+    font(17, true); text(String(pa + pv), right(2), y + 28, '#ffffff', 'right');
     if (withNotes) {
-      // Lo reportado va en ámbar cuando no coincide con lo que hay en la hoja.
-      const differs = pr > 0 && pr !== pv;
-      font(17, differs); text(dot(pr), right(2), y + 28, differs ? AMBER : SOFT, 'right');
+      font(17); text(dot(pr), right(3), y + 28, DIM, 'right');
+      // Lo que falta por subir va en ámbar.
+      font(17, missing(k) > 0); text(dot(missing(k)), right(4), y + 28, missing(k) ? AMBER : DIM, 'right');
     }
-    font(17, true); text(String(pa + pv), right(heads.length - 1), y + 28, '#ffffff', 'right');
     line(y + ROW - 1, 'rgba(255,255,255,0.07)');
   });
   const ty = tableTop + 44 + pages.length * ROW;
   line(ty, 'rgba(111,211,255,0.45)');
   font(19, true); text('Total', PAD, ty + 37, '#ffffff'); text(String(a), right(0), ty + 37, '#ffffff', 'right'); text(String(v), right(1), ty + 37, '#ffffff', 'right');
-  if (withNotes) text(String(rep), right(2), ty + 37, rep !== v ? AMBER : '#ffffff', 'right');
-  text(String(a + v), right(heads.length - 1), ty + 37, BOLT, 'right');
+  text(String(a + v), right(2), ty + 37, BOLT, 'right');
+  if (withNotes) {
+    text(String(rep), right(3), ty + 37, DIM, 'right'); text(String(miss), right(4), ty + 37, miss ? AMBER : DIM, 'right');
+    // Una raya separa lo que suma de lo que solo se compara.
+    ctx.fillStyle = 'rgba(240,179,90,0.35)'; ctx.fillRect(right(2) + 6, tableTop + 12, 1, ty + 50 - tableTop - 12);
+  }
   font(13.5); footer.forEach((f, i) => text(f, PAD, ty + 58 + 22 + 23 * i, DIM));
   return canvas.toBuffer('image/png');
 }

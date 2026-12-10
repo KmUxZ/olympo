@@ -242,18 +242,21 @@ ANCHO, FILA = 720, 46
 def dibujar(destino):
     paginas = sorted(set(athena) | set(vendedores) | set(reportado), key=lambda k: (-(athena[k] + vendedores[k]), -reportado[k], k))
     tope = max([athena[k] + vendedores[k] for k in paginas] or [1])
-    # Lo reportado va en ámbar cuando no coincide con lo que hay en la hoja.
-    rep = (lambda k: f'<td class="{"dif" if reportado[k] and reportado[k] != vendedores[k] else ""}">{reportado[k] or "·"}</td>') if reportado else (lambda k: '')
+    # Lo reportado y lo que falta por subir van aparte, después del total: no se suman. Lo que falta va en ámbar.
+    falta = lambda k: max(0, reportado[k] - vendedores[k])
+    faltan = sum(falta(k) for k in paginas)
+    rep = (lambda k: f'<td class="rep sep">{reportado[k] or "·"}</td><td class="{"dif" if falta(k) else "rep"}">{falta(k) or "·"}</td>') if reportado else (lambda k: '')
+    ant = ' ant' if reportado else ''
     cuerpo = ''.join(
         f'<tr><td class="pag">{html.escape(k)}<i style="width:{round(100 * (athena[k] + vendedores[k]) / tope)}%"></i></td>'
-        f'<td class="a">{athena[k] or "·"}</td><td>{vendedores[k] or "·"}</td>{rep(k)}<td class="t">{athena[k] + vendedores[k]}</td></tr>' for k in paginas)
+        f'<td class="a">{athena[k] or "·"}</td><td>{vendedores[k] or "·"}</td><td class="t{ant}">{athena[k] + vendedores[k]}</td>{rep(k)}</tr>' for k in paginas)
     col_vend = 'En hoja' if reportado else 'Vendedores'
-    th_rep = '<th>Reportado</th>' if reportado else ''
-    td_rep = f'<td class="{"dif" if tr != tv else ""}">{tr}</td>' if reportado else ''
-    pie_rep = f'<br>Reportado por los vendedores: {tr} (pegado a las {hora_reporte}) &nbsp;·&nbsp; en hoja: {tv}' if reportado else ''
-    ancho_num = 92 if reportado else 110
+    th_rep = '<th class="amb sep">Reportado</th><th class="amb">Faltan</th>' if reportado else ''
+    td_rep = f'<td class="rep sep">{tr}</td><td class="{"dif" if faltan else "rep"}">{faltan}</td>' if reportado else ''
+    pie_rep = f'<br>Total = Athena + en hoja. Reportado ({hora_reporte}) es lo que dijeron en el grupo y no se suma;<br>Faltan = reportadas que aún no están en la hoja.' if reportado else ''
+    ancho_num = 88 if reportado else 110
     hojas = ' &nbsp;·&nbsp; '.join(f'{html.escape(n)}: Athena {a}, vendedores {o}' for n, (a, o) in por_hoja.items())
-    alto = 236 + 44 + FILA * len(paginas) + 58 + 96 + (24 if reportado else 0)
+    alto = 236 + 44 + FILA * len(paginas) + 58 + 96 + (48 if reportado else 0)
     doc = f"""<!doctype html><meta charset="utf-8"><style>
 *{{box-sizing:border-box;margin:0}} html,body{{width:{ANCHO}px;height:{alto}px;overflow:hidden}}
 body{{background:radial-gradient(900px 420px at 85% -10%,#12233d 0%,#080b14 60%);color:#ece7da;font:17px "Segoe UI","Noto Sans","DejaVu Sans",sans-serif;padding:30px 34px}}
@@ -268,7 +271,8 @@ table{{width:100%;border-collapse:collapse}}
 th{{height:44px;color:#98a2b6;font:600 12px "Segoe UI";letter-spacing:.14em;text-transform:uppercase;text-align:right;border-bottom:1px solid rgb(111 211 255/30%)}}
 th:first-child,td:first-child{{text-align:left}}
 td{{height:{FILA}px;text-align:right;border-bottom:1px solid rgb(255 255 255/7%);font-variant-numeric:tabular-nums;width:{ancho_num}px;color:#c9cfdb}}
-td.dif{{color:#f0b35a;font-weight:700}}
+td.dif{{color:#f0b35a;font-weight:700}} td.rep{{color:#98a2b6}} th.amb{{color:#f0b35a}} .sep{{border-left:1px solid rgb(240 179 90/35%)}} .ant{{padding-right:10px}}
+tr.total td.rep{{color:#98a2b6}} tr.total td.dif{{color:#f0b35a}}
 td.pag{{width:auto;white-space:nowrap;position:relative;color:#ece7da;font-weight:600}}
 td.pag i{{position:absolute;left:0;bottom:6px;height:3px;border-radius:2px;background:linear-gradient(90deg,#6fd3ff,rgb(111 211 255/15%))}}
 td.t{{color:#fff;font-weight:700}}
@@ -279,8 +283,8 @@ tr.total td{{height:58px;border-bottom:0;border-top:1px solid rgb(111 211 255/45
 <h1>Ventas del {dia.day}/{dia.month}/{dia.year}</h1>
 <div class="corte">Corte: {corte}</div>
 <div class="kpis"><div class="kpi"><span>Athena</span><b>{ta}</b></div><div class="kpi"><span>Vendedores</span><b>{tv}</b></div><div class="kpi tot"><span>Total</span><b>{ta + tv}</b></div></div>
-<table><tr><th>Página</th><th>Athena</th><th>{col_vend}</th>{th_rep}<th>Total</th></tr>{cuerpo}
-<tr class="total"><td>Total</td><td>{ta}</td><td>{tv}</td>{td_rep}<td class="t">{ta + tv}</td></tr></table>
+<table><tr><th>Página</th><th>Athena</th><th>{col_vend}</th><th class="{ant}">Total</th>{th_rep}</tr>{cuerpo}
+<tr class="total"><td>Total</td><td>{ta}</td><td>{tv}</td><td class="t{ant}">{ta + tv}</td>{td_rep}</tr></table>
 <div class="pie">{hojas}<br>Celulares repetidos: {repetidos}{f" &nbsp;·&nbsp; Última fila: {ultima[:5]}" if ultima else ""}{pie_rep}</div>"""
     # Se prueba cada navegador instalado hasta que uno deje la imagen: a veces uno no la escribe (por ejemplo Edge
     # cuando ya está abierto) y no avisa.
