@@ -3,6 +3,7 @@
 // para quien recoge el paquete en una oficina de la transportadora. Lo decide el cliente.
 import { joinAddress, splitAddress } from './address-parts.ts';
 import { resolveCity } from './cities.ts';
+import { officeLine, officesOf, pickOffice } from './offices.ts';
 import { buildAnswers, FormError, mapRoles, pickOption, readForm, submitForm } from './gforms.ts';
 import type { FormInfo, Role } from './gforms.ts';
 
@@ -46,6 +47,10 @@ export async function categoriesOf(cfg: FormConfig): Promise<string[]> {
  * «OFICINA INTERRAPIDISIMO» y el barrio, que es como lo escribe el equipo.
  */
 export function officeText(d: FormDraft): string {
+  // Si la oficina está en la lista de Interrapidísimo, va su dirección real, no lo que el cliente recuerde.
+  const city = d.ciudad?.trim() ? resolveCity(d.ciudad, d.departamento, { office: true }) : null;
+  const known = city?.ok ? pickOffice(city.value, { oficina: d.oficina, barrio: d.barrio }) : null;
+  if (known) return officeLine(known);
   const address = (d.oficina ?? '').trim();
   const barrio = (d.barrio ?? '').trim().replace(/^barrio\s+/i, '');
   if (address) return barrio && !address.toLowerCase().includes(barrio.toLowerCase()) ? `${address}, BARRIO ${barrio.toUpperCase()}` : address;
@@ -90,7 +95,14 @@ export function missingForForm(d: FormDraft, categories: string[]): string[] {
     else if (!parts) out.push('la dirección con nomenclatura completa: tipo de vía, número, y los dos números de la placa (por ejemplo «Carrera 15 # 20-19» o «Manzana 7 casa 8»)');
     if (!noNotes(d.barrio ?? '')) out.push('barrio (solo el nombre del barrio; los puntos de referencia y observaciones van en indicaciones)');
   }
-  if (d.entrega === 'oficina' && !officeText(d)) out.push('en qué oficina lo recoge: la dirección de la oficina (guárdala en oficina) o, si no la sabe, el barrio donde queda (guárdalo en barrio)');
+  if (d.entrega === 'oficina' && !officeText(d)) {
+    // Con varias oficinas en la ciudad, se le ofrecen las de la lista para que escoja.
+    const city = d.ciudad?.trim() ? resolveCity(d.ciudad, d.departamento, { office: true }) : null;
+    const options = city?.ok ? officesOf(city.value) : [];
+    out.push(options.length > 1 && options.length <= 8
+      ? `en cuál oficina lo recoge. En su ciudad están estas: ${options.map((o) => `${o.address} (barrio ${o.barrio || 'sin nombre'})`).join('; ')}. Díselas y guarda en oficina la dirección de la oficina que escoja, tal como está aquí`
+      : 'en qué oficina lo recoge: la dirección de la oficina (guárdala en oficina) o, si no la sabe, el barrio donde queda (guárdalo en barrio)');
+  }
   if (categories.length && !(d.categoria && categories.some((c) => c.toLowerCase() === d.categoria!.trim().toLowerCase()))) {
     out.push(`categoría del producto (categoria): exactamente una de ${categories.map((c) => `«${c}»`).join(', ')}`);
   }

@@ -65,6 +65,7 @@ export const SUITES = [
   { name: 'catalogo', kind: 'api', file: 'products.mjs', what: 'Productos contratados por empresa', platform: true },
   { name: 'ciudades', kind: 'directo', file: 'ciudades.ts', what: 'Ciudad del cliente → opción exacta del Excel de ventas' },
   { name: 'formularios', kind: 'directo', file: 'gforms.ts', what: 'Formularios de Google y separación de direcciones' },
+  { name: 'oficinas', kind: 'directo', file: 'oficinas.ts', what: 'Oficinas de Interrapidísimo para las ventas de oficina' },
 
   // ── Zeus ──
   { name: 'zeus', kind: 'api', file: 'zeus.mjs', what: 'Clientes, segmentos, recompra y seguimientos', platform: true, prep: [{ file: 'zeus-prep.ts' }] },
