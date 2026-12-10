@@ -45,6 +45,8 @@ function testEnv(dataDir, extra = {}) {
     META_SHORTLINK_ORIGIN: 'http://127.0.0.1:4195',
     // En las pruebas la consulta automática va más espaciada, para que no se cruce con las que piden ellas.
     ATHENA_LIVE_POLL_MS: '15000',
+    // Los reintentos de un texto que Pancake no envió van seguidos, para no alargar las pruebas.
+    ATHENA_SEND_RETRY_MS: '60,60',
     ...extra,
   };
 }

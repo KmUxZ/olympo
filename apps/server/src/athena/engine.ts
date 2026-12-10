@@ -925,6 +925,9 @@ export function liveReply(companyId: string, conversationId: string, at: Date): 
   });
 }
 
+/** Pausas (ms) antes de cada reintento de un texto que Pancake no envió. «0» = sin reintentos. */
+const textRetries = () => (process.env.ATHENA_SEND_RETRY_MS ?? '3000,8000').split(',').map((x) => Number(x.trim())).filter((n) => n > 0).slice(0, 4);
+
 /** Envía por Pancake lo que Athena dejó escrito desde `since` y aún no ha salido, en orden. */
 async function deliver(c: Conversation, since: Date): Promise<void> {
   const ch = await athenaChannel(c);
@@ -963,6 +966,14 @@ async function deliver(c: Conversation, since: Date): Promise<void> {
         res = sent ? { ok: true } : last;
       } else {
         res = await pancake.replyText(ch, c.external_id, m.body);
+        // WhatsApp a veces rechaza un texto por un momento (justo después de las fotos, o un error pasajero de Pancake):
+        // se insiste un par de veces antes de soltar el chat, o el cliente se queda con las fotos y sin el mensaje.
+        for (const pause of textRetries()) {
+          if (res.ok || /token/i.test(res.error ?? '')) break;
+          await new Promise((r) => setTimeout(r, pause));
+          res = await pancake.replyText(ch, c.external_id, m.body);
+          if (res.ok) await db.query(`UPDATE athena_messages SET meta = meta || '{"sendRetried":true}'::jsonb WHERE id = $1`, [m.id]);
+        }
       }
     }
     await db.query(`UPDATE athena_messages SET meta = meta || $2::jsonb WHERE id = $1`, [m.id, JSON.stringify(res.ok ? { sent: true } : { sent: false, sendError: res.error ?? '' })]);

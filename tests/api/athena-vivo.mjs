@@ -35,6 +35,8 @@ createServer((req, res) => {
     if (req.method === 'GET') return reply(200, { success: true, messages: convs[conv] ?? [] });
     // Envío: Pancake lo acepta y después lo devuelve en la lectura como mensaje de la página, con otro identificador.
     const body = JSON.parse(Buffer.concat(chunks).toString() || '{}');
+    // WhatsApp rechaza por un momento los textos de este chat (lo que se vio en producción: fotos sí, texto no).
+    if (body.message && failText[conv] > 0) { failText[conv]--; failed.push(conv); return reply(200, { success: false, message_code: 'waba_1999667' }); }
     const id = `out_${++seq}`;
     sent.push({ conv, id, ...body });
     (convs[conv] ??= []).unshift({ id: `eco_${seq}`, message: body.message ?? null, attachments: body.content_ids ? [{ type: 'photo', url: 'https://content.pancake.test/eco' }] : [], inserted_at: stamp(), from: { id: PAGE, admin_name: 'Public API' } });
@@ -48,6 +50,7 @@ const write = (conv, message, staff, at = new Date()) => {
   updated[conv] = new Date();
 };
 const sentTo = (conv) => sent.filter((s) => s.conv === conv);
+const failText = {}; const failed = [];
 
 // ── Google imitado ──
 const HOME = 'FORMULARIO-PAIS-DE-PRUEBA-0001';
@@ -137,6 +140,20 @@ check('no toma el que ya tenía respuesta de una persona ni el que lleva más de
 
 // ── Responde de verdad ──
 const C1 = `${PAGE}_573001112233`;
+// ── Un texto que WhatsApp rechaza por un momento se reintenta; si no sale, el chat pasa a una persona ──
+{
+  const CR = `${PAGE}_573007776601`, CX = `${PAGE}_573007776602`;
+  failText[CR] = 1;
+  write(CR, 'Hola, quiero información', null);
+  await poll();
+  const okNow = await byPhone('3007776601', 'bot');
+  check('si WhatsApp rechaza el texto una vez, se reintenta y le llega sin soltar el chat', failed.filter((x) => x === CR).length === 1 && sentTo(CR).filter((s) => s.message).length === 1 && !!okNow, [failed, sentTo(CR), okNow]);
+  failText[CX] = 9;
+  write(CX, 'Hola, quiero información', null);
+  await poll();
+  const gone = (await inbox('espera')).find((c) => c.phone.endsWith('3007776602'));
+  check('si lo sigue rechazando, pasa a una persona con el motivo', sentTo(CX).filter((s) => s.message).length === 0 && failed.filter((x) => x === CX).length === 3 && /No se pudo enviar la respuesta por WhatsApp.*waba_1999667/.test(gone?.handoffReason ?? ''), [failed.filter((x) => x === CX).length, gone]);
+}
 write(C1, 'Hola, quiero información', null);
 r = await poll();
 let c1 = await byPhone('3001112233', 'bot');

@@ -275,6 +275,19 @@ const setStatus = (lineId: string, status: string, cursor?: Date) =>
   // Con cursor = la lectura salió bien. Sin él, algo falló: se anota desde cuándo, para avisar si no se arregla sola.
   db.query(`UPDATE athena_lines SET shadow_status = $2, ${cursor ? 'shadow_checked_at = now(), shadow_cursor = $3, shadow_error_since = NULL' : 'shadow_error_since = coalesce(shadow_error_since, now())'} WHERE id = $1`, cursor ? [lineId, status.slice(0, 200), cursor] : [lineId, status.slice(0, 200)]);
 
+/**
+ * Una pasada larga (cientos de chats en un pico) puede tardar más de cinco minutos en terminar, y la lectura solo se
+ * anotaba al final: el aviso decía «sin leerse» con Athena respondiendo. Cada chat que termina bien deja la marca de que
+ * la línea sigue viva, como mucho una vez cada 30 segundos.
+ */
+const lastBeat = new Map<string, number>();
+function beat(lineId: string): void {
+  const now = Date.now();
+  if (now - (lastBeat.get(lineId) ?? 0) < 30_000) return;
+  lastBeat.set(lineId, now);
+  void db.query(`UPDATE athena_lines SET shadow_checked_at = now() WHERE id = $1 AND shadow_error_since IS NULL`, [lineId]).catch(() => undefined);
+}
+
 type PollResult = { conversations: number; suggestions: number; status: string };
 
 /** Una pasada por todas las líneas de una empresa. Cada línea se lee por su cuenta y a la vez: un pico en una no deja esperando a las demás. */
@@ -343,6 +356,7 @@ async function pollOnce(s: ShadowRow): Promise<PollResult> {
       try {
         const n = await ingest(s, ch, item.id, false, item.tags);
         stumbles.delete(key);
+        beat(s.id);
         // Si el cliente quedó sin respuesta (otra respuesta iba en curso, un fallo pasajero), no se da por leído: se vuelve a mirar.
         if (item.updatedAt && item.updatedAt.getTime() < until.getTime() - SETTLED_MS && epoch === (seenEpoch.get(s.company_id) ?? 0) && !(await leftWaiting(s.company_id, item.id))) {
           if (seenUpdate.size > 20_000) seenUpdate.clear();
