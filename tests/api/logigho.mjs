@@ -142,7 +142,16 @@ if (link) {
   const byFilter = await (await open('/api/hermes/labels?status=despachado', adm)).text();
   const today = await open('/api/hermes/labels?status=despachado&today=1', adm);
   const todayText = await today.text();
-  check('la hoja por filtros trae las etiquetas de los despachados, y se puede dejar solo las de hoy', byFilter.includes(`/api/hermes/orders/${o1.id}/label.jpg`) && !byFilter.includes(noGuide.id) && today.status === 200 && todayText.includes(`/api/hermes/orders/${o1.id}/label.jpg`) && /Ver todas/.test(todayText), [byFilter.slice(0, 300), today.status]);
+  check('la hoja por filtros trae las etiquetas de los despachados, y se puede dejar solo las de hoy', byFilter.includes(`/api/hermes/orders/${o1.id}/label.jpg`) && !byFilter.includes(noGuide.id) && today.status === 200 && todayText.includes(`/api/hermes/orders/${o1.id}/label.jpg`) && /todos los días/.test(todayText), [byFilter.slice(0, 300), today.status]);
+  {
+    // Por días: sin escoger, sale el día más reciente; un día sin despachos no trae las de otros días.
+    const ayer = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota' }).format(new Date(Date.now() - 86_400_000));
+    const hoy = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota' }).format(new Date());
+    const otherDay = await open(`/api/hermes/labels?status=despachado&day=${ayer}`, adm);
+    const sameDay = await (await open(`/api/hermes/labels?status=despachado&day=${hoy}`, adm)).text();
+    const all = await (await open('/api/hermes/labels?status=despachado&day=todos', adm)).text();
+    check('las etiquetas salen por día: el de hoy trae las de hoy, ayer no trae las de hoy, y se pueden ver todas', otherDay.status === 404 && sameDay.includes(`/api/hermes/orders/${o1.id}/label.jpg`) && all.includes(`/api/hermes/orders/${o1.id}/label.jpg`) && /Despachadas el día: <strong>hoy \(\d+\)<\/strong>/.test(byFilter), [otherDay.status]);
+  }
   // La hoja siguiente empieza justo después de la última etiqueta de la anterior: no repite ni se salta ninguna.
   const idsIn = (html) => [...html.matchAll(/orders\/([0-9a-f-]{36})\/label\.jpg" data-code/g)].map((m) => m[1]);
   const inOrder = idsIn(byFilter);
