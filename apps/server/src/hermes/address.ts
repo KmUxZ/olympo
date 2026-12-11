@@ -2,7 +2,7 @@
 // Revisa la ESTRUCTURA de lo escrito: no confirma que la dirección exista en el mapa ni que la transportadora
 // llegue hasta allí. Eso se conectará después (geocodificación y cobertura de la transportadora).
 
-import { daneCode } from './dane.ts';
+import { daneCode, daneOptions } from './dane.ts';
 
 export interface Issue {
   code: string;
@@ -143,6 +143,7 @@ export function checkAddress(rawAddress: string, rawCity: string): AddressCheck 
   const city = findCity(rawCity);
   if (!rawCity.trim()) add('sin_ciudad', 'Falta la ciudad.', 'la ciudad');
   // Un municipio o corregimiento que está en el listado del DANE sí se reconoce, aunque no sea una ciudad principal («Puerto Asís/Putumayo»).
+  else if (!city && !daneCode(rawCity) && daneOptions(rawCity).length) add('ciudad_desconocida', `«${rawCity.trim()}» existe en varios municipios. Escribe en Ciudad la correcta: ${daneOptions(rawCity).join(' · ')}.`, undefined, 'aviso');
   else if (!city && !daneCode(rawCity)) add('ciudad_desconocida', `No reconocemos «${rawCity.trim()}» entre las ciudades principales. Verifica el nombre y, si es un municipio pequeño, la cobertura de la transportadora.`, undefined, 'aviso');
 
   // Forma estándar de la parte principal, conservando el resto tal como se escribió.

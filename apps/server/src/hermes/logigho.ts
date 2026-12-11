@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { db } from '../db/db.ts';
 import { decryptSecret } from '../core/secrets.ts';
 import * as bot from './bot.ts';
-import { daneCode } from './dane.ts';
+import { daneCode, daneOptions } from './dane.ts';
 import * as api from './logigho-api.ts';
 import { LogighoError, type Credentials, type Shipment } from './logigho-api.ts';
 
@@ -107,7 +107,10 @@ export function buildShipment(o: OrderRow, cfg: LogighoConfig, document: string)
   if (address.length < 5) issues.push('Falta la dirección.');
   else if (address.length > lim.address) issues.push(`La dirección pasa de ${lim.address} letras, que es lo que acepta ${CARRIER_NAMES[cfg.carrier]}. Acórtala.`);
   const city = daneCode(o.city, o.department);
-  if (!city) issues.push(`No se reconoce la ciudad «${o.city}»${o.department ? '' : ' (o existe en varios departamentos: escribe el departamento en el pedido)'}.`);
+  const options = city ? [] : daneOptions(o.city, o.department);
+  // Un corregimiento que se llama igual en varios municipios: se dicen las opciones para que en Editar escriban la correcta.
+  if (!city && options.length) issues.push(`«${o.city}» existe en varios municipios. En Editar escribe en Ciudad la correcta: ${options.join(' · ')}.`);
+  else if (!city) issues.push(`No se reconoce la ciudad «${o.city}»${o.department ? '' : ' (o existe en varios departamentos: escribe el departamento en el pedido)'}.`);
   const office = isOffice(address);
   if (office && cfg.carrier !== 'INTERRAPIDISIMO') issues.push('La entrega en oficina solo se puede con Interrapidísimo.');
   const total = Math.round(Number(o.total));

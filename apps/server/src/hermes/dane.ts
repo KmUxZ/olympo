@@ -28,6 +28,9 @@ const ALIASES: Record<string, string> = {
   'ARMENIA MANTEQUILLA': '05059',
 };
 
+/** Para comparar nombres con descuido: sin «de», «del» ni espacios, y la b igual a la v. */
+const looseName = (s: string) => s.replace(/\b(DE|DEL)\b/g, '').replace(/V/g, 'B').replace(/ /g, '');
+
 const sameDepartment = (a: string, b: string) => a === b || a.includes(b) || b.includes(a) || (a.includes('SAN ANDRES') && b.includes('SAN ANDRES'));
 
 /** Centros poblados (corregimientos, inspecciones, caseríos): no son municipios, pero tienen código DANE propio de 8 dígitos. */
@@ -83,6 +86,9 @@ export function daneCode(rawCity: string, rawDepartment = ''): string | null {
     // «DON MATIAS» es «DONMATIAS» para el DANE, y «EL PEÑOL» a veces va pegado: se compara también sin espacios.
     const glued = PLACES.filter((p) => p.name.replace(/ /g, '') === name.replace(/ /g, ''));
     if (glued.length) return pick(glued);
+    // «SAN ANDRES SOTAVENTO» es San Andrés de Sotavento, «CHIBOLO» es Chivolo: sin «de/del» y con b = v.
+    const loose = PLACES.filter((p) => looseName(p.name) === looseName(name));
+    if (loose.length) return pick(loose);
     // «Cúcuta» → «San José de Cúcuta», «Buga» → «Guadalajara de Buga»: el nombre corto al final del oficial.
     const short = pick(PLACES.filter((p) => p.name.endsWith(` ${name}`) || p.name.startsWith(`${name} `)));
     if (short) return short;
@@ -101,14 +107,56 @@ export function daneCode(rawCity: string, rawDepartment = ''): string | null {
   // Si el municipio que se llama así queda en el departamento escrito (o no se escribió ninguno), es ese.
   if (found && (!department || sameDepartment(found.department, department))) return `${found.code}000`;
   // Si no, puede ser un corregimiento: «Chicoral» es de Espinal. Tiene que quedar uno solo; si no, no se adivina.
-  // El DANE escribe algunos con guion o paréntesis («NARANJAL - LAS FONDAS»): se busca también el nombre entero.
-  let hamlets = HAMLETS.get(city) ?? HAMLETS.get(parts[0] ?? '') ?? [];
-  if (department) hamlets = hamlets.filter((h) => sameDepartment(h.municipality.department, department));
-  if (hamlets.length > 1) {
-    // «GAITANIA/PLANADAS/TOLIMA»: el del medio es el municipio.
-    const middle = parts.slice(1, tail ? -1 : undefined).map((p) => municipality(p)?.code).filter(Boolean);
-    if (middle.length) hamlets = hamlets.filter((h) => middle.includes(h.municipality.code));
-  }
-  if (hamlets.length === 1) return hamlets[0].code;
+  const hamlets = hamletsFor(rawCity, city, parts, tail, department, municipality);
+  if (hamlets.list.length === 1) return hamlets.list[0].code;
+  // «EL BORDO (PATIA)/CAUCA»: no es un corregimiento conocido de Patía, pero la persona dijo el municipio.
+  if (!hamlets.list.length && hamlets.hint.length === 1) return `${hamlets.hint[0]}000`;
   return found ? `${found.code}000` : null;
+}
+
+/**
+ * Corregimientos que pueden ser la ciudad escrita. Primero el nombre entero (el DANE escribe algunos con guion o
+ * paréntesis, como «NARANJAL - LAS FONDAS»), y si no existe, la primera parte. El departamento exacto manda sobre
+ * el parecido («CAUCA» no es «VALLE DEL CAUCA»), y el municipio, si viene, desempata: en el medio
+ * («GAITANIA/PLANADAS/TOLIMA»), entre paréntesis («BERRUECOS (ARBOLEDA)») o al final en vez del departamento
+ * («NAZARETH/PARATEBUENO»). `hint` son los códigos de esos municipios.
+ */
+function hamletsFor(rawCity: string, city: string, parts: string[], tail: string, department: string, municipality: (n: string) => Place | null) {
+  const full = norm(rawCity.split(/[,/\\]/)[0] ?? '');
+  let list = (full && HAMLETS.get(full)) || HAMLETS.get(city) || [];
+  const exact = department ? list.filter((h) => h.municipality.department === department) : [];
+  if (department) list = exact.length ? exact : list.filter((h) => sameDepartment(h.municipality.department, department));
+  const paren = /\(([^)]+)\)/.exec(rawCity)?.[1] ?? '';
+  const names = [...parts.slice(1, tail ? -1 : undefined), norm(paren)].filter(Boolean);
+  const hint = [...new Set(names.map((n) => municipality(n)).filter((p): p is Place => !!p && (!department || sameDepartment(p.department, department))).map((p) => p.code))];
+  if (hint.length) {
+    const mine = list.filter((h) => hint.includes(h.municipality.code));
+    if (mine.length || list.length > 1) list = mine;
+  }
+  return { list, hint };
+}
+
+/**
+ * Cuando la ciudad existe en varios municipios del mismo departamento, las opciones escritas como las entiende
+ * Hermes («EL PORVENIR/SAN ROQUE/ANTIOQUIA»), para que la persona copie la correcta. Vacío si no hay ambigüedad.
+ */
+export function daneOptions(rawCity: string, rawDepartment = ''): string[] {
+  if (!rawCity.trim() || daneCode(rawCity, rawDepartment)) return [];
+  const city = norm(rawCity.split(/[,\-/(]/)[0] ?? '') || norm(rawCity);
+  const parts = rawCity.split(/[,/]/).map(norm).filter(Boolean);
+  const tail = parts.length > 1 ? departmentOf(parts[parts.length - 1]) : '';
+  const department = norm(rawDepartment).replace(/^BOGOTA.*$/, 'BOGOTA D C') || tail;
+  const full = norm(rawCity.split(/[,/\\]/)[0] ?? '');
+  let list = (full && HAMLETS.get(full)) || HAMLETS.get(city) || [];
+  if (department) {
+    const exact = list.filter((h) => h.municipality.department === department);
+    list = exact.length ? exact : list.filter((h) => sameDepartment(h.municipality.department, department));
+  }
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const h of list) {
+    const label = `${h.name}/${h.municipality.name}/${h.municipality.department}`;
+    if (!seen.has(label)) { seen.add(label); out.push(label); }
+  }
+  return out.length > 1 ? out.slice(0, 8) : [];
 }
