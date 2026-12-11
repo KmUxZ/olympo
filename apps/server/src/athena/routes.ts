@@ -403,9 +403,15 @@ export function athenaRoutes(app: FastifyInstance): void {
                 c.order_code AS "orderCode", c.last_message_at AS "lastMessageAt", c.draft->>'productos' AS "saleProducts", (c.draft->>'total')::numeric AS "saleTotal", c.draft->>'ciudad' AS "saleCity",
                 (SELECT max(x.created_at) FROM athena_messages x WHERE x.conversation_id = c.id AND x.role = 'sistema' AND (x.body LIKE 'Athena registró la venta%' OR x.body LIKE 'Athena creó el pedido%')) AS "soldAt",
                 m.body AS "lastBody", m.role AS "lastRole"
-           FROM athena_conversations c
+           FROM ${
+             // Primero se escogen las 200 de la lista y solo a esas se les busca el último mensaje:
+             // buscarlo para todas las conversaciones de la empresa tardaba varios segundos y dejaba sin conexiones al resto.
+             q.view === 'venta'
+               ? 'athena_conversations c'
+               : `(SELECT c.id AS pick FROM athena_conversations c WHERE c.company_id = $1 ${where} ORDER BY c.attention DESC, c.last_message_at DESC LIMIT 200) p JOIN athena_conversations c ON c.id = p.pick`
+           }
            LEFT JOIN LATERAL (SELECT body, role FROM athena_messages x WHERE x.conversation_id = c.id AND x.role <> 'sistema' ORDER BY x.created_at DESC, x.id DESC LIMIT 1) m ON true
-          WHERE c.company_id = $1 ${where}
+          WHERE c.company_id = $1 ${q.view === 'venta' ? where : ''}
           ORDER BY ${q.view === 'venta' ? '"soldAt" DESC NULLS LAST,' : 'c.attention DESC,'} c.last_message_at DESC LIMIT ${q.view === 'venta' ? 500 : 200}`,
         params,
       ),

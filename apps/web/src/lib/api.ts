@@ -54,13 +54,18 @@ export function useApi<T = Json>(path: string | null, refreshMs = 0): Loaded<T> 
   const current = useRef(path);
   current.current = path;
 
+  // Si el servidor va lento, un refresco no se monta sobre el anterior: se espera a que ese termine.
+  const busy = useRef(0);
   const reload = useCallback(async () => {
     if (!path) return;
+    busy.current += 1;
     try {
       const data = await api<T>('GET', path);
       if (current.current === path) setState({ data, loading: false, updatedAt: Date.now() });
     } catch (error) {
       if (current.current === path) setState((s) => ({ ...s, loading: false, error: error as ApiError }));
+    } finally {
+      busy.current -= 1;
     }
   }, [path]);
 
@@ -68,7 +73,7 @@ export function useApi<T = Json>(path: string | null, refreshMs = 0): Loaded<T> 
     setState({ loading: Boolean(path) });
     void reload();
     if (!refreshMs || !path) return;
-    const id = setInterval(() => !document.hidden && void reload(), refreshMs);
+    const id = setInterval(() => !document.hidden && !busy.current && void reload(), refreshMs);
     const onVisible = () => !document.hidden && void reload();
     document.addEventListener('visibilitychange', onVisible);
     return () => {

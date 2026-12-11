@@ -20,7 +20,7 @@ export interface Db extends Queryable {
 
 async function openPostgres(url: string): Promise<Db> {
   const { default: pg } = await import('pg');
-  const pool = new pg.Pool({ connectionString: url, max: 10 });
+  const pool = new pg.Pool({ connectionString: url, max: Math.max(2, Number(process.env.PG_POOL_MAX) || 10) });
   const wrap = (r: { rows: any[]; rowCount: number | null }) => ({ rows: r.rows, count: r.rowCount ?? 0 });
   return {
     kind: 'postgres',
