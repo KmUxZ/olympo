@@ -1,5 +1,6 @@
 import { mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { config } from '../config.ts';
 
 export interface QueryResult<T> {
@@ -18,9 +19,18 @@ export interface Db extends Queryable {
   kind: 'postgres' | 'pglite';
 }
 
+/**
+ * Las peticiones de las pantallas corren marcadas con esto: usan conexiones propias,
+ * para que el trabajo de fondo (Athena, Hermes, reportes) no las deje esperando turno.
+ */
+const fromScreen = new AsyncLocalStorage<boolean>();
+export const asScreenRequest = <T>(fn: () => T): T => fromScreen.run(true, fn);
+
 async function openPostgres(url: string): Promise<Db> {
   const { default: pg } = await import('pg');
-  const pool = new pg.Pool({ connectionString: url, max: Math.max(2, Number(process.env.PG_POOL_MAX) || 10) });
+  const jobs = new pg.Pool({ connectionString: url, max: Math.max(2, Number(process.env.PG_POOL_MAX) || 10) });
+  const screens = new pg.Pool({ connectionString: url, max: Math.max(1, Number(process.env.PG_POOL_WEB_MAX) || 6) });
+  const pool = { query: (sql: string, params?: any[]) => (fromScreen.getStore() ? screens : jobs).query(sql, params), connect: () => (fromScreen.getStore() ? screens : jobs).connect() };
   const wrap = (r: { rows: any[]; rowCount: number | null }) => ({ rows: r.rows, count: r.rowCount ?? 0 });
   return {
     kind: 'postgres',
@@ -42,7 +52,9 @@ async function openPostgres(url: string): Promise<Db> {
         client.release();
       }
     },
-    close: () => pool.end(),
+    close: async () => {
+      await Promise.all([jobs.end(), screens.end()]);
+    },
   };
 }
 

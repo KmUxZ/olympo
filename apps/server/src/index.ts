@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import cookie from '@fastify/cookie';
 import Fastify from 'fastify';
 import { config } from './config.ts';
-import { db } from './db/db.ts';
+import { asScreenRequest, db } from './db/db.ts';
 import { clientIp, HttpError } from './core/http.ts';
 import { authRoutes } from './core/auth.routes.ts';
 import { adminRoutes } from './core/admin.routes.ts';
@@ -59,6 +59,9 @@ const CSP = [
   "form-action 'self'",
   "frame-ancestors 'none'",
 ].join('; ');
+// Todo lo que pide una pantalla usa las conexiones reservadas para pantallas (ver db.ts).
+// Los avisos que mandan Pancake y los operadores son trabajo de fondo: van por las conexiones generales.
+app.addHook('onRequest', (req, _reply, done) => (req.url.includes('/webhook/') ? done() : asScreenRequest(done)));
 app.addHook('onSend', async (req, reply) => {
   reply.header('x-content-type-options', 'nosniff');
   reply.header('x-frame-options', 'DENY');
