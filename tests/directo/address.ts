@@ -45,5 +45,12 @@ check('riesgo alto: devolvió y nunca recibió', summarizeHistory({ delivered: 0
 check('riesgo medio: historial mixto', summarizeHistory({ delivered: 3, returned: 1, cancelled: 0, refused: 0, open: 0 }).risk === 'medio');
 check('bueno: solo entregas', summarizeHistory({ delivered: 2, returned: 0, cancelled: 0, refused: 0, open: 0 }).risk === 'bueno');
 check('nuevo', summarizeHistory({ delivered: 0, returned: 0, cancelled: 0, refused: 0, open: 0 }).risk === 'nuevo');
+{
+  const o = checkAddress('oficina de interrapidísimo CLL 50 49 B 26 parque', 'SAN PEDRO DE LOS MIL/ANTIOQUIA');
+  check('reclamo en oficina con la dirección de la oficina: no pide barrio y reconoce el municipio recortado', !codes(o).includes('sin_barrio') && !codes(o).includes('ciudad_desconocida'), o.issues);
+  const a = checkAddress('oficina interrapidísimo Plaza Principal', 'ARMENIA MANTEQUILLA/ANTIOQUIA');
+  check('el apodo del municipio ya no sale como ciudad desconocida', !codes(a).includes('ciudad_desconocida'), a.issues);
+  check('una casa sin barrio lo sigue pidiendo', codes(checkAddress('Calle 50 # 49B-26', 'Medellín')).includes('sin_barrio'));
+}
 console.log(f ? `\n${f} FALLOS` : '\nTODO OK');
 process.exit(f ? 1 : 0);

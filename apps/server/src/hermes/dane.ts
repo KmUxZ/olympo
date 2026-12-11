@@ -24,6 +24,8 @@ const ALIASES: Record<string, string> = {
   CALI: '76001', BUGA: '76111', CARTAGENA: '13001', TUMACO: '52835', MOMPOS: '13468', MOMPOX: '13468',
   'SAN ANDRES': '88001', 'SAN ANDRES ISLA': '88001', TOLU: '70820', 'SANTAFE DE ANTIOQUIA': '05042', 'SANTA FE DE ANTIOQUIA': '05042',
   'CARMEN DE BOLIVAR': '13244', UBATE: '25843', 'PUERTO INIRIDA': '94001', MARIQUITA: '73443',
+  // Apodos con que se conoce un municipio: «Armenia Mantequilla» es Armenia, Antioquia (no la de Quindío).
+  'ARMENIA MANTEQUILLA': '05059',
 };
 
 const sameDepartment = (a: string, b: string) => a === b || a.includes(b) || b.includes(a) || (a.includes('SAN ANDRES') && b.includes('SAN ANDRES'));
@@ -79,7 +81,18 @@ export function daneCode(rawCity: string, rawDepartment = ''): string | null {
     const glued = PLACES.filter((p) => p.name.replace(/ /g, '') === name.replace(/ /g, ''));
     if (glued.length) return pick(glued);
     // «Cúcuta» → «San José de Cúcuta», «Buga» → «Guadalajara de Buga»: el nombre corto al final del oficial.
-    return pick(PLACES.filter((p) => p.name.endsWith(` ${name}`) || p.name.startsWith(`${name} `)));
+    const short = pick(PLACES.filter((p) => p.name.endsWith(` ${name}`) || p.name.startsWith(`${name} `)));
+    if (short) return short;
+    // La lista de ciudades del equipo recorta los nombres largos: «SAN PEDRO DE LOS MIL» es San Pedro de los Milagros.
+    // Solo con dos palabras o más y la última de al menos tres letras, para no tomar «SAN» por cualquier San.
+    const words = name.split(' ');
+    if (words.length >= 2 && words[words.length - 1].length >= 3) {
+      const cut = pick(PLACES.filter((p) => p.name.startsWith(name) && p.name.length > name.length));
+      if (cut) return cut;
+    }
+    // «ARMENIA MANTEQUILLA», «ANDES ANTIOQUIA»: el nombre oficial seguido de un apodo o de otra palabra. Se toma el más largo que encaje.
+    const longest = PLACES.filter((p) => name.startsWith(`${p.name} `)).sort((a, b) => b.name.length - a.name.length);
+    return longest.length ? pick(longest.filter((p) => p.name.length === longest[0].name.length)) : null;
   };
   const found = municipality(city);
   // Si el municipio que se llama así queda en el departamento escrito (o no se escribió ninguno), es ese.

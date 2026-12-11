@@ -16,5 +16,10 @@ check('corregimiento repetido en el departamento: no se adivina', daneCode('BUEN
 check('lugar que no existe', daneCode('Villa Inventada/Tolima'), null);
 check('nombre que el DANE escribe pegado: «DON MATIAS/ANTIOQUIA» es Donmatías', daneCode('DON MATIAS/ANTIOQUIA'), '05237000');
 check('y escrito con tilde y sin departamento', daneCode('Don Matías'), '05237000');
+check('nombre recortado en la lista del equipo: «SAN PEDRO DE LOS MIL/ANTIOQUIA» es San Pedro de los Milagros', daneCode('SAN PEDRO DE LOS MIL/ANTIOQUIA'), '05664000');
+check('apodo del municipio: «ARMENIA MANTEQUILLA/ANTIOQUIA» es Armenia, Antioquia', daneCode('ARMENIA MANTEQUILLA/ANTIOQUIA'), '05059000');
+check('y sin el departamento también, por el apodo', daneCode('Armenia Mantequilla'), '05059000');
+check('Armenia sola con Quindío sigue siendo la de Quindío', daneCode('ARMENIA/QUINDIO'), '63001000');
+check('una palabra suelta recortada no se adivina', daneCode('SAN/ANTIOQUIA'), null);
 console.log(f ? `\n${f} FALLOS` : '\nTODO OK');
 process.exit(f ? 1 : 0);

@@ -134,7 +134,8 @@ export function checkAddress(rawAddress: string, rawCity: string): AddressCheck 
     const p = part.trim();
     return /^[\p{L}][\p{L}\s.]{2,40}$/u.test(p) && p.split(/\s+/).length <= 5 && !VIA_RE.test(p) && !UNIT_RE.test(p) && !COMPLEX_RE.test(p);
   });
-  if (!office && !rural && !BARRIO_RE.test(address) && !looseBarrio) add('sin_barrio', 'Falta el barrio.', 'el barrio');
+  // Reclamo en oficina con la dirección de la oficina («oficina de Interrapidísimo Cll 50 # 49B-26»): el barrio no hace falta.
+  if (!office && !(OFFICE_RE.test(address) && /inter|r[aá]pid|env[ií]a|servientrega|tcc|coordinadora|transportadora/i.test(address)) && !rural && !BARRIO_RE.test(address) && !looseBarrio) add('sin_barrio', 'Falta el barrio.', 'el barrio');
   if (!office && COMPLEX_RE.test(address) && !UNIT_RE.test(address)) add('sin_unidad', 'Menciona edificio, torre o conjunto pero no el apartamento o la casa.', 'el número de apartamento o casa');
 
   const city = findCity(rawCity);
