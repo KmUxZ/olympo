@@ -199,6 +199,10 @@ export function logighoRoutes(app: FastifyInstance): void {
       await auditBy(req.ctx, { action: 'hermes.guia_generada', entityType: 'pedido', entityId: id, summary: res.guide ? `Generó la guía ${res.guide} en LogiGho` : 'Pidió una guía a LogiGho' });
       return res;
     } catch (err) {
+      // Lo que impide pedir la guía (tienda, transportadora, operador, datos, cuenta) queda anotado en el pedido: así sale en el Excel de guías con error.
+      if (err instanceof GuideError && ['sin_operador', 'datos', 'sin_cuenta', 'operador_no_responde'].includes(err.code)) {
+        await db.query(`UPDATE hermes_orders SET guide_error = $3 WHERE id = $1 AND company_id = $2 AND tracking_number = '' AND coalesce(guide_state, '') NOT IN ('creando', 'incierta', 'creada')`, [id, req.ctx.companyId, err.message.slice(0, 400)]);
+      }
       explain(err);
     }
   });

@@ -195,11 +195,27 @@ const importRow = z.object({
   carrier: z.string().max(200).default(''),
   /** De qué plataforma es la hoja, si se reconoce por sus columnas: el pedido sale por el operador de esa plataforma. */
   platform: z.enum(['', 'hoko', 'logigho']).default(''),
+  /** Código Hermes de un pedido que ya existe (viene en el Excel de guías que fallaron): se corrige ese pedido en vez de crear otro. */
+  orderCode: z.string().max(40).default(''),
 });
 const importBody = z.object({ rows: z.array(importRow).min(1).max(300) });
 
 /** Convierte una fila de la hoja en un pedido, resolviendo la vendedora por nombre o correo. */
 type ImportOperator = { id: string; name: string; driver?: string; api_config?: LogighoConfig | null };
+/** Pedido al que apunta una fila reimportada, si todavía se puede corregir y pedirle la guía. */
+type RetryTarget = { id: string; code: string; status: string; operator_id: string | null; wanted_carrier: string };
+async function retryTarget(companyId: string, code: string): Promise<{ target?: RetryTarget; error?: string }> {
+  const o = (await db.query<RetryTarget & { tracking_number: string; guide_state: string }>(
+    `SELECT id, code, status, operator_id, wanted_carrier, tracking_number, guide_state FROM hermes_orders WHERE company_id = $1 AND upper(code) = upper($2)`,
+    [companyId, code],
+  )).rows[0];
+  if (!o) return { error: `No existe el pedido ${code} en esta empresa.` };
+  if (o.tracking_number) return { error: `El pedido ${o.code} ya tiene la guía ${o.tracking_number}: no se toca.` };
+  if (['creando', 'incierta', 'creada'].includes(o.guide_state)) return { error: `La guía del pedido ${o.code} se está generando o LogiGho la está revisando: no se toca.` };
+  if (!['por_confirmar', 'confirmado'].includes(o.status)) return { error: `El pedido ${o.code} ya no se puede corregir: está ${o.status.replace('_', ' ')}.` };
+  return { target: { id: o.id, code: o.code, status: o.status, operator_id: o.operator_id, wanted_carrier: o.wanted_carrier ?? '' } };
+}
+
 async function rowToOrder(ctx: Ctx, row: z.infer<typeof importRow>, sellers: { id: string; name: string; email: string }[], operators: ImportOperator[] = []) {
   const errors: string[] = [];
   const warnings: string[] = [];
@@ -266,6 +282,52 @@ async function rowToOrder(ctx: Ctx, row: z.infer<typeof importRow>, sellers: { i
   }
   const pre = await inspectOrder(ctx, parsed.data, { lenientAddress: true });
   return { order: parsed.data, pre, errors: [...errors, ...pre.errors], warnings: [...warnings, ...pre.warnings], document, operatorId, store, carrier };
+}
+
+const editBody = z.object({ customerName: z.string().trim().min(2).max(120), phone: z.string().trim().min(7).max(25), address: z.string().trim().min(5).max(300), city: z.string().trim().min(2).max(80), notes: z.string().trim().max(300).default(''), items: orderBody.shape.items, carrier: z.enum(['', 'INTERRAPIDISIMO', 'ENVIA', 'TCC', 'SERVIENTREGA']).optional() });
+/** Edita un pedido sin guía (por confirmar o confirmado): lo usan el botón «Editar» y la reimportación de guías que fallaron. */
+async function editOrder(ctx: Ctx, id: string, b: z.infer<typeof editBody>): Promise<{ changes: string[]; addressNotes: string[] }> {
+  const o = await loadOrder(ctx, id);
+  const g = (await db.query<{ guide_state: string; items: { name: string; qty: number; price: number }[]; total: number }>(`SELECT guide_state, items, total FROM hermes_orders WHERE id = $1`, [id])).rows[0];
+  if (!['por_confirmar', 'confirmado'].includes(o.status)) throw badRequest('Este pedido ya no se puede editar: solo los que están por confirmar o confirmados.', 'estado_no_valido');
+  if (o.tracking_number || ['creando', 'incierta', 'creada'].includes(g.guide_state)) throw badRequest('Este pedido ya tiene guía o se le está generando: no se puede editar. Si hay que cambiarlo, anula la guía primero.', 'con_guia');
+  const phone = bot.normalizePhone(b.phone);
+  if (bot.phoneProblem(phone)) throw badRequest(bot.phoneProblem(phone), 'telefono_invalido');
+  const check = checkAddress(composeAddress(b.address, ''), b.city);
+  // Quien edita es del equipo y ya revisó la dirección (hay sitios donde no tienen número ni barrio): lo que falte solo se avisa, como al importar.
+  const addressNotes = check.issues.filter((i) => i.severity === 'error').map((i) => i.message);
+  if (phone !== o.phone) {
+    const blocked = await blockedInfo(ctx.companyId, phone);
+    if (blocked) throw new HttpError(409, 'cliente_bloqueado', `Este cliente está bloqueado: ${blocked.reason}`);
+  }
+  const newAddress = composeAddress(b.address, '');
+  const newCity = check.city?.name ?? b.city;
+  const total = b.items.reduce((n, i) => n + i.qty * i.price, 0);
+  const itemsText = (list: { name: string; qty: number; price: number }[]) => list.map((i) => `${i.qty}×${i.name}@${i.price}`).join('|');
+  const changes: string[] = [];
+  if (b.customerName !== o.customer_name) changes.push('nombre');
+  if (phone !== o.phone) changes.push('teléfono');
+  if (newAddress !== o.address || newCity !== o.city) changes.push('dirección');
+  if (b.notes !== o.notes) changes.push('indicaciones');
+  if (itemsText(b.items) !== itemsText(g.items ?? [])) changes.push('productos');
+  if (total !== Number(g.total)) changes.push(`valor ($${Number(g.total).toLocaleString('es-CO')} → $${total.toLocaleString('es-CO')})`);
+  // Transportadora por la que debe salir: '' deja la de siempre del operador. Solo cuenta como cambio si de verdad es otra.
+  const wanted = (await db.query<{ wanted_carrier: string }>(`SELECT wanted_carrier FROM hermes_orders WHERE id = $1`, [id])).rows[0].wanted_carrier ?? '';
+  const newCarrier = b.carrier === undefined || b.carrier === (carrierCode(wanted) || wanted) ? null : b.carrier;
+  if (newCarrier !== null) changes.push(`transportadora (${CARRIER_NAMES[carrierCode(wanted)] ?? (wanted || 'la del operador')} → ${CARRIER_NAMES[newCarrier] ?? 'la del operador'})`);
+  if (!changes.length) return { changes, addressNotes };
+  if (newCarrier !== null) await db.query(`UPDATE hermes_orders SET wanted_carrier = $2 WHERE id = $1`, [id, newCarrier]);
+  await db.query(
+    `UPDATE hermes_orders SET customer_name = $2, phone = $3, address = $4, city = $5, notes = $6, address_check = $7::jsonb, items = $8::jsonb, total = $9,
+            department = coalesce(nullif($10, ''), department), guide_error = '', updated_at = now() WHERE id = $1`,
+    [id, b.customerName, phone, newAddress, newCity, b.notes, JSON.stringify(check), JSON.stringify(b.items), total, check.city?.department ?? ''],
+  );
+  const fresh = (await bot.getOrder(ctx.companyId, id))!;
+  await bot.logEvent(fresh, 'editado', `Cambió: ${changes.join(', ')}`, ctx.name);
+  await auditBy(ctx, { action: 'hermes.pedido_editado', entityType: 'pedido', entityId: id, summary: `Editó el pedido ${o.code}: ${changes.join(', ')}` });
+  // Si el cliente aún no había confirmado, se le vuelve a pedir con los datos corregidos.
+  if (fresh.status === 'por_confirmar') await bot.startConfirmation(fresh);
+  return { changes, addressNotes };
 }
 
 export function hermesRoutes(app: FastifyInstance): void {
@@ -518,53 +580,8 @@ export function hermesRoutes(app: FastifyInstance): void {
    * generar la guía (dirección, ciudad, teléfono, valor) sin cancelar el pedido y volverlo a crear.
    */
   app.put('/api/hermes/orders/:id', guard('admin', 'supervisor'), async (req) => {
-    const ctx = req.ctx;
     const { id } = parse(idParam, req.params);
-    const b = parse(
-      z.object({ customerName: z.string().trim().min(2).max(120), phone: z.string().trim().min(7).max(25), address: z.string().trim().min(5).max(300), city: z.string().trim().min(2).max(80), notes: z.string().trim().max(300).default(''), items: orderBody.shape.items, carrier: z.enum(['', 'INTERRAPIDISIMO', 'ENVIA', 'TCC', 'SERVIENTREGA']).optional() }),
-      req.body,
-    );
-    const o = await loadOrder(ctx, id);
-    const g = (await db.query<{ guide_state: string; items: { name: string; qty: number; price: number }[]; total: number }>(`SELECT guide_state, items, total FROM hermes_orders WHERE id = $1`, [id])).rows[0];
-    if (!['por_confirmar', 'confirmado'].includes(o.status)) throw badRequest('Este pedido ya no se puede editar: solo los que están por confirmar o confirmados.', 'estado_no_valido');
-    if (o.tracking_number || ['creando', 'incierta', 'creada'].includes(g.guide_state)) throw badRequest('Este pedido ya tiene guía o se le está generando: no se puede editar. Si hay que cambiarlo, anula la guía primero.', 'con_guia');
-    const phone = bot.normalizePhone(b.phone);
-    if (bot.phoneProblem(phone)) throw badRequest(bot.phoneProblem(phone), 'telefono_invalido');
-    const check = checkAddress(composeAddress(b.address, ''), b.city);
-    // Quien edita es del equipo y ya revisó la dirección (hay sitios donde no tienen número ni barrio): lo que falte solo se avisa, como al importar.
-    const addressNotes = check.issues.filter((i) => i.severity === 'error').map((i) => i.message);
-    if (phone !== o.phone) {
-      const blocked = await blockedInfo(ctx.companyId, phone);
-      if (blocked) throw new HttpError(409, 'cliente_bloqueado', `Este cliente está bloqueado: ${blocked.reason}`);
-    }
-    const newAddress = composeAddress(b.address, '');
-    const newCity = check.city?.name ?? b.city;
-    const total = b.items.reduce((n, i) => n + i.qty * i.price, 0);
-    const itemsText = (list: { name: string; qty: number; price: number }[]) => list.map((i) => `${i.qty}×${i.name}@${i.price}`).join('|');
-    const changes: string[] = [];
-    if (b.customerName !== o.customer_name) changes.push('nombre');
-    if (phone !== o.phone) changes.push('teléfono');
-    if (newAddress !== o.address || newCity !== o.city) changes.push('dirección');
-    if (b.notes !== o.notes) changes.push('indicaciones');
-    if (itemsText(b.items) !== itemsText(g.items ?? [])) changes.push('productos');
-    if (total !== Number(g.total)) changes.push(`valor ($${Number(g.total).toLocaleString('es-CO')} → $${total.toLocaleString('es-CO')})`);
-    // Transportadora por la que debe salir: '' deja la de siempre del operador. Solo cuenta como cambio si de verdad es otra.
-    const wanted = (await db.query<{ wanted_carrier: string }>(`SELECT wanted_carrier FROM hermes_orders WHERE id = $1`, [id])).rows[0].wanted_carrier ?? '';
-    const newCarrier = b.carrier === undefined || b.carrier === (carrierCode(wanted) || wanted) ? null : b.carrier;
-    if (newCarrier !== null) changes.push(`transportadora (${CARRIER_NAMES[carrierCode(wanted)] ?? (wanted || 'la del operador')} → ${CARRIER_NAMES[newCarrier] ?? 'la del operador'})`);
-    if (!changes.length) return { ok: true, changes, addressNotes };
-    if (newCarrier !== null) await db.query(`UPDATE hermes_orders SET wanted_carrier = $2 WHERE id = $1`, [id, newCarrier]);
-    await db.query(
-      `UPDATE hermes_orders SET customer_name = $2, phone = $3, address = $4, city = $5, notes = $6, address_check = $7::jsonb, items = $8::jsonb, total = $9,
-              department = coalesce(nullif($10, ''), department), guide_error = '', updated_at = now() WHERE id = $1`,
-      [id, b.customerName, phone, newAddress, newCity, b.notes, JSON.stringify(check), JSON.stringify(b.items), total, check.city?.department ?? ''],
-    );
-    const fresh = (await bot.getOrder(ctx.companyId, id))!;
-    await bot.logEvent(fresh, 'editado', `Cambió: ${changes.join(', ')}`, ctx.name);
-    await auditBy(ctx, { action: 'hermes.pedido_editado', entityType: 'pedido', entityId: id, summary: `Editó el pedido ${o.code}: ${changes.join(', ')}` });
-    // Si el cliente aún no había confirmado, se le vuelve a pedir con los datos corregidos.
-    if (fresh.status === 'por_confirmar') await bot.startConfirmation(fresh);
-    return { ok: true, changes, addressNotes };
+    return { ok: true, ...(await editOrder(req.ctx, id, parse(editBody, req.body))) };
   });
 
   /** Respuesta escrita por una persona, dentro de la conversación del pedido. */
@@ -606,13 +623,21 @@ export function hermesRoutes(app: FastifyInstance): void {
     const out = [];
     for (const [index, row] of rows.entries()) {
       const r = await rowToOrder(ctx, row, sellers, operators);
+      // Fila con el código de un pedido que ya existe: se corrige ese pedido y se le reintenta la guía, no se crea otro.
+      const code = row.orderCode.trim();
+      const found = code ? await retryTarget(ctx.companyId, code) : null;
+      const retry = found?.target ?? null;
+      if (found?.error) r.errors.unshift(found.error);
+      if (retry) r.warnings = r.warnings.filter((w) => !w.includes(`pedido ${retry.code}`));
+      if (retry && !r.operatorId) r.operatorId = retry.operator_id;
+      if (retry && !r.carrier) r.carrier = retry.wanted_carrier;
       const phone = r.pre?.phone ?? bot.normalizePhone(row.phone);
       // El mismo teléfono dos veces en el archivo.
       if (phone.length >= 10) {
         if (seen.has(phone)) r.warnings.push(`El teléfono se repite en la fila ${seen.get(phone)! + 1} de este archivo.`);
         else seen.set(phone, index);
       }
-      out.push({ index, ok: r.errors.length === 0, errors: r.errors, warnings: r.warnings, order: r.order, pre: r.pre, document: r.document, operatorId: r.operatorId, store: r.store, carrier: r.carrier, guide: bornConfirmed && r.errors.length === 0 && operators.some((op) => op.id === r.operatorId && op.driver === 'logigho' && op.api_config), carrierName: CARRIER_NAMES[r.carrier] ?? r.carrier, operatorName: operators.find((op) => op.id === r.operatorId)?.name ?? '', storeName: r.store, customerName: row.customerName, phone, city: r.pre?.addressCheck.city?.name ?? row.city, address: r.pre?.fullAddress ?? row.address });
+      out.push({ index, ok: r.errors.length === 0, errors: r.errors, warnings: r.warnings, order: r.order, pre: r.pre, document: r.document, operatorId: r.operatorId, store: r.store, carrier: r.carrier, retry, guide: (retry ? retry.status === 'confirmado' : bornConfirmed) && r.errors.length === 0 && operators.some((op) => op.id === r.operatorId && op.driver === 'logigho' && op.api_config), carrierName: CARRIER_NAMES[r.carrier] ?? r.carrier, operatorName: operators.find((op) => op.id === r.operatorId)?.name ?? '', storeName: r.store, customerName: row.customerName, phone, city: r.pre?.addressCheck.city?.name ?? row.city, address: r.pre?.fullAddress ?? row.address });
     }
     return out;
   }
@@ -627,10 +652,47 @@ export function hermesRoutes(app: FastifyInstance): void {
         ['Laura Gómez', '3001234567', 'Calle 10 # 5-20 apto 201', 'Centro', 'Cali', '2 fajas talla M y 1 crema', 120000, 'Contraentrega', 'Portería', '', '', '', ''],
       ])));
 
+  /**
+   * Pedidos que quedaron sin guía por un error (de LogiGho o de la dirección), en un Excel con la misma forma de la plantilla
+   * más el código Hermes y el error. Se corrige en Excel y se vuelve a importar: Hermes corrige esos pedidos y reintenta la guía.
+   * Con `codes` trae solo esos pedidos (los que fallaron en una carga); sin él, todos los que siguen abiertos.
+   */
+  app.get('/api/hermes/guides/failed', guard('admin', 'supervisor'), async (req, reply) => {
+    const q = parse(z.object({ codes: z.string().max(20_000).optional() }), req.query);
+    const codes = (q.codes ?? '').split(',').map((c) => c.trim().toUpperCase()).filter(Boolean).slice(0, 1000);
+    const addressError = `EXISTS (SELECT 1 FROM jsonb_array_elements(coalesce(o.address_check->'issues', '[]'::jsonb)) i WHERE i->>'severity' = 'error')`;
+    const { rows } = await db.query<{ code: string; customer_name: string; phone: string; address: string; city: string; items: { name: string; qty: number; price: number; free?: boolean }[]; total: number; payment: string; notes: string; external_ref: string; customer_document: string | null; store_name: string | null; wanted_carrier: string | null; guide_error: string | null; address_check: { issues?: { severity: string; message: string }[] } | null; seller: string | null; operator: string | null }>(
+      `SELECT o.code, o.customer_name, o.phone, o.address, o.city, o.items, o.total, o.payment, o.notes, o.external_ref, o.customer_document, o.store_name, o.wanted_carrier, o.guide_error, o.address_check, u.name AS seller, op.name AS operator
+         FROM hermes_orders o LEFT JOIN core_users u ON u.id = o.seller_user_id LEFT JOIN hermes_operators op ON op.id = o.operator_id
+        WHERE o.company_id = $1 AND o.status IN ('por_confirmar', 'confirmado') AND o.tracking_number = '' AND coalesce(o.guide_state, '') NOT IN ('creando', 'incierta', 'creada')
+          AND (CASE WHEN cardinality($2::text[]) > 0 THEN upper(o.code) = ANY($2::text[])
+               ELSE (coalesce(o.guide_error, '') <> '' AND (op.driver = 'logigho' OR o.operator_id IS NULL)) OR (op.driver = 'logigho' AND ${addressError}) END)
+        ORDER BY o.created_at LIMIT 2000`,
+      [req.ctx.companyId, codes],
+    );
+    if (!rows.length) throw notFound(codes.length ? 'Esos pedidos ya tienen guía o ya no se pueden corregir.' : 'No hay pedidos con la guía fallida.');
+    const product = (items: typeof rows[number]['items']) => {
+      const list = (items ?? []).filter((i) => !/^env[ií]o$/i.test(i.name.trim()));
+      return list.map((i) => (i.free || i.qty === 1 ? i.name : `${i.qty} ${i.name}`)).join(', ');
+    };
+    const why = (r: typeof rows[number]) => r.guide_error || (r.address_check?.issues ?? []).filter((i) => i.severity === 'error').map((i) => i.message).join(' ') || 'Sin guía.';
+    const sheet: Cell[][] = [['Código Hermes', 'Nombre', 'Teléfono', 'Dirección', 'Barrio', 'Ciudad', 'Productos', 'Valor', 'Pago', 'Indicaciones', 'Vendedora', 'Referencia', 'Cédula', 'Operador', 'Línea', 'Transportadora', 'Error de la guía']];
+    for (const r of rows) {
+      const carrier = r.wanted_carrier ?? '';
+      sheet.push([r.code, r.customer_name, r.phone.replace(/^57(?=3\d{9}$)/, ''), r.address, '', r.city, product(r.items), Number(r.total), r.payment === 'pagado' ? 'Pagado' : 'Contraentrega', r.notes, r.seller ?? '', r.external_ref, r.customer_document ?? '', r.operator ?? '', r.store_name ?? '', CARRIER_NAMES[carrierCode(carrier)] ?? carrier, why(r)]);
+    }
+    const stamp = new Date(Date.now() - 5 * 3_600_000).toISOString().slice(0, 16).replace(/[T:]/g, '-');
+    return reply
+      .header('content-type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+      .header('content-disposition', `attachment; filename="guias-con-error-${stamp}.xlsx"`)
+      .header('x-hermes-count', String(rows.length))
+      .send(buildXlsx('Guías con error', sheet));
+  });
+
   app.post('/api/hermes/import/preview', guard('admin', 'supervisor'), async (req) => {
     const b = parse(importBody, req.body);
     const rows = await inspectRows(req.ctx, b.rows);
-    return { total: rows.length, valid: rows.filter((r) => r.ok).length, rows: rows.map(({ order: _o, pre: _p, document: _d, operatorId: _op, store: _s, carrier: _c, ...r }) => r) };
+    return { total: rows.length, valid: rows.filter((r) => r.ok).length, rows: rows.map(({ order: _o, pre: _p, document: _d, operatorId: _op, store: _s, carrier: _c, retry, ...r }) => ({ ...r, retryCode: retry?.code ?? '' })) };
   });
 
   /** Crea los pedidos válidos del lote. Las filas con errores se omiten y se devuelven para corregirlas. */
@@ -638,11 +700,30 @@ export function hermesRoutes(app: FastifyInstance): void {
     const b = parse(importBody, req.body);
     const rows = await inspectRows(req.ctx, b.rows);
     // `guide`: el pedido nació confirmado y sale por LogiGho, así que su guía se puede pedir ya. '' si sí; si no, el porqué.
-    const created: { index: number; code: string; id: string; guide: boolean; guideNote: string }[] = [];
+    const created: { index: number; code: string; id: string; guide: boolean; guideNote: string; retried?: boolean }[] = [];
     const skipped: { index: number; customerName: string; errors: string[] }[] = [];
     for (const r of rows) {
       if (!r.ok || !r.order) {
         skipped.push({ index: r.index, customerName: r.customerName, errors: r.errors });
+        continue;
+      }
+      // Pedido que ya existe (Excel de guías que fallaron): se corrige con lo que trae la fila y se le reintenta la guía.
+      if (r.retry) {
+        const edit = editBody.safeParse({ customerName: r.order.customerName, phone: r.order.phone, address: composeAddress(r.order.address, r.order.neighborhood), city: r.order.city, notes: r.order.notes, items: r.order.items, carrier: ['INTERRAPIDISIMO', 'ENVIA', 'TCC', 'SERVIENTREGA'].includes(r.carrier) ? r.carrier : undefined });
+        if (!edit.success) {
+          skipped.push({ index: r.index, customerName: r.customerName, errors: [`Revisa ${edit.error.issues.map((i) => ({ customerName: 'el nombre', phone: 'el teléfono', address: 'la dirección', city: 'la ciudad' })[String(i.path[0])] ?? String(i.path[0])).join(', ')}.`] });
+          continue;
+        }
+        try {
+          await editOrder(req.ctx, r.retry.id, edit.data);
+        } catch (err) {
+          skipped.push({ index: r.index, customerName: r.customerName, errors: [(err as Error).message] });
+          continue;
+        }
+        if (r.document) await db.query(`UPDATE hermes_orders SET customer_document = $2 WHERE id = $1`, [r.retry.id, r.document]);
+        if (r.store) await db.query(`UPDATE hermes_orders SET store_name = $2 WHERE id = $1`, [r.retry.id, r.store]);
+        if (r.operatorId && r.operatorId !== r.retry.operator_id) await db.query(`UPDATE hermes_orders SET operator_id = $2 WHERE id = $1`, [r.retry.id, r.operatorId]);
+        created.push({ index: r.index, code: r.retry.code, id: r.retry.id, guide: r.guide, guideNote: '', retried: true });
         continue;
       }
       // Se vuelve a revisar justo antes de crear: una fila anterior del mismo lote puede haber abierto un pedido para ese teléfono.
@@ -657,7 +738,7 @@ export function hermesRoutes(app: FastifyInstance): void {
       const guideNote = !r.guide ? '' : res.possibleDuplicateOf ? `Posible repetido del pedido ${res.possibleDuplicateOf}: revísalo antes de generar la guía.` : res.customerRisk === 'alto' ? 'Cliente de riesgo: revísalo antes de generar la guía.' : '';
       created.push({ index: r.index, code: res.code, id: res.id, guide: r.guide && !guideNote, guideNote });
     }
-    await auditBy(req.ctx, { action: 'hermes.importacion', entityType: 'empresa', entityId: req.ctx.companyId, summary: `Importó ${created.length} pedidos (${skipped.length} omitidos)`, metadata: { creados: created.length, omitidos: skipped.length } });
+    await auditBy(req.ctx, { action: 'hermes.importacion', entityType: 'empresa', entityId: req.ctx.companyId, summary: `Importó ${created.filter((c) => !c.retried).length} pedidos${created.some((c) => c.retried) ? ` y corrigió ${created.filter((c) => c.retried).length} para reintentar su guía` : ''} (${skipped.length} omitidos)`, metadata: { creados: created.filter((c) => !c.retried).length, corregidos: created.filter((c) => c.retried).length, omitidos: skipped.length } });
     return { created, skipped };
   });
 

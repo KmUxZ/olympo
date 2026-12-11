@@ -338,6 +338,42 @@ check('la transportadora elegida al importar manda en la fila que no trae la suy
   check('y encuentra los ya despachados por la transportadora de su guía', byInter.orders.length > 0 && byInter.orders.some((x) => x.trackingNumber) && byInter.orders.every((x) => /inter/i.test(`${x.carrier} ${x.wantedCarrier}`)) && byEnvia.orders.every((x) => /env/i.test(`${x.carrier} ${x.wantedCarrier}`)), byInter.orders.map((x) => [x.code, x.carrier, x.wantedCarrier, x.trackingNumber]));
   check('los botones del filtro traen las transportadoras de los pedidos despachados', ['ENVIA', 'INTERRAPIDISIMO'].every((c) => byEnvia.filters.carriers.some((x) => x.value === c)), byEnvia.filters.carriers);
 }
+// ───────── Guías que fallaron: descargar el Excel, corregir y volver a importar ─────────
+{
+  r = await call('POST', '/api/hermes/import', sup, { rows: [linea('Gil Treinta', '3005552030', 'TIENDA UNO'), linea('Ana Treintaiuno', '3005552031', 'Tienda Que No Existe')] });
+  const [f30, f31] = r.json.created;
+  next = 'rechazo';
+  r = await guide(f30.id);
+  const r31 = await guide(f31.id);
+  check('dos guías que no salen: una la rechaza la transportadora y la otra no tiene tienda', r.status === 400 && r31.status === 400 && /no coincide/.test(r31.json.error?.message ?? ''), [r.json, r31.json]);
+  const xl = (q, who = sup) => fetch(`${BASE}/api/hermes/guides/failed${q}`, { headers: { cookie: who } });
+  let x = await xl(`?codes=${f30.code},${f31.code}`);
+  const bytes = Buffer.from(await x.arrayBuffer());
+  check('el Excel de guías con error trae esos dos pedidos', x.status === 200 && x.headers.get('x-hermes-count') === '2' && /spreadsheetml/.test(x.headers.get('content-type') ?? '') && bytes.subarray(0, 2).toString() === 'PK' && /guias-con-error/.test(x.headers.get('content-disposition') ?? ''), [x.status, x.headers.get('x-hermes-count')]);
+  x = await xl('');
+  check('sin códigos trae todos los que siguen sin guía por un error, también el que no tenía tienda', x.status === 200 && Number(x.headers.get('x-hermes-count')) >= 2, [x.status, x.headers.get('x-hermes-count')]);
+  check('la vendedora no lo puede descargar', (await xl('', await login('vendedora1'))).status === 403);
+  const fixed = [{ ...linea('Gil Treinta', '3005552030', 'TIENDA UNO'), address: 'Carrera 8 # 10-20', orderCode: f30.code }, { ...linea('Ana Treintaiuno', '3005552031', 'TIENDA DOS'), orderCode: f31.code.toLowerCase() }];
+  r = await call('POST', '/api/hermes/import/preview', sup, { rows: fixed });
+  check('al revisar el archivo corregido reconoce los pedidos que ya existen, sin tomarlos por repetidos', r.status === 200 && r.json.rows.every((x) => x.ok && x.guide === true && !x.warnings.some((w) => /duplicado/.test(w))) && r.json.rows[0].retryCode === f30.code && r.json.rows[1].retryCode === f31.code, r.json.rows);
+  const countBefore = (await call('GET', '/api/hermes/orders?limit=300', adm)).json.orders.length;
+  r = await call('POST', '/api/hermes/import', sup, { rows: fixed });
+  const countAfter = (await call('GET', '/api/hermes/orders?limit=300', adm)).json.orders.length;
+  check('al importarlo corrige esos mismos pedidos y no crea otros', r.status === 200 && r.json.created.length === 2 && r.json.created.every((c) => c.retried && c.guide) && r.json.created[0].id === f30.id && r.json.created[1].id === f31.id && countAfter === countBefore, [r.json, countBefore, countAfter]);
+  d = await get(f30.id);
+  check('el pedido queda con la dirección corregida y sin el error anterior', /Carrera 8 # 10-20/.test(d.order.address) && d.order.status === 'confirmado', d.order.address);
+  check('y el otro con la línea corregida', (await byCode(f31.code)).storeName === 'TIENDA DOS', (await byCode(f31.code)).storeName);
+  r = await guide(f30.id);
+  check('reintentar la guía del corregido: ahora sale', r.status === 200 && r.json.state === 'creada', r.json);
+  r = await guide(f31.id);
+  check('y la del otro sale por la tienda corregida', r.status === 200 && sent.at(-1).body.tiendaId === 502, [r.json, sent.at(-1)?.body?.tiendaId]);
+  r = await call('POST', '/api/hermes/import/preview', sup, { rows: [fixed[0]] });
+  check('un pedido que ya tiene guía no se vuelve a tocar', !r.json.rows[0].ok && /ya tiene la guía/.test(r.json.rows[0].errors.join(' ')), r.json.rows[0]);
+  r = await call('POST', '/api/hermes/import/preview', sup, { rows: [{ ...fixed[0], orderCode: 'H-999999' }] });
+  check('un código que no existe no crea un pedido nuevo: se avisa', !r.json.rows[0].ok && /No existe el pedido H-999999/.test(r.json.rows[0].errors.join(' ')), r.json.rows[0]);
+  x = await xl(`?codes=${f30.code}`);
+  check('los que ya tienen guía no salen en el Excel', x.status === 404, x.status);
+}
 await call('PUT', '/api/hermes/settings', adm, { ...hsBase, confirmationMode: 'obligatoria' });
 
 // ───────── Desconectar ─────────

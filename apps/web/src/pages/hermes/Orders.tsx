@@ -112,6 +112,7 @@ function ManageOrders() {
         </div>
         <input aria-label="Buscar pedido" placeholder="Buscar por nombre, teléfono, pedido o guía" value={search} onChange={(e) => setSearch(e.target.value)} style={{ maxWidth: 320 }} />
         {withLabel.length > 0 && <a className="btn" href={path.replace('/api/hermes/orders?', '/api/hermes/labels?')} target="_blank" rel="noopener noreferrer" title="Abre las etiquetas de todos los pedidos con guía que cumplen los filtros de esta lista, de a 100 por hoja, para imprimirlas con Ctrl+P">Imprimir etiquetas</a>}
+        <a className="btn" href="/api/hermes/guides/failed" download title="Descarga en Excel los pedidos que quedaron sin guía por un error, con su código Hermes. Corrígelos en Excel y vuelve a importarlos en «Importar pedidos» para reintentar las guías, sin crear pedidos repetidos">Guías con error</a>
         {operators.length > 0 && (
           <select aria-label="Operador logístico" value={operator} onChange={(e) => setOperator(e.target.value)} style={{ width: 190 }}>
             <option value="">Todos los operadores</option>
