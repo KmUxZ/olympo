@@ -33,7 +33,7 @@ for (const r of ['placeholder', 'Placeholder.', '"placeholder"', 'test', 'n/a', 
 for (const r of ['El cliente pide hablar con una persona', 'Reclamo: el pedido anterior no le ha llegado', 'Quiere pagar por adelantado con Nequi']) check(`«${r}» sí es un motivo`, realReason(r), r);
 
 // La IA llamó a pasar_a_humano y en el motivo puso que no había que pasarlo: no se pasa.
-for (const r of ['Error: no debía pasarse; se responde al cliente.', 'Llamada por error, no hay que pasar la conversación']) check(`«${r}» no es un motivo`, !realReason(r), r);
+for (const r of ['Error: no debía pasarse; se responde al cliente.', 'Llamada por error, no hay que pasar la conversación', 'NO USAR. Solo placeholder.', 'No aplica, es solo un relleno', 'Sin motivo real, no usar esta llamada']) check(`«${r}» no es un motivo`, !realReason(r), r);
 // Un «n/a» suelto nunca se le manda al cliente.
 check('se quita el «n/a» de la respuesta', dropFiller('n/a\n\nYa te confirmo por aquí 😊') === 'Ya te confirmo por aquí 😊' && dropFiller('n/a') === '' && dropFiller('Listo, talla L') === 'Listo, talla L');
 

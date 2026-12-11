@@ -147,7 +147,7 @@ export function sizesNotSaid(sizes: string[], customerText: string): string[] {
 // Palabras de relleno que a veces pone la IA cuando no tiene un motivo: «placeholder», «test», «n/a»…
 const FILLER = /^(placeholder|place holder|test|testing|prueba|motivo|reason|ninguno|ninguna|nada|none|n\/?a|null|undefined|todo|tbd|pendiente|x+)$/i;
 // La IA a veces llama a pasar_a_humano y en el motivo escribe que no había que pasarlo («Error: no debía pasarse; se responde al cliente»).
-const NOT_A_REASON = /\bno (debia|debe|deberia|habia que|hay que|era necesario|es necesario|se debe|se debia|necesita) pasar|\bse responde al cliente\b|\b(llamada|pase|pasada|llamado) (accidental|por error|equivocad)|\bno (era|es) (un )?motivo\b|\bignorar (esta|este)\b/;
+const NOT_A_REASON = /\bno (debia|debe|deberia|habia que|hay que|era necesario|es necesario|se debe|se debia|necesita) pasar|\bse responde al cliente\b|\b(llamada|pase|pasada|llamado) (accidental|por error|equivocad)|\bno (era|es) (un )?motivo\b|\bignorar (esta|este)\b|\bno usar\b|\bplaceholder\b|\bdummy\b|\bno aplica\b|\b(solo|es) (un |una )?(relleno|ejemplo|prueba)\b|\bsin motivo\b/;
 const plain = (t: string) => t.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 /** Quita de una respuesta las líneas que son solo relleno de la IA («n/a», «null»): eso nunca se le manda a un cliente. */
 export function dropFiller(reply: string): string {
