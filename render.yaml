@@ -2,7 +2,7 @@
 # En Render: New → Blueprint → elegir este repositorio. Render crea los dos y los conecta.
 databases:
   - name: olympo-db
-    plan: basic-256mb
+    plan: basic-1gb
     region: virginia
     postgresMajorVersion: "16"
 
