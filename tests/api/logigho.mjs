@@ -144,7 +144,7 @@ if (link) {
   const todayText = await today.text();
   check('la hoja por filtros trae las etiquetas de los despachados, y se puede dejar solo las de hoy', byFilter.includes(`/api/hermes/orders/${o1.id}/label.jpg`) && !byFilter.includes(noGuide.id) && today.status === 200 && todayText.includes(`/api/hermes/orders/${o1.id}/label.jpg`) && /Ver todas/.test(todayText), [byFilter.slice(0, 300), today.status]);
   // La hoja siguiente empieza justo después de la última etiqueta de la anterior: no repite ni se salta ninguna.
-  const idsIn = (html) => [...html.matchAll(/orders\/([0-9a-f-]{36})\/label\.jpg" data-src/g)].map((m) => m[1]);
+  const idsIn = (html) => [...html.matchAll(/orders\/([0-9a-f-]{36})\/label\.jpg" data-code/g)].map((m) => m[1]);
   const inOrder = idsIn(byFilter);
   const next = await open('/api/hermes/labels?status=despachado&page=2&after=' + inOrder[0], adm);
   const nextIds = next.status === 200 ? idsIn(await next.text()) : [];
@@ -153,6 +153,13 @@ if (link) {
   res = await open(`/api/hermes/orders/${o1.id}/label.jpg`, adm);
   const jpg = Buffer.from(await res.arrayBuffer());
   check('la etiqueta sale como imagen grande para imprimir', res.status === 200 && res.headers.get('content-type') === 'image/jpeg' && jpg[0] === 0xff && jpg[1] === 0xd8 && jpg.length > 20_000 && pdfHits > 0, [res.status, jpg.length, pdfHits]);
+  // La hoja convierte cada etiqueta en el navegador: pide el PDF tal cual y la librería que lo lee.
+  res = await open(`/api/hermes/orders/${o1.id}/label.pdf`, adm);
+  const rawPdf = Buffer.from(await res.arrayBuffer());
+  check('la etiqueta también sale como PDF sin convertir, para armarla en el navegador', res.status === 200 && res.headers.get('content-type') === 'application/pdf' && rawPdf.subarray(0, 1024).includes('%PDF') && sheet.includes(`data-pdf="/api/hermes/orders/${o1.id}/label.pdf"`), [res.status, rawPdf.length]);
+  const lib = await open('/api/hermes/pdfjs/pdf.mjs', adm);
+  const worker = await open('/api/hermes/pdfjs/pdf.worker.mjs', adm);
+  check('la hoja recibe la librería de PDF, y solo esos archivos', lib.status === 200 && /javascript/.test(lib.headers.get('content-type') ?? '') && (await lib.text()).length > 100_000 && worker.status === 200 && (await open('/api/hermes/pdfjs/..%2Fpackage.json', adm)).status === 404 && (await open('/api/hermes/pdfjs/build/pdf.mjs', adm)).status === 404 && (await open('/api/hermes/pdfjs/pdf.mjs')).status === 401 && (await open(`/api/hermes/orders/${o1.id}/label.pdf`)).status === 401, [lib.status, worker.status]);
   await call('POST', `/api/hermes/orders/${noGuide.id}/action`, adm, { action: 'cancelar', reason: 'prueba' });
 }
 

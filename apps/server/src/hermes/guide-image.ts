@@ -203,3 +203,34 @@ export async function labelImage(orderId: string): Promise<{ ok: true; data: Buf
     return { ok: false, retry: !(err as { final?: boolean }).final, error: 'No se pudo bajar o convertir el PDF de la guía.' };
   }
 }
+
+/** El PDF de la etiqueta tal cual lo entrega el operador: la hoja de impresión lo convierte en el navegador de quien imprime. No lanza. */
+export async function labelPdf(orderId: string): Promise<{ ok: true; data: Buffer } | { ok: false; retry: boolean; error: string }> {
+  const pdf = await guidePdfUrl(orderId);
+  if (!pdf.ok) return pdf;
+  try {
+    return { ok: true, data: await download(pdf.url) };
+  } catch (err) {
+    return { ok: false, retry: !(err as { final?: boolean }).final, error: 'No se pudo bajar el PDF de la guía.' };
+  }
+}
+
+const PDFJS_FILES: Record<string, string> = { 'pdf.mjs': 'build/pdf.min.mjs', 'pdf.worker.mjs': 'build/pdf.worker.min.mjs' };
+const pdfjsKept = new Map<string, Buffer>();
+
+/** Un archivo de la librería que lee PDF, para que la hoja de impresión la use en el navegador. `null` si no es uno de los permitidos. */
+export async function pdfjsFile(name: string): Promise<Buffer | null> {
+  const rel = PDFJS_FILES[name] ?? (/^standard_fonts\/[A-Za-z0-9_-]+\.(pfb|ttf)$/.test(name) ? name : null);
+  if (!rel) return null;
+  const kept = pdfjsKept.get(rel);
+  if (kept) return kept;
+  const { readFile } = await import('node:fs/promises');
+  const root = dirname(createRequire(import.meta.url).resolve('pdfjs-dist/package.json'));
+  try {
+    const data = await readFile(join(root, rel));
+    pdfjsKept.set(rel, data);
+    return data;
+  } catch {
+    return null;
+  }
+}
