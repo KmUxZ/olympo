@@ -1,5 +1,5 @@
 // Athena · conversaciones: qué atiende Athena sola, cuáles esperan a una persona y un probador para hacer de cliente.
-import { shrink } from './Catalog';
+import { shrink } from './catalog/media';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Link } from 'react-router-dom';

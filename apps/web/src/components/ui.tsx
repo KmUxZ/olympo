@@ -137,22 +137,29 @@ export function Freshness({ updatedAt, error, staleAfterMs = 45_000 }: { updated
   );
 }
 
-export function Modal({ title, onClose, children, footer, wide }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean }) {
+/** `side`: en vez de un cuadro centrado, una ficha que entra por la derecha y ocupa toda la pantalla en celular. */
+export function Modal({ title, onClose, children, footer, wide, side }: { title: string; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean; side?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
-    ref.current?.querySelector<HTMLElement>('input, select, textarea, button')?.focus();
+    // La ficha lateral deja la lista de atrás quieta: al cerrarla, la página sigue exactamente donde estaba.
+    const y = window.scrollY;
+    const overflow = document.body.style.overflow;
+    if (side) document.body.style.overflow = 'hidden';
+    ref.current?.querySelector<HTMLElement>('input, select, textarea, button')?.focus({ preventScroll: true });
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
     document.addEventListener('keydown', onKey);
     return () => {
       document.removeEventListener('keydown', onKey);
-      previous?.focus();
+      if (side) document.body.style.overflow = overflow;
+      previous?.focus({ preventScroll: true });
+      if (side) window.scrollTo(0, y);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   return (
-    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className={`modal ${wide ? 'wide' : ''}`} role="dialog" aria-modal="true" aria-label={title} ref={ref}>
+    <div className={`overlay ${side ? 'side' : ''}`} onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className={`modal ${wide ? 'wide' : ''} ${side ? 'sheet' : ''}`} role="dialog" aria-modal="true" aria-label={title} ref={ref}>
         <div className="modal-head">
           <h2>{title}</h2>
           <button className="btn ghost" onClick={onClose} aria-label="Cerrar">
@@ -167,7 +174,7 @@ export function Modal({ title, onClose, children, footer, wide }: { title: strin
 }
 
 /** Formulario dentro de un modal: gestiona envío, estado de carga y error. */
-export function FormModal({ title, submitLabel = 'Guardar', onClose, onSubmit, children, wide }: { title: string; submitLabel?: string; onClose: () => void; onSubmit: () => Promise<void>; children: ReactNode; wide?: boolean }) {
+export function FormModal({ title, submitLabel = 'Guardar', onClose, onSubmit, children, wide, side, footerStart }: { title: string; submitLabel?: string; onClose: () => void; onSubmit: () => Promise<void>; children: ReactNode; wide?: boolean; side?: boolean; /** Acción secundaria al inicio del pie, por ejemplo «Quitar». */ footerStart?: ReactNode }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   async function submit(e: FormEvent) {
@@ -182,13 +189,14 @@ export function FormModal({ title, submitLabel = 'Guardar', onClose, onSubmit, c
     }
   }
   return (
-    <Modal title={title} onClose={onClose} wide={wide}>
+    <Modal title={title} onClose={onClose} wide={wide} side={side}>
       <form onSubmit={submit}>
         <div className="modal-body">
           <ErrorNote error={error} />
           {children}
         </div>
         <div className="modal-foot">
+          {footerStart && <span className="modal-foot-start">{footerStart}</span>}
           <button type="button" className="btn" onClick={onClose}>
             Cancelar
           </button>
@@ -232,5 +240,24 @@ export function Timeline({ segments }: { segments: { start: string; end: string;
         ))}
       </div>
     </div>
+  );
+}
+
+/**
+ * Sección plegable con un resumen que se lee estando cerrada.
+ * El contenido se monta la primera vez que se abre (así no se piden datos que nadie mira) y después se conserva,
+ * para no perder lo que se haya escrito al cerrarla.
+ */
+export function Section({ title, summary, badge, defaultOpen = false, id, children }: { title: string; summary?: ReactNode; badge?: ReactNode; defaultOpen?: boolean; id?: string; children: ReactNode }) {
+  const [open, setOpen] = useState(defaultOpen);
+  const [mounted, setMounted] = useState(defaultOpen);
+  return (
+    <details className="card section" id={id} open={open} onToggle={(e) => { const o = (e.currentTarget as HTMLDetailsElement).open; setOpen(o); if (o) setMounted(true); }}>
+      <summary>
+        <span className="section-title"><strong>{title}</strong>{!open && summary && <span className="section-summary">{summary}</span>}</span>
+        {badge}
+      </summary>
+      {mounted && <div className="card-pad stack">{children}</div>}
+    </details>
   );
 }
