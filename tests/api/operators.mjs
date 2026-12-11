@@ -98,4 +98,36 @@ const a = r.json.operators.find((x) => x.id === A);
 check('conteos por operador', a.onTheWay === 2 && a.toDispatch === 0, r.json);
 r = await call('GET', '/api/hermes/panel', sup);
 check('panel por operador', r.json.byOperator?.length === 2 && r.json.byOperator.find((x) => x.name === 'Operador A')?.total === 3, r.json.byOperator);
+
+// PDF de etiquetas de Interrapidísimo: cada página se casa con su pedido por nombre + ciudad + valor, o por código H-.
+{
+  const label = (guide, name, city, value, obs = '') => `Horario el día 8:00 a. m. | FECHA | Admision: 11/12/2026 | GUIA: ${guide} | 900123456 / 000 - TIENDA PRUEBA | BOGOTA\\CUNDINAMARCA\\COL | COD POSTAL: 110111 | ${name} | Calle 10 # 5-20 | apto 201 | ${city}\\VALLE DEL CAUCA\\COL | COD. POSTAL: 760001 | BOLSA: # | OBS: ${obs} | Valor a cobrar: | PAGO EN CASA | $ ${value.toLocaleString('de-DE')}`;
+  const p1 = await order('Fabio Seis Pdf', '3005550061'), p2 = await order('Gloria Siete Pdf', '3005550071'), p3 = await order('Hugo Ocho Pdf', '3005550081');
+  const t1 = await order('Ivan Repetido Pdf', '3005550091'), t2 = await order('Ivan Repetido Pdf', '3005550092');
+  for (const o of [p1, p2, p3, t1, t2]) await confirm(o.id);
+  const total = async (o) => (await get(o.id)).order.total;
+  const pages = [
+    label('240000000061', 'FABIO SEIS PDF', 'CALI', await total(p1)),
+    label('240000000071', 'Gloria Siete', 'CALI', await total(p2)),
+    label('240000000081', 'Otro Nombre Cualquiera', 'CALI', 1000, `Pedido ${p3.code}`),
+    label('240000000091', 'IVAN REPETIDO PDF', 'CALI', await total(t1)),
+    label('240000000099', 'Nadie Existe Aqui', 'CALI', 50000),
+    'una página sin guía',
+  ];
+  check('vendedora no lee el PDF de guías', (await call('POST', '/api/hermes/guides/pdf/match', v1, { pages })).status === 403);
+  r = await call('POST', '/api/hermes/guides/pdf/match', sup, { pages });
+  const m = r.json;
+  const codeOf = (g) => m.rows?.find((x) => x.trackingNumber === g)?.code;
+  check('el PDF se lee: 5 etiquetas de 6 páginas', r.status === 200 && m.labels === 5 && m.pages === 6, m);
+  check('casa por nombre + ciudad + valor, aunque falte un apellido, y por el código H- de las observaciones', codeOf('240000000061') === p1.code && codeOf('240000000071') === p2.code && codeOf('240000000081') === p3.code, m.rows);
+  check('dos pedidos con el mismo nombre, ciudad y valor no se adivinan', !codeOf('240000000091') && m.misses.some((x) => x.guide === '240000000091' && x.candidates.length === 2), m.misses);
+  check('un nombre que no existe queda para revisar a mano', m.misses.some((x) => x.guide === '240000000099' && /Ningún pedido/.test(x.detail)), m.misses);
+  check('cada fila trae el teléfono del pedido para la revisión normal', m.rows.every((x) => /^57?3\d{9}$/.test(x.phone.replace(/\D/g, '')) || x.phone.replace(/\D/g, '').length >= 10), m.rows);
+  const pv = (await call('POST', '/api/hermes/guides/preview', sup, { operatorId: A, rows: m.rows })).json;
+  check('la revisión normal acepta las guías del PDF', pv.valid === 3, pv);
+  r = await call('POST', '/api/hermes/guides', sup, { operatorId: A, rows: m.rows });
+  check('se despachan con su guía de Interrapidísimo', r.json.dispatched?.length === 3 && (await get(p1.id)).order.trackingNumber === '240000000061' && (await get(p3.id)).order.status === 'despachado', r.json);
+  r = await call('POST', '/api/hermes/guides/pdf/match', sup, { pages: [pages[0]] });
+  check('subir el mismo PDF otra vez no repite: dice que la guía ya está puesta', r.json.rows.length === 0 && /ya está puesta/.test(r.json.misses[0]?.detail ?? ''), r.json);
+}
 console.log(f ? `\n${f} FALLARON` : '\nTODO OK');

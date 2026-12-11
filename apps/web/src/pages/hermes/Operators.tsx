@@ -435,6 +435,22 @@ export function LogighoGuidesModal({ orders, operators, onClose, onDone }: { ord
 
 // ───────── Guías en lote ─────────
 type Row = Record<string, string>;
+interface PdfMiss { page: number; guide: string; name: string; city: string; value: number | null; detail: string; candidates: string[] }
+
+/** Texto de cada página de un PDF, con la misma librería que usa la hoja de etiquetas. */
+async function pdfPages(file: File): Promise<string[]> {
+  const url = '/api/hermes/pdfjs/pdf.mjs';
+  const lib = await import(/* @vite-ignore */ url);
+  lib.GlobalWorkerOptions.workerSrc = '/api/hermes/pdfjs/pdf.worker.mjs';
+  const doc = await lib.getDocument({ data: new Uint8Array(await file.arrayBuffer()), verbosity: 0 }).promise;
+  const pages: string[] = [];
+  for (let i = 1; i <= doc.numPages; i++) {
+    const content = await (await doc.getPage(i)).getTextContent();
+    pages.push(content.items.map((x: { str?: string }) => x.str ?? '').join(' | '));
+  }
+  return pages;
+}
+
 interface GuidePreview { index: number; ok: boolean; phone: string; trackingNumber: string; customerName: string; code: string | null; detail: string; carrier: string }
 
 const GUIDE_COLUMNS: Record<string, string[]> = {
@@ -455,6 +471,7 @@ export function GuidesModal({ operators, onClose, onDone }: { operators: Operato
   const [result, setResult] = useState<{ dispatched: { index: number; code: string }[]; skipped: { index: number; phone: string; code: string | null; detail: string }[] } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [pdf, setPdf] = useState<{ labels: number; misses: PdfMiss[]; pageOf: number[] } | null>(null);
   const operator = active.find((op) => op.id === operatorId);
 
   async function review(source = text) {
@@ -476,12 +493,33 @@ export function GuidesModal({ operators, onClose, onDone }: { operators: Operato
   }
   async function loadFile(file: File | undefined) {
     if (!file) return;
+    if (/\.pdf$/i.test(file.name) || file.type === 'application/pdf') return loadPdf(file);
     try {
       const content = await sheetFileText(file);
       setText(content);
       await review(content);
     } catch (err) {
       setError((err as Error).message);
+    }
+  }
+  /** PDF de guías de Interrapidísimo: se lee aquí, el servidor casa cada etiqueta con su pedido y sigue la revisión normal. */
+  async function loadPdf(file: File) {
+    setError(null);
+    if (!operatorId) return setError('Elige primero de qué operador son las guías.');
+    setBusy(true);
+    try {
+      const pages = await pdfPages(file);
+      if (pages.length > 500) throw new Error(`El PDF tiene ${pages.length} páginas; el máximo es 500. Divídelo.`);
+      const found = await api<{ labels: number; rows: (Row & { page: number })[]; misses: PdfMiss[] }>('POST', '/api/hermes/guides/pdf/match', { pages });
+      if (!found.labels) throw new Error('No se encontró ninguna guía en ese PDF. ¿Es el PDF de etiquetas de Interrapidísimo, con texto (no escaneado)?');
+      setPdf({ labels: found.labels, misses: found.misses, pageOf: found.rows.map((r) => r.page) });
+      const clean = found.rows.map(({ page: _p, ...r }) => r as Row);
+      setRows(clean);
+      setPreview(clean.length ? await api('POST', '/api/hermes/guides/preview', { operatorId, rows: clean }) : { total: 0, valid: 0, rows: [] });
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
     }
   }
   async function run() {
@@ -528,12 +566,16 @@ export function GuidesModal({ operators, onClose, onDone }: { operators: Operato
               Pega las filas del archivo de guías o súbelo tal como lo descargas. Hacen falta dos columnas: <strong>Teléfono</strong> del cliente y <strong>Guía</strong>.
               Opcionales: Pedido (el número en el operador) y Transportadora. Cada guía se cruza con el pedido confirmado de ese teléfono.
             </p>
+            <p className="small muted">
+              También sirve el <strong>PDF de etiquetas de Interrapidísimo</strong> tal como lo descargas: Hermes lee cada página y la casa con su pedido
+              confirmado por nombre, ciudad y valor a cobrar (o por el código H-… si lo escribieron en las observaciones de la guía).
+            </p>
             <textarea aria-label="Filas de guías" value={text} onChange={(e) => setText(e.target.value)} placeholder={'Teléfono\tGuía\n3001234567\t240012345678'} className="mono" style={{ minHeight: 170 }} />
             <div className="actions">
               <button className="btn primary" disabled={busy || !text.trim()} onClick={() => void review()}>{busy ? 'Revisando…' : 'Revisar antes de despachar'}</button>
               <label className="btn" style={{ cursor: 'pointer' }}>
                 Elegir archivo
-                <input type="file" accept=".xlsx,.xlsm,.csv,.txt,.tsv,text/csv,text/plain" className="sr-only" onChange={(e) => void loadFile(e.target.files?.[0])} />
+                <input type="file" accept=".xlsx,.xlsm,.csv,.txt,.tsv,.pdf,text/csv,text/plain,application/pdf" className="sr-only" onChange={(e) => void loadFile(e.target.files?.[0])} />
               </label>
               <button className="btn ghost" onClick={template}>Descargar plantilla</button>
             </div>
@@ -543,11 +585,11 @@ export function GuidesModal({ operators, onClose, onDone }: { operators: Operato
           <>
             <div className="row">
               <div className="grow">
-                <strong style={{ fontSize: 'var(--text-lg)' }}>{preview.valid} de {preview.total} guías encontraron su pedido</strong>
+                <strong style={{ fontSize: 'var(--text-lg)' }}>{pdf ? `${preview.valid} de ${pdf.labels} guías del PDF encontraron su pedido` : `${preview.valid} de ${preview.total} guías encontraron su pedido`}</strong>
                 <div className="small muted">Al despachar, cada cliente recibe su número de guía{operator ? ` y el pedido queda con ${operator.name}` : ''}. Las demás filas no cambian nada.</div>
               </div>
               <div className="actions">
-                <button className="btn" disabled={busy} onClick={() => setPreview(null)}>Volver a editar</button>
+                <button className="btn" disabled={busy} onClick={() => { setPreview(null); setPdf(null); }}>Volver a editar</button>
                 <button className="btn primary" disabled={busy || preview.valid === 0} onClick={() => void run()}>{busy ? 'Despachando…' : `Despachar ${preview.valid} pedido(s)`}</button>
               </div>
             </div>
@@ -557,7 +599,7 @@ export function GuidesModal({ operators, onClose, onDone }: { operators: Operato
                 <tbody>
                   {preview.rows.map((r) => (
                     <tr key={r.index}>
-                      <td>{r.index + 1}</td>
+                      <td>{pdf ? `Pág. ${pdf.pageOf[r.index] ?? '—'}` : r.index + 1}</td>
                       <td>{r.phone || '—'}<span className="sub">{r.customerName}</span></td>
                       <td><span className="mono">{r.trackingNumber || '—'}</span><span className="sub">{r.carrier}</span></td>
                       <td>{r.code ?? '—'}</td>
@@ -567,6 +609,24 @@ export function GuidesModal({ operators, onClose, onDone }: { operators: Operato
                 </tbody>
               </table>
             </div>
+            {pdf && pdf.misses.length > 0 && (
+              <>
+                <div className="alert warn" role="status"><strong>{pdf.misses.length} guía(s) del PDF no se despachan:</strong> no se pudo saber con seguridad de qué pedido son. Ponles la guía a mano desde cada pedido.</div>
+                <div className="table-wrap" style={{ maxHeight: '35vh', overflowY: 'auto' }}>
+                  <table>
+                    <thead><tr><th>Página</th><th>Guía</th><th>En la etiqueta</th><th>Por qué</th></tr></thead>
+                    <tbody>{pdf.misses.map((m) => (
+                      <tr key={m.page}>
+                        <td>{m.page}</td>
+                        <td className="mono">{m.guide}</td>
+                        <td>{m.name || '—'}<span className="sub">{m.city}{m.value !== null ? ` · $${m.value.toLocaleString('es-CO')}` : ''}</span></td>
+                        <td style={{ maxWidth: 380 }} className="small">{m.detail}{m.candidates.length > 0 && <div className="muted">Posibles: {m.candidates.join(', ')}</div>}</td>
+                      </tr>
+                    ))}</tbody>
+                  </table>
+                </div>
+              </>
+            )}
           </>
         )}
       </div>
