@@ -16,7 +16,7 @@ const TITLE: Record<Key, string> = { como: 'Cómo responde', pedidos: 'Pedidos y
 /** Qué campos del guardado general pertenecen a cada sección: sirve para avisar qué hay pendiente en las demás. */
 const FIELDS: Record<Key, (keyof S)[]> = {
   como: ['assistantName', 'tone', 'businessAbout', 'extraRules', 'welcomeMessage', 'dataRequest', 'replyWaitSeconds'],
-  pedidos: ['shippingCost', 'shippingCostBogota', 'shippingPolicy', 'paymentPolicy', 'orderDestination', 'formHomeUrl', 'formOfficeUrl', 'formHomeSheetUrl', 'formOfficeSheetUrl', 'formSeller', 'formPage', 'createOrders'],
+  pedidos: ['shippingCost', 'shippingCostBogota', 'noCoverage', 'homeOnly', 'prepayFrom', 'shippingPolicy', 'paymentPolicy', 'orderDestination', 'formHomeUrl', 'formOfficeUrl', 'formHomeSheetUrl', 'formOfficeSheetUrl', 'formSeller', 'formPage', 'createOrders'],
   ia: ['model', 'boostEnabled', 'boostDailyLimit', 'dailyBudgetUsd'],
 };
 const money = (n: number) => `$${n.toLocaleString('es-CO')}`;
@@ -137,7 +137,7 @@ export function AthenaSettings() {
 
         <Section id="pedidos-y-envios" title={TITLE.pedidos}
           badge={pending('pedidos') ?? (badForms.length ? <Badge tone="warn">Formulario con problemas</Badge> : null)}
-          summary={`Envío ${money(f.shippingCost)}${f.shippingCostBogota != null ? ` · en Bogotá ${money(f.shippingCostBogota)}` : ''} · ${!f.createOrders ? 'una persona registra el pedido' : f.orderDestination === 'formulario' ? 'registra en el formulario de Google' : 'crea el pedido en Hermes'}`}>
+          summary={`Envío ${money(f.shippingCost)}${f.shippingCostBogota != null ? ` · en Bogotá ${money(f.shippingCostBogota)}` : ''}${f.prepayFrom ? ` · anticipado desde ${money(f.prepayFrom)}` : ''} · ${!f.createOrders ? 'una persona registra el pedido' : f.orderDestination === 'formulario' ? 'registra en el formulario de Google' : 'crea el pedido en Hermes'}`}>
           {fields(<>
             <div className="subsection">
               <h4>Valor del envío</h4>
@@ -153,6 +153,25 @@ export function AthenaSettings() {
                   </Field>
                 </div>
               </div>
+            </div>
+            <div className="subsection">
+              <h4>Cobertura y pago por adelantado</h4>
+              <p className="small muted" style={{ marginTop: 0 }}>Reglas fijas: Athena no registra una venta que no las cumpla, aunque se le pase en la conversación.</p>
+              <div className="row" style={{ alignItems: 'flex-start' }}>
+                <div className="grow">
+                  <Field label="Lugares sin cobertura" hint="Uno por renglón o separados por comas. Athena le dice al cliente que no enviamos allá y no registra la venta. Se compara el nombre entero: «Ciénaga» no incluye «Ciénaga de Oro».">
+                    <textarea rows={3} maxLength={3000} placeholder="Bahía Solano, Inírida, Barrancominas" value={f.noCoverage ?? ''} onChange={(e) => set('noCoverage', e.target.value)} />
+                  </Field>
+                </div>
+                <div className="grow">
+                  <Field label="Solo a domicilio (sin oficina)" hint="Ahí Athena no registra la venta para recoger en oficina: le pide al cliente la dirección de su casa.">
+                    <textarea rows={3} maxLength={3000} placeholder="Quibdó" value={f.homeOnly ?? ''} onChange={(e) => set('homeOnly', e.target.value)} />
+                  </Field>
+                </div>
+              </div>
+              <Field label="Pago por adelantado desde (opcional)" hint="Si el total con el envío pasa de este valor, Athena no lo registra contraentrega: pasa el chat a una persona para darle los datos del pago. Las compras al por mayor también se pasan. Vacío = todo contraentrega.">
+                <input type="number" min={1000} max={100000000} step={1000} style={{ maxWidth: 200 }} placeholder="Sin tope" value={f.prepayFrom ?? ''} onChange={(e) => set('prepayFrom', e.target.value === '' ? null : Math.max(1000, Math.round(Number(e.target.value) || 0)))} />
+              </Field>
             </div>
             <div className="subsection">
               <h4>Lo que Athena dice de envíos y pagos</h4>

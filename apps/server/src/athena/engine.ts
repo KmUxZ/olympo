@@ -70,6 +70,12 @@ export async function settingsOf(companyId: string) {
     shippingCost: Number(r.shipping_cost ?? 0) || 0,
     /** Envío para Bogotá cuando es distinto. null = el mismo de arriba para todas las ciudades. */
     shippingCostBogota: r.shipping_cost_bogota == null ? null : Number(r.shipping_cost_bogota),
+    /** Lugares a los que no se envía, uno por renglón o separados por comas. */
+    noCoverage: (r.no_coverage as string) ?? '',
+    /** Lugares donde solo se entrega a domicilio: no se recoge en oficina. */
+    homeOnly: (r.home_only as string) ?? '',
+    /** Desde qué total (productos + envío) el pedido se paga por adelantado. null = nunca. */
+    prepayFrom: r.prepay_from == null ? null : Number(r.prepay_from),
     /** Modelo dinámico: en los turnos difíciles responde un modelo más capaz. Tope de turnos al día. */
     boostEnabled: (r.boost_enabled as boolean) ?? false,
     boostDailyLimit: Number(r.boost_daily_limit ?? 50) || 50,
@@ -208,6 +214,7 @@ async function knowledgeOf(companyId: string, lineId: string | null = null): Pro
       assistantName: s.assistantName, companyName: company.name, about: s.businessAbout, tone: s.tone, shipping: s.shippingPolicy, payment: s.paymentPolicy, rules: s.extraRules, lessons: lessons.rows.map((l) => (l.situation ? `${l.situation.replace(/[.:]+$/, '')}: ${l.lesson}` : l.lesson)), dataRequest: s.dataRequest, welcome: s.welcomeMessage,
       canCreateOrders: s.createOrders && (s.orderDestination === 'formulario' ? Boolean(form) : hermes), products: products.rows, faqs: faqs.rows,
       orderMode: s.orderDestination, categories, officePickup: Boolean(form?.officeId), shippingCost: s.shippingCost, shippingCostBogota: s.shippingCostBogota,
+      noCoverage: placesOf(s.noCoverage), homeOnly: placesOf(s.homeOnly), prepayFrom: s.prepayFrom,
     },
   };
 }
@@ -446,7 +453,23 @@ function contactPhone(c: Conversation, d: Draft): string {
 const cop = (n: number) => `$${n.toLocaleString('es-CO')}`;
 const plainName = (s: string) => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
 
-function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: number, form: FormConfig | null, categories: string[], shipping: number, assistantName: string, shippingBogota: number | null = null): Tools {
+/** Reglas fijas de la empresa al registrar una venta (Ajustes → Pedidos y envíos). */
+export interface SaleRules { noCoverage: string[]; homeOnly: string[]; prepayFrom: number | null }
+const saleRules = (k: Knowledge): SaleRules => ({ noCoverage: k.noCoverage ?? [], homeOnly: k.homeOnly ?? [], prepayFrom: k.prepayFrom ?? null });
+/** Una lista de lugares escrita a mano: uno por renglón o separados por comas o punto y coma. */
+export const placesOf = (text: string): string[] => [...new Set((text ?? '').split(/[\n,;]+/).map((x) => x.trim()).filter(Boolean))].slice(0, 300);
+const placeKey = (t: string) => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim().replace(/^puerto /, '');
+/**
+ * El lugar de la lista que es la ciudad (o el departamento) del pedido, o vacío. Compara el nombre entero, sin tildes ni
+ * mayúsculas: «Ciénaga» no atrapa a «Ciénaga de Oro». La ciudad puede venir con su departamento («Quibdó, Chocó», «QUIBDO/CHOCO»).
+ */
+export function placeIn(list: string[], city: string, dept = ''): string {
+  const parts = [...(city ?? '').split(/[/,(]| - /), dept ?? ''].map(placeKey).filter(Boolean);
+  if (!parts.length) return '';
+  return list.find((p) => { const k = placeKey(p); return Boolean(k) && parts.some((x) => x === k || x.replace(/ /g, '') === k.replace(/ /g, '')); }) ?? '';
+}
+
+function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: number, form: FormConfig | null, categories: string[], shipping: number, assistantName: string, shippingBogota: number | null = null, rules: SaleRules = { noCoverage: [], homeOnly: [], prepayFrom: null }): Tools {
   // El envío de este pedido: el de Bogotá si la empresa lo tiene aparte y la ciudad guardada es Bogotá; si no, el general.
   const ship = () => (shippingBogota != null && isBogota(c.draft.ciudad ?? '') ? shippingBogota : shipping);
   // Qué falta depende de a dónde va la venta: el formulario pide otros datos que Hermes.
@@ -456,6 +479,12 @@ function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: n
     if (!c.phone && contactPhone(c, d) === '') left.push('celular de contacto');
     return left;
   };
+  // Reglas fijas de la empresa: no se registran ventas a donde no hay cobertura, ni a oficina donde solo se entrega a domicilio.
+  const noCoverage = (d: Draft) => placeIn(rules.noCoverage, d.ciudad ?? '', d.departamento ?? '');
+  const atOffice = (d: Draft) => d.entrega === 'oficina' || (!d.direccion?.trim() && Boolean(d.oficina?.trim()));
+  const homeOnly = (d: Draft) => (atOffice(d) ? placeIn(rules.homeOnly, d.ciudad ?? '', d.departamento ?? '') : '');
+  const NO_COVERAGE = (place: string) => `No hay cobertura en ${place}: es uno de los lugares a donde la empresa no hace envíos. Díselo al cliente con amabilidad, en un mensaje corto: por ahora no enviamos a ${place}; si tiene una dirección en otra ciudad, con gusto se lo mandamos allá. No le pidas más datos, no registres el pedido y no lo pases a una persona.`;
+  const HOME_ONLY = (place: string) => `En ${place} los envíos llegan solo a domicilio: no se puede recoger en oficina. Pídele al cliente la dirección completa de su casa con el barrio y guárdala con entrega «domicilio». No registres el pedido para oficina.`;
   return {
     async guardar_datos(input) {
       const d: Draft = { ...c.draft };
@@ -475,6 +504,9 @@ function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: n
         else if (rows.length > 1) unknown = ` Ojo: «${input.producto_catalogo.trim().slice(0, 80)}» no es el nombre de un producto del catálogo. Guarda producto_catalogo otra vez con exactamente uno de estos nombres: ${rows.map((p) => p.name).join(' | ')}.`;
       }
       c.draft = d;
+      // Apenas se sabe la ciudad, Athena sabe si hay cobertura: no tiene sentido seguir pidiéndole datos.
+      const earlyNowhere = typeof input.ciudad === 'string' ? noCoverage(d) : '';
+      if (earlyNowhere) unknown += ` ${NO_COVERAGE(earlyNowhere)}`;
       await db.query(`UPDATE athena_conversations SET draft = $2::jsonb, customer_name = CASE WHEN $3 <> '' THEN $3 ELSE customer_name END WHERE id = $1`, [c.id, JSON.stringify(d), d.nombre ?? '']);
       const left = pending(d);
       if (left.length) {
@@ -483,6 +515,10 @@ function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: n
         return `Guardado. Falta o hay que corregir: ${left.join('; ')}.${unknown}`;
       }
       dataTrouble.delete(c.id);
+      const nowhere = noCoverage(d);
+      if (nowhere) return `Guardado, pero no se puede registrar. ${NO_COVERAGE(nowhere)}`;
+      const onlyHome = homeOnly(d);
+      if (onlyHome) return `Guardado, pero no se puede registrar así. ${HOME_ONLY(onlyHome)}`;
       // Con lo indispensable ya se registra: lo menor no se le pregunta al cliente, lo revisa el equipo.
       const review = form ? [] : toReview(d);
       if (review.length) unknown += ` Queda por revisar: ${review.join(' ')} No se lo preguntes al cliente ni se lo menciones: registra el pedido igual, el equipo lo revisa.`;
@@ -530,6 +566,20 @@ function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: n
       const d = c.draft;
       const left = pending(d);
       if (left.length) return `No se puede crear todavía. Falta o hay que corregir: ${left.join('; ')}.`;
+      const nowhere = noCoverage(d);
+      if (nowhere) {
+        const note = 'Athena no registró la venta: no hay cobertura en';
+        if (!(await db.query(`SELECT 1 FROM athena_messages WHERE conversation_id = $1 AND role = 'sistema' AND body LIKE $2 LIMIT 1`, [c.id, `${note}%`])).rows.length) await addMessage(c, 'sistema', `${note} ${nowhere} (está en la lista de Ajustes → Pedidos y envíos).`);
+        return `No se registró. ${NO_COVERAGE(nowhere)}`;
+      }
+      const onlyHome = homeOnly(d);
+      if (onlyHome) return `No se registró. ${HOME_ONLY(onlyHome)}`;
+      // Pedido grande: se paga antes de despachar. Lo toma una persona para darle los datos del pago.
+      const toPay = (d.total ?? 0) + ship();
+      if (rules.prepayFrom && toPay > rules.prepayFrom) {
+        await handoff(c, `Pago por adelantado: el pedido suma ${cop(toPay)} y pasa de ${cop(rules.prepayFrom)}, así que no va contraentrega. Los datos están completos en el chat: darle los datos del pago y registrarlo cuando pague.`);
+        return `No se registró: los pedidos de más de ${cop(rules.prepayFrom)} se pagan por adelantado, antes del envío, y este suma ${cop(toPay)}. La conversación se pasó a una persona del equipo. Dile al cliente, en un mensaje corto, que los pedidos de ese valor se pagan antes de enviarlos y que una persona del equipo le escribe con los datos para pagar. No le mandes el resumen ni le digas que quedó registrado.`;
+      }
       // Pedido con varias tallas distintas: antes de registrar, una sola vez, Athena las repasa contra lo que escribió el cliente.
       const sizes = sizesIn(d.productos ?? '');
       if (!c.is_shadow && sizes.length >= 2 && !sizesChecked.has(c.id)) {
@@ -744,7 +794,7 @@ export function handleInbound(companyId: string, conversationId: string, text: s
       return { answered: false, mode: 'cierre' };
     }
     const { k, model, hermes, form } = await knowledgeOf(companyId, c.line_id);
-    const tools = toolsFor(c, hermes, k.canCreateOrders, priceFloor(k.products), form, k.categories, k.shippingCost, k.assistantName, k.shippingCostBogota ?? null);
+    const tools = toolsFor(c, hermes, k.canCreateOrders, priceFloor(k.products), form, k.categories, k.shippingCost, k.assistantName, k.shippingCostBogota ?? null, saleRules(k));
     try {
       let out;
       if (aiReady()) {
@@ -784,7 +834,7 @@ export function shadowReply(companyId: string, conversationId: string, at: Date)
     if (done.rows.length) return false;
     (c as Conversation & { shadowClock?: { t: number } }).shadowClock = { t: at.getTime() + 1 };
     const { k, model, boost, hermes, form } = await knowledgeOf(companyId, c.line_id);
-    const tools = toolsFor(c, hermes, k.canCreateOrders, priceFloor(k.products), form, k.categories, k.shippingCost, k.assistantName, k.shippingCostBogota ?? null);
+    const tools = toolsFor(c, hermes, k.canCreateOrders, priceFloor(k.products), form, k.categories, k.shippingCost, k.assistantName, k.shippingCostBogota ?? null, saleRules(k));
     // Las sugerencias anteriores de Athena no cuentan como historia: nunca se le enviaron al cliente.
     const history = (await db.query(`SELECT role, body, meta->'photos' AS photos FROM athena_messages WHERE conversation_id = $1 AND role IN ('cliente', 'persona') AND created_at <= $2 ORDER BY created_at, id`, [c.id, at])).rows as Turn[];
     // Como no ve sus sugerencias, hay que decirle que ya saludó: si no, repite la bienvenida en cada mensaje del cliente.
@@ -890,7 +940,7 @@ export function liveReply(companyId: string, conversationId: string, at: Date): 
         return false;
       }
       const { k, model, boost, hermes, form } = await knowledgeOf(companyId, c.line_id);
-      const tools = toolsFor(c, hermes, k.canCreateOrders, priceFloor(k.products), form, k.categories, k.shippingCost, k.assistantName, k.shippingCostBogota ?? null);
+      const tools = toolsFor(c, hermes, k.canCreateOrders, priceFloor(k.products), form, k.categories, k.shippingCost, k.assistantName, k.shippingCostBogota ?? null, saleRules(k));
       const history = (await db.query(`SELECT role, body, meta->'photos' AS photos FROM athena_messages WHERE conversation_id = $1 AND role <> 'sistema' AND created_at >= coalesce($2::timestamptz, '-infinity'::timestamptz) ORDER BY created_at, id`, [c.id, c.live_from])).rows as Turn[];
       // Si el cliente lleva un rato esperando (el barrido por turnos, un chat que se le pasó a Athena), que lo note y se disculpe.
       const late = began - at.getTime() >= LATE_REPLY_MS ? `\nEl cliente escribió hace ${waitedFor(began - at.getTime())} y nadie le había respondido: empieza con una disculpa breve por la demora y sigue con lo que preguntó.` : '';
@@ -1040,7 +1090,7 @@ export function instruct(companyId: string, conversationId: string, instruction:
     try {
       await addMessage(c, 'sistema', `${by} le indicó a Athena: ${instruction}`);
       const { k, model, hermes, form } = await knowledgeOf(companyId, c.line_id);
-      const tools = toolsFor(c, hermes, k.canCreateOrders, priceFloor(k.products), form, k.categories, k.shippingCost, k.assistantName, k.shippingCostBogota ?? null);
+      const tools = toolsFor(c, hermes, k.canCreateOrders, priceFloor(k.products), form, k.categories, k.shippingCost, k.assistantName, k.shippingCostBogota ?? null, saleRules(k));
       const history = (await db.query(`SELECT role, body, meta->'photos' AS photos FROM athena_messages WHERE conversation_id = $1 AND role <> 'sistema' AND created_at >= coalesce($2::timestamptz, '-infinity'::timestamptz) ORDER BY created_at, id`, [c.id, c.live_from])).rows as Turn[];
       if (!history.some((t) => t.role === 'cliente')) return { ok: false, error: 'El cliente todavía no ha escrito en esta conversación.' };
       const state = `Teléfono del cliente: ${c.phone || 'no disponible'}\nDatos guardados: ${JSON.stringify(c.draft)}\n${c.order_code ? `Pedido ya registrado: ${c.order_code}` : 'Aún no hay pedido creado.'}${await adState(c)}\nIndicación del equipo (es una orden interna, no la escribió el cliente): ${instruction}\nCúmplela ahora con lo que ya sabes de la conversación y escríbele al cliente lo que corresponda, sin mencionar que te lo indicaron.`;

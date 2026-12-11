@@ -57,6 +57,8 @@ export const SUITES = [
   { name: 'athena-anuncios-previos', kind: 'api', file: 'athena-anuncios-previos.mjs', what: 'Athena: al conectar una línea lee los anuncios de los últimos 7 días' },
   { name: 'tope-diario', kind: 'directo', file: 'tope-diario.ts', what: 'Athena: el tope de chats por día cuenta desde la medianoche de Colombia' },
   { name: 'barrido-horas', kind: 'directo', file: 'barrido-horas.ts', what: 'Barrido por turnos: a qué hora le toca a cada línea' },
+  { name: 'lugares-sin-cobertura', kind: 'directo', file: 'lugares-sin-cobertura.ts', what: 'Athena: reconoce un lugar sin cobertura en la ciudad del cliente, sin confundir «Ciénaga» con «Ciénaga de Oro»' },
+  { name: 'athena-reglas-venta', kind: 'api', file: 'athena-reglas-venta.mjs', what: 'Athena no registra ventas sin cobertura, a oficina donde es solo domicilio, ni contraentrega desde el tope de pago por adelantado', env: { ANTHROPIC_API_KEY: 'sk-ant-prueba-local', ANTHROPIC_BASE_URL: 'http://127.0.0.1:4200' } },
   { name: 'athena-reglas', kind: 'directo', file: 'athena-reglas.ts', what: 'Athena · frenos sin IA: no pasar un chat por un color y repasar las tallas del pedido' },
   { name: 'pedido-no-se-pasa', kind: 'directo', file: 'pedido-no-se-pasa.ts', what: 'Athena registra el pedido listo en vez de pasarlo a una persona' },
   { name: 'avisos-telegram', kind: 'directo', file: 'avisos-telegram.ts', what: 'Avisos al celular por Telegram: línea caída, IA que no responde y cuando vuelve' },

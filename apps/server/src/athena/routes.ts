@@ -84,6 +84,11 @@ export function athenaRoutes(app: FastifyInstance): void {
         shippingCost: z.number().int().min(0).max(500_000).optional(),
         /** Envío para Bogotá, si es distinto. null = el mismo valor para todas las ciudades. */
         shippingCostBogota: z.number().int().min(0).max(500_000).nullable().optional(),
+        /** Lugares sin cobertura y lugares solo a domicilio: uno por renglón o separados por comas. */
+        noCoverage: z.string().trim().max(3000).optional(),
+        homeOnly: z.string().trim().max(3000).optional(),
+        /** Desde qué total el pedido se paga por adelantado. null = nunca. */
+        prepayFrom: z.number().int().min(1000).max(100_000_000).nullable().optional(),
         model: z.enum(MODELS),
         /** Modelo dinámico: subir a un modelo más capaz en los turnos difíciles, y cuántos turnos al día como máximo. */
         boostEnabled: z.boolean().optional(),
@@ -144,6 +149,8 @@ export function athenaRoutes(app: FastifyInstance): void {
     await db.query(`UPDATE athena_settings SET form_home_sheet_url = $2, form_office_sheet_url = $3 WHERE company_id = $1`, [req.ctx.companyId, sheets.home, sheets.office]);
     await db.query(`UPDATE athena_settings SET boost_enabled = $2, boost_daily_limit = $3, shipping_cost_bogota = $4 WHERE company_id = $1`,
       [req.ctx.companyId, b.boostEnabled ?? prev.boostEnabled, b.boostDailyLimit ?? prev.boostDailyLimit, b.shippingCostBogota === undefined ? prev.shippingCostBogota : b.shippingCostBogota]);
+    await db.query(`UPDATE athena_settings SET no_coverage = $2, home_only = $3, prepay_from = $4 WHERE company_id = $1`,
+      [req.ctx.companyId, b.noCoverage ?? prev.noCoverage, b.homeOnly ?? prev.homeOnly, b.prepayFrom === undefined ? prev.prepayFrom : b.prepayFrom]);
     shadow.forgetReplyWait();
     await auditBy(req.ctx, { action: 'athena.ajustes', entityType: 'empresa', entityId: req.ctx.companyId, summary: `Cambió los ajustes de Athena (las ventas van a ${dest === 'formulario' ? 'el formulario de Google' : 'Hermes'})` });
     return { ok: true };
