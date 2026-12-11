@@ -43,5 +43,13 @@ check('CSV con punto y coma y comillas', p.rows[0].address === 'Calle 1 # 2-3; c
 p = parseSheet(['NOMBRE\tTELEFONO\tDIRECCION\tCIUDAD\tID STOCK 1\tCANTIDAD STOCK 1\tPRECIO POR UNIDAD STOCK 1', 'Ana\t3001112233\tCalle 1 # 2-3\tCali\t55\t2\t40000'].join('\n'));
 check('la plantilla de Hoko sigue sumando cantidad × precio, y sus pedidos salen por Hoko', p.rows[0].total === '80000' && p.platform === 'hoko' && p.rows[0].platform === 'hoko', p.rows);
 
+{
+  // El Excel de guías con error, tal como lo descarga Hermes y se vuelve a subir.
+  const head = ['Código Hermes', 'Nombre', 'Teléfono', 'Dirección', 'Barrio', 'Ciudad', 'Productos', 'Valor', 'Pago', 'Indicaciones', 'Vendedora', 'Referencia', 'Cédula', 'Operador', 'Línea', 'Transportadora', 'Error de la guía'].join(T);
+  const row = ['H-000031', 'Ana Prueba', '3005552031', 'Carrera 7 # 12-34', '', 'Pereira', '1 camiseta', '60000', 'Contraentrega', '', '', '', '', 'LogiGho', 'TIENDA DOS', 'Envía', 'La transportadora no aceptó la dirección'].join(T);
+  const g = parseSheet(`${head}\n${row}`);
+  check('el Excel de guías con error se lee con su código Hermes, y la columna del error no estorba', g.rows.length === 1 && g.rows[0].orderCode === 'H-000031' && g.rows[0].products === '1 camiseta' && g.rows[0].store === 'TIENDA DOS' && g.rows[0].carrier === 'Envía' && !JSON.stringify(g.rows[0]).includes('no aceptó'), g.rows);
+}
+
 console.log(f ? `\n${f} FALLARON` : '\nTODO OK');
 process.exit(f ? 1 : 0);

@@ -21,6 +21,8 @@ export const COLUMNS: Record<string, string[]> = {
   operator: ['operador', 'operador logistico', 'plataforma', 'sale por'],
   store: ['linea', 'tienda', 'linea de venta', 'tienda logigho'],
   carrier: ['transportadora mayor efectividad', 'transportadora', 'transportadora sugerida'],
+  // Código Hermes de un pedido que ya existe: viene en el Excel de guías que fallaron, para corregirlo y reintentar la guía.
+  orderCode: ['codigo hermes', 'pedido hermes', 'codigo del pedido', 'codigo pedido hermes'],
   _unitPrice: ['precio', 'precio unitario', 'precio por unidad', 'valor unitario'],
   _qty: ['cantidad', 'unidades'],
   _addressExtra: ['complementos', 'complemento', 'complemento direccion', 'complemento de direccion'],

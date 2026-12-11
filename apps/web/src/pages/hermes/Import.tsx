@@ -6,8 +6,8 @@ import { Badge, ErrorNote, Modal } from '../../components/ui';
 import { parseSheet, type Row } from './sheet';
 export { parseColumns, parseSheet } from './sheet';
 
-interface PreviewRow { index: number; ok: boolean; errors: string[]; warnings: string[]; customerName: string; phone: string; city: string; address: string; operatorName?: string; storeName?: string; carrierName?: string; guide?: boolean }
-interface ImportResult { created: { index: number; code: string; id?: string; guide?: boolean; guideNote?: string }[]; skipped: { index: number; customerName: string; errors: string[] }[] }
+interface PreviewRow { index: number; ok: boolean; errors: string[]; warnings: string[]; customerName: string; phone: string; city: string; address: string; operatorName?: string; storeName?: string; carrierName?: string; guide?: boolean; retryCode?: string }
+interface ImportResult { created: { index: number; code: string; id?: string; guide?: boolean; guideNote?: string; retried?: boolean }[]; skipped: { index: number; customerName: string; errors: string[] }[] }
 
 // El servidor recibe hasta 300 filas por llamada; los archivos grandes se mandan por partes.
 const MAX_ROWS = 1000;
@@ -33,6 +33,10 @@ export function ImportModal({ onClose, onImported }: { onClose: () => void; onIm
   const showRoute = ready.some((r) => r.storeName || r.carrierName);
   const guideCount = ready.filter((r) => r.guide).length;
   const noCarrier = ready.filter((r) => r.guide && !r.carrierName).length;
+  // Filas del Excel de guías que fallaron: corrigen un pedido que ya existe en vez de crear otro.
+  const retryCount = ready.filter((r) => r.retryCode).length;
+  const newCount = ready.length - retryCount;
+  const failedCodes = Object.entries(guides).filter(([, g]) => !g.ok).map(([code]) => code);
   const tally = (pick: (r: PreviewRow) => string, empty: string): [string, number][] => {
     const m = new Map<string, number>();
     for (const r of ready) { const k = pick(r) || empty; m.set(k, (m.get(k) ?? 0) + 1); }
@@ -131,7 +135,9 @@ export function ImportModal({ onClose, onImported }: { onClose: () => void; onIm
         {result ? (
           <>
             <div className={`alert ${result.created.length ? 'ok' : 'warn'}`} role="status">
-              <strong>{result.created.length.toLocaleString('es-CO')} pedido(s) creados.</strong> {result.created.length > 0 && 'Hermes ya le pidió la confirmación a cada cliente.'}
+              {result.created.some((c) => !c.retried) && <><strong>{result.created.filter((c) => !c.retried).length.toLocaleString('es-CO')} pedido(s) creados.</strong> Hermes ya le pidió la confirmación a cada cliente. </>}
+              {result.created.some((c) => c.retried) && <strong>{result.created.filter((c) => c.retried).length.toLocaleString('es-CO')} pedido(s) corregidos para reintentar su guía. </strong>}
+              {!result.created.length && <strong>No se creó ni se corrigió ningún pedido.</strong>}
               {result.skipped.length > 0 && ` ${result.skipped.length} fila(s) se omitieron.`}
             </div>
             {result.skipped.length > 0 && (
@@ -144,7 +150,7 @@ export function ImportModal({ onClose, onImported }: { onClose: () => void; onIm
               <>
                 <div className="small" role="status">
                   <strong>Guías de LogiGho:</strong> {busy ? progress || 'Generando…' : `${Object.values(guides).filter((g) => g.ok).length} pedida(s)${Object.values(guides).some((g) => !g.ok) ? `, ${Object.values(guides).filter((g) => !g.ok).length} sin crear` : ''}.`}
-                  {!busy && ' Las que no se crearon se generan en Pedidos, después de corregir lo que dice cada una.'}
+                  {!busy && failedCodes.length > 0 && <> Las que no se crearon: <a href={`/api/hermes/guides/failed?codes=${encodeURIComponent(failedCodes.join(','))}`} download><strong>descárgalas en Excel ({failedCodes.length.toLocaleString('es-CO')})</strong></a>, corrige lo que dice la columna «Error de la guía» y vuelve a importar ese mismo archivo para reintentarlas.</>}
                   {!busy && (() => {
                     // De a 100 por hoja: un lote grande trae varios enlaces, uno por cada tanda.
                     const ready = result.created.filter((c) => c.id && guides[c.code]?.ok);
@@ -188,19 +194,22 @@ export function ImportModal({ onClose, onImported }: { onClose: () => void; onIm
                 <input type="file" accept=".xlsx,.xlsm,.xls,.csv,.txt,.tsv,text/csv,text/plain" className="sr-only" onChange={(e) => void loadFile(e.target.files?.[0])} />
               </label>
               <a className="btn ghost" href="/api/hermes/import/template" download>Descargar plantilla (Excel)</a>
+              <a className="btn ghost" href="/api/hermes/guides/failed" download>Guías con error (Excel)</a>
             </div>
+            <p className="xs muted">¿Guías que no se crearon? Descarga «Guías con error», corrige en Excel lo que dice la última columna y súbelo aquí sin quitar la columna «Código Hermes»: Hermes corrige esos mismos pedidos y reintenta la guía, sin crear pedidos repetidos.</p>
             <p className="xs muted">Nada se crea todavía: primero verás qué filas están listas y cuáles tienen problemas. Hasta 1.000 filas por vez.</p>
           </>
         ) : (
           <>
             <div className="row">
               <div className="grow">
-                <strong style={{ fontSize: 'var(--text-lg)' }}>{preview.valid} de {preview.total} filas listas para crear</strong>
+                <strong style={{ fontSize: 'var(--text-lg)' }}>{preview.valid} de {preview.total} filas listas{retryCount ? '' : ' para crear'}</strong>
+                {retryCount > 0 && <div className="small"><strong>{retryCount.toLocaleString('es-CO')} corrigen pedidos que ya existen</strong> (traen su código Hermes) y se les reintenta la guía{newCount ? `; ${newCount.toLocaleString('es-CO')} son pedidos nuevos` : ''}.</div>}
                 <div className="small muted">Las que tienen problemas no se crearán; puedes corregirlas en tu hoja y volver a importarlas.</div>
               </div>
               <div className="actions">
                 <button className="btn" disabled={busy} onClick={() => setPreview(null)}>Volver a editar</button>
-                <button className="btn primary" disabled={busy || preview.valid === 0} onClick={() => void run()}>{busy ? progress || 'Creando…' : `Crear ${preview.valid.toLocaleString('es-CO')} pedido(s)${withGuides && guideCount ? ` y generar ${guideCount.toLocaleString('es-CO')} guía(s)` : ''}`}</button>
+                <button className="btn primary" disabled={busy || preview.valid === 0} onClick={() => void run()}>{busy ? progress || 'Creando…' : `${[newCount ? `Crear ${newCount.toLocaleString('es-CO')} pedido(s)` : '', retryCount ? `${newCount ? 'corregir' : 'Corregir'} ${retryCount.toLocaleString('es-CO')}` : ''].filter(Boolean).join(' y ')}${withGuides && guideCount ? ` y generar ${guideCount.toLocaleString('es-CO')} guía(s)` : ''}`}</button>
               </div>
             </div>
             {groups.length > 0 && (
@@ -249,7 +258,7 @@ export function ImportModal({ onClose, onImported }: { onClose: () => void; onIm
                       <td>{r.customerName || '—'}<span className="sub">{r.phone}</span></td>
                       <td style={{ maxWidth: 260 }}>{r.address || '—'}<span className="sub">{r.city}{!showRoute && r.operatorName ? ` · sale por ${r.operatorName}` : ''}</span></td>
                       {showRoute && <td style={{ maxWidth: 200 }}>{r.carrierName ? <strong>{r.carrierName}</strong> : <span className="muted">La del operador</span>}<span className="sub">{[r.storeName, r.operatorName].filter(Boolean).join(' · ') || 'Sin operador'}</span></td>}
-                      <td>{r.ok ? (r.warnings.length ? <Badge tone="warn">Lista, con avisos</Badge> : <Badge tone="ok">Lista</Badge>) : <Badge tone="danger">No se puede crear</Badge>}</td>
+                      <td>{r.ok ? (r.warnings.length ? <Badge tone="warn">Lista, con avisos</Badge> : <Badge tone="ok">Lista</Badge>) : <Badge tone="danger">No se puede crear</Badge>}{r.retryCode && <span className="sub">Corrige {r.retryCode}</span>}</td>
                       <td style={{ maxWidth: 380 }}>
                         {r.errors.map((e, i) => <div key={`e${i}`} style={{ color: 'var(--color-danger)' }}>{e}</div>)}
                         {r.warnings.map((w, i) => <div key={`w${i}`} className="muted">{w}</div>)}

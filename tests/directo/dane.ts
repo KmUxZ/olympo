@@ -16,5 +16,25 @@ check('corregimiento repetido en el departamento: no se adivina', daneCode('BUEN
 check('lugar que no existe', daneCode('Villa Inventada/Tolima'), null);
 check('nombre que el DANE escribe pegado: «DON MATIAS/ANTIOQUIA» es Donmatías', daneCode('DON MATIAS/ANTIOQUIA'), '05237000');
 check('y escrito con tilde y sin departamento', daneCode('Don Matías'), '05237000');
+check('nombre recortado en la lista del equipo: «SAN PEDRO DE LOS MIL/ANTIOQUIA» es San Pedro de los Milagros', daneCode('SAN PEDRO DE LOS MIL/ANTIOQUIA'), '05664000');
+check('apodo del municipio: «ARMENIA MANTEQUILLA/ANTIOQUIA» es Armenia, Antioquia', daneCode('ARMENIA MANTEQUILLA/ANTIOQUIA'), '05059000');
+check('y sin el departamento también, por el apodo', daneCode('Armenia Mantequilla'), '05059000');
+check('Armenia sola con Quindío sigue siendo la de Quindío', daneCode('ARMENIA/QUINDIO'), '63001000');
+check('una palabra suelta recortada no se adivina', daneCode('SAN/ANTIOQUIA'), null);
+check('«BOLIVAR/CAUCA» es Bolívar, Cauca: Cauca no se confunde con Valle del Cauca', daneCode('BOLIVAR/CAUCA'), '19100000');
+check('y Bolívar, Valle sigue siendo el del Valle', daneCode('BOLIVAR/VALLE'), '76100000');
+check('el nombre con guion del DANE se reconoce aunque la primera parte exista en otros lados', daneCode('NARANJAL - LAS FONDAS/ANTIOQUIA') !== null, true);
+check('un corregimiento de Cauca no se confunde con uno de Valle del Cauca', daneCode('LA HONDA/CAUCA') !== null && daneCode('LA HONDA/CAUCA')!.startsWith('19'), true);
+check('«SAN ANDRES SOTAVENTO» es San Andrés de Sotavento', daneCode('SAN ANDRES SOTAVENTO/CORDOBA')?.slice(0, 5), '23670');
+check('«CHIBOLO» es Chivolo', daneCode('CHIBOLO/MAGDALENA')?.slice(0, 5), '47170');
+check('el municipio entre paréntesis desempata: «EL BORDO (PATIA)/CAUCA» va a Patía', daneCode('EL BORDO (PATIA)/CAUCA')?.slice(0, 5), '19532');
+check('el municipio al final en vez del departamento: «NARANJAL/ROLDANILLO»', daneCode('NARANJAL/ROLDANILLO')?.slice(0, 5), '76622');
+{
+  const { daneOptions } = await import('../../apps/server/src/hermes/dane.ts');
+  const o = daneOptions('EL PORVENIR/ANTIOQUIA');
+  check('un corregimiento repetido en el departamento da sus opciones con el municipio', o.length > 1 && o.every((x: string) => /^EL PORVENIR\/.+\/ANTIOQUIA$/.test(x)), true);
+  check('y cada opción sí se reconoce al escribirla', o.length > 0 && o.every((x: string) => daneCode(x) !== null), true);
+  check('una ciudad clara no da opciones', daneOptions('MEDELLIN/ANTIOQUIA').length === 0, true);
+}
 console.log(f ? `\n${f} FALLOS` : '\nTODO OK');
 process.exit(f ? 1 : 0);
