@@ -248,30 +248,65 @@ export function operatorRoutes(app: FastifyInstance): void {
    */
   app.post('/api/hermes/guides/pdf/match', guard('admin', 'supervisor'), async (req) => {
     const b = parse(z.object({ pages: z.array(z.string().max(40_000)).min(1).max(500) }), req.body);
-    const { rows: open } = await db.query<OpenOrder>(
-      `SELECT id, code, customer_name, city, total, phone FROM hermes_orders WHERE company_id = $1 AND status = 'confirmado' AND tracking_number = ''`,
-      [req.ctx.companyId],
+    return pdfMatch(req.ctx.companyId, b.pages);
+  });
+
+  /** Aplica el PDF: despacha los confirmados sin guía y les pone la guía real a los que Hoko despachó con «HK…». Avisa a cada cliente. */
+  app.post('/api/hermes/guides/pdf', guard('admin', 'supervisor'), async (req) => {
+    const b = parse(z.object({ operatorId: z.uuid(), pages: z.array(z.string().max(40_000)).min(1).max(500) }), req.body);
+    const operator = await operatorOf(req.ctx.companyId, b.operatorId);
+    const found = await pdfMatch(req.ctx.companyId, b.pages);
+    const dispatched: { index: number; code: string }[] = [];
+    const skipped: { index: number; phone: string; code: string | null; detail: string }[] = [];
+    for (const [index, r] of found.rows.entries()) {
+      // Se vuelve a leer el pedido: pudo cambiar desde la revisión.
+      const o = await bot.getOrder(req.ctx.companyId, r.orderId);
+      if (o && r.replace && !bot.FINAL_STATUSES.includes(o.status) && /^HK/i.test(o.tracking_number)) {
+        await bot.replaceGuide(o, { carrier: 'Interrapidísimo', trackingNumber: r.trackingNumber }, req.ctx.name);
+      } else if (o && !r.replace && o.status === 'confirmado' && !o.tracking_number) {
+        await db.query(`UPDATE hermes_orders SET operator_id = $2 WHERE id = $1`, [o.id, operator.id]);
+        await bot.dispatch(o, { carrier: 'Interrapidísimo', trackingNumber: r.trackingNumber, trackingUrl: '' }, req.ctx.name);
+      } else {
+        skipped.push({ index, phone: r.phone, code: r.code, detail: 'El pedido cambió mientras se revisaba.' });
+        continue;
+      }
+      dispatched.push({ index, code: r.code });
+    }
+    await auditBy(req.ctx, {
+      action: 'hermes.guias_pdf', entityType: 'operador', entityId: operator.id,
+      summary: `Subió el PDF de guías de Interrapidísimo: ${dispatched.length} pedidos con guía (${found.misses.length} sin casar)`, metadata: { conGuia: dispatched.length, sinCasar: found.misses.length },
+    });
+    return { dispatched, skipped };
+  });
+
+  async function pdfMatch(companyId: string, pages: string[]) {
+    // Confirmados sin guía, y despachados por Hoko que solo tienen su referencia «HK…» en vez de la guía de la transportadora.
+    const { rows: open } = await db.query<OpenOrder & { tracking_number: string }>(
+      `SELECT id, code, customer_name, city, total, phone, tracking_number FROM hermes_orders
+        WHERE company_id = $1 AND ((status = 'confirmado' AND tracking_number = '') OR (status NOT IN ('entregado', 'devuelto', 'cancelado') AND tracking_number ILIKE 'HK%'))`,
+      [companyId],
     );
-    const labels = b.pages.map((text, i) => parseInterLabel(text, i + 1)).filter((l): l is NonNullable<typeof l> => Boolean(l));
+    const labels = pages.map((text, i) => parseInterLabel(text, i + 1)).filter((l): l is NonNullable<typeof l> => Boolean(l));
     const guides = labels.map((l) => l.guide);
     const { rows: taken } = guides.length
-      ? await db.query<{ code: string; tracking_number: string }>(`SELECT code, tracking_number FROM hermes_orders WHERE company_id = $1 AND tracking_number = ANY($2::text[])`, [req.ctx.companyId, guides])
+      ? await db.query<{ code: string; tracking_number: string }>(`SELECT code, tracking_number FROM hermes_orders WHERE company_id = $1 AND tracking_number = ANY($2::text[])`, [companyId, guides])
       : { rows: [] };
     const used = new Map<string, number>();
-    const rows: { page: number; phone: string; trackingNumber: string; customerName: string; operatorRef: string; carrier: string; code: string; how: string }[] = [];
+    const rows: { page: number; orderId: string; replace: boolean; previous: string; phone: string; trackingNumber: string; customerName: string; operatorRef: string; carrier: string; code: string; how: string }[] = [];
     const misses: { page: number; guide: string; name: string; city: string; value: number | null; detail: string; candidates: string[] }[] = [];
     for (const l of labels) {
       const miss = (detail: string, candidates: string[] = []) => misses.push({ page: l.page, guide: l.guide, name: l.name, city: l.city, value: l.value, detail, candidates });
       const already = taken.find((t) => t.tracking_number === l.guide);
       if (already) { miss(`Esa guía ya está puesta en ${already.code}.`); continue; }
       const m = matchLabel(l, open);
-      if (!m.order) { miss(m.detail, m.candidates); continue; }
+      if (!m.order) { miss(m.detail.replace('Ningún pedido confirmado sin guía tiene ese nombre.', 'Ningún pedido pendiente de guía (o despachado por Hoko con «HK…») tiene ese nombre.'), m.candidates); continue; }
       if (used.has(m.order.id)) { miss(`Casa con ${m.order.code}, que ya tomó la guía de la página ${used.get(m.order.id)}: revísalas a mano.`, [m.order.code]); continue; }
       used.set(m.order.id, l.page);
-      rows.push({ page: l.page, phone: m.order.phone, trackingNumber: l.guide, customerName: m.order.customer_name, operatorRef: '', carrier: 'Interrapidísimo', code: m.order.code, how: m.how });
+      const previous = (m.order as OpenOrder & { tracking_number: string }).tracking_number ?? '';
+      rows.push({ page: l.page, orderId: m.order.id, replace: Boolean(previous), previous, phone: m.order.phone, trackingNumber: l.guide, customerName: m.order.customer_name, operatorRef: '', carrier: 'Interrapidísimo', code: m.order.code, how: m.how });
     }
-    return { pages: b.pages.length, labels: labels.length, rows, misses };
-  });
+    return { pages: pages.length, labels: labels.length, rows, misses };
+  }
 
   /** Despacha los pedidos de las filas válidas: guarda operador y guía, y el bot le avisa al cliente. */
   app.post('/api/hermes/guides', guard('admin', 'supervisor'), async (req) => {

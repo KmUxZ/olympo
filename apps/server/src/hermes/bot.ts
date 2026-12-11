@@ -613,6 +613,23 @@ export async function guideLink(o: Order): Promise<string> {
 export async function dispatch(o: Order, data: { carrier: string; trackingNumber: string; trackingUrl: string }, actor: string): Promise<void> {
   await patch(o, { status: 'despachado', awaiting: null, carrier: data.carrier, tracking_number: data.trackingNumber, tracking_url: data.trackingUrl, dispatched_at: new Date().toISOString() });
   await logEvent(o, 'despachado', `${data.carrier} · guía ${data.trackingNumber}`, actor);
+  await sendGuide(o);
+}
+
+/**
+ * Cambia el número de guía de un pedido ya despachado (Hoko solo entrega su referencia «HK…»; la guía real de la
+ * transportadora llega después en el PDF de etiquetas) y le manda al cliente la guía nueva para que pueda rastrear.
+ * No cambia el estado del pedido.
+ */
+export async function replaceGuide(o: Order, data: { carrier: string; trackingNumber: string }, actor: string): Promise<void> {
+  const before = o.tracking_number;
+  await patch(o, { carrier: data.carrier, tracking_number: data.trackingNumber, tracking_url: '' });
+  await logEvent(o, 'guia_cambiada', `${data.carrier} · guía ${data.trackingNumber}${before ? ` (antes ${before})` : ''}`, actor);
+  await sendGuide(o);
+}
+
+/** Le manda al cliente su número de guía: como foto si escribió hace poco, si no con la plantilla de la guía. */
+async function sendGuide(o: Order): Promise<void> {
   const link = await guideLink(o);
   const ch = await channelOf(o.company_id);
   // Si el cliente escribió hace poco, la guía le llega como foto en el chat en vez del enlace. HERMES_GUIDE_PHOTO=0 lo apaga.

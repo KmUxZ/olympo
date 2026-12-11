@@ -471,7 +471,7 @@ export function GuidesModal({ operators, onClose, onDone }: { operators: Operato
   const [result, setResult] = useState<{ dispatched: { index: number; code: string }[]; skipped: { index: number; phone: string; code: string | null; detail: string }[] } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [pdf, setPdf] = useState<{ labels: number; misses: PdfMiss[]; pageOf: number[] } | null>(null);
+  const [pdf, setPdf] = useState<{ labels: number; misses: PdfMiss[]; pageOf: number[]; pages: string[]; replacing: number } | null>(null);
   const operator = active.find((op) => op.id === operatorId);
 
   async function review(source = text) {
@@ -510,12 +510,15 @@ export function GuidesModal({ operators, onClose, onDone }: { operators: Operato
     try {
       const pages = await pdfPages(file);
       if (pages.length > 500) throw new Error(`El PDF tiene ${pages.length} páginas; el máximo es 500. Divídelo.`);
-      const found = await api<{ labels: number; rows: (Row & { page: number })[]; misses: PdfMiss[] }>('POST', '/api/hermes/guides/pdf/match', { pages });
+      type PdfRow = { page: number; phone: string; trackingNumber: string; customerName: string; code: string; how: string; replace: boolean; previous: string };
+      const found = await api<{ labels: number; rows: PdfRow[]; misses: PdfMiss[] }>('POST', '/api/hermes/guides/pdf/match', { pages });
       if (!found.labels) throw new Error('No se encontró ninguna guía en ese PDF. ¿Es el PDF de etiquetas de Interrapidísimo, con texto (no escaneado)?');
-      setPdf({ labels: found.labels, misses: found.misses, pageOf: found.rows.map((r) => r.page) });
-      const clean = found.rows.map(({ page: _p, ...r }) => r as Row);
-      setRows(clean);
-      setPreview(clean.length ? await api('POST', '/api/hermes/guides/preview', { operatorId, rows: clean }) : { total: 0, valid: 0, rows: [] });
+      setPdf({ labels: found.labels, misses: found.misses, pageOf: found.rows.map((r) => r.page), pages, replacing: found.rows.filter((r) => r.replace).length });
+      // La revisión sale del propio casado: los despachados por Hoko con «HK…» no pasan por la revisión de guías nuevas.
+      setPreview({
+        total: found.rows.length, valid: found.rows.length,
+        rows: found.rows.map((r, index) => ({ index, ok: true, phone: r.phone, trackingNumber: r.trackingNumber, customerName: r.customerName, code: r.code, carrier: 'Interrapidísimo', detail: r.replace ? `Cambia ${r.previous} por la guía de Inter (por ${r.how})` : `Se despacha (por ${r.how})` })),
+      });
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -526,7 +529,7 @@ export function GuidesModal({ operators, onClose, onDone }: { operators: Operato
     setBusy(true);
     setError(null);
     try {
-      setResult(await api('POST', '/api/hermes/guides', { operatorId, rows }));
+      setResult(pdf ? await api('POST', '/api/hermes/guides/pdf', { operatorId, pages: pdf.pages }) : await api('POST', '/api/hermes/guides', { operatorId, rows }));
       onDone();
     } catch (err) {
       setError((err as Error).message);
@@ -586,11 +589,11 @@ export function GuidesModal({ operators, onClose, onDone }: { operators: Operato
             <div className="row">
               <div className="grow">
                 <strong style={{ fontSize: 'var(--text-lg)' }}>{pdf ? `${preview.valid} de ${pdf.labels} guías del PDF encontraron su pedido` : `${preview.valid} de ${preview.total} guías encontraron su pedido`}</strong>
-                <div className="small muted">Al despachar, cada cliente recibe su número de guía{operator ? ` y el pedido queda con ${operator.name}` : ''}. Las demás filas no cambian nada.</div>
+                <div className="small muted">{pdf ? `Cada cliente recibe su guía de Interrapidísimo para rastrear.${pdf.replacing ? ` ${pdf.replacing} ya estaban despachados por Hoko con «HK…»: solo cambia el número, siguen igual.` : ''}` : `Al despachar, cada cliente recibe su número de guía${operator ? ` y el pedido queda con ${operator.name}` : ''}. Las demás filas no cambian nada.`}</div>
               </div>
               <div className="actions">
                 <button className="btn" disabled={busy} onClick={() => { setPreview(null); setPdf(null); }}>Volver a editar</button>
-                <button className="btn primary" disabled={busy || preview.valid === 0} onClick={() => void run()}>{busy ? 'Despachando…' : `Despachar ${preview.valid} pedido(s)`}</button>
+                <button className="btn primary" disabled={busy || preview.valid === 0} onClick={() => void run()}>{busy ? 'Enviando…' : pdf ? `Poner ${preview.valid} guía(s) y avisar` : `Despachar ${preview.valid} pedido(s)`}</button>
               </div>
             </div>
             <div className="table-wrap" style={{ maxHeight: '50vh', overflowY: 'auto' }}>
@@ -603,7 +606,7 @@ export function GuidesModal({ operators, onClose, onDone }: { operators: Operato
                       <td>{r.phone || '—'}<span className="sub">{r.customerName}</span></td>
                       <td><span className="mono">{r.trackingNumber || '—'}</span><span className="sub">{r.carrier}</span></td>
                       <td>{r.code ?? '—'}</td>
-                      <td style={{ maxWidth: 380 }}>{r.ok ? <Badge tone="ok">Lista</Badge> : <><Badge tone="danger">No se despacha</Badge><div className="small muted">{r.detail}</div></>}</td>
+                      <td style={{ maxWidth: 380 }}>{r.ok ? <><Badge tone="ok">Lista</Badge>{pdf && <div className="small muted">{r.detail}</div>}</> : <><Badge tone="danger">No se despacha</Badge><div className="small muted">{r.detail}</div></>}</td>
                     </tr>
                   ))}
                 </tbody>

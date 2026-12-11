@@ -128,6 +128,19 @@ check('panel por operador', r.json.byOperator?.length === 2 && r.json.byOperator
   r = await call('POST', '/api/hermes/guides', sup, { operatorId: A, rows: m.rows });
   check('se despachan con su guía de Interrapidísimo', r.json.dispatched?.length === 3 && (await get(p1.id)).order.trackingNumber === '240000000061' && (await get(p3.id)).order.status === 'despachado', r.json);
   r = await call('POST', '/api/hermes/guides/pdf/match', sup, { pages: [pages[0]] });
+  // Pedidos que Hoko despachó con su referencia «HK…»: el PDF les pone la guía real de Inter y se le avisa al cliente.
+  const hk = await order('Julia Hoko Pdf', '3005550101');
+  await confirm(hk.id);
+  r = await call('POST', '/api/hermes/guides', sup, { operatorId: B, rows: [{ phone: '3005550101', trackingNumber: 'HK3200000101' }] });
+  check('el pedido queda despachado con la referencia HK de Hoko', (await get(hk.id)).order.trackingNumber === 'HK3200000101', r.json);
+  const hkPage = label('240000000101', 'JULIA HOKO PDF', 'CALI', await total(hk));
+  r = await call('POST', '/api/hermes/guides/pdf/match', sup, { pages: [hkPage] });
+  check('el PDF casa también con un despachado por Hoko con HK, y dice que cambia el número', r.json.rows?.[0]?.code === hk.code && r.json.rows[0].replace === true && r.json.rows[0].previous === 'HK3200000101', r.json);
+  r = await call('POST', '/api/hermes/guides/pdf', sup, { operatorId: A, pages: [hkPage] });
+  const hkAfter = await get(hk.id);
+  check('se cambia la HK por la guía de Inter sin tocar el estado ni el operador, y queda en el historial', r.json.dispatched?.length === 1 && hkAfter.order.trackingNumber === '240000000101' && hkAfter.order.status === 'despachado' && hkAfter.order.operatorId === B && hkAfter.events.some((e) => e.type === 'guia_cambiada' && /antes HK3200000101/.test(e.detail ?? e.description ?? JSON.stringify(e))), [r.json, hkAfter.order.trackingNumber, hkAfter.events.map((e) => e.type)]);
+  check('vendedora no aplica el PDF', (await call('POST', '/api/hermes/guides/pdf', v1, { operatorId: A, pages: [hkPage] })).status === 403);
+  r = await call('POST', '/api/hermes/guides/pdf/match', sup, { pages: [pages[0]] });
   check('subir el mismo PDF otra vez no repite: dice que la guía ya está puesta', r.json.rows.length === 0 && /ya está puesta/.test(r.json.misses[0]?.detail ?? ''), r.json);
 }
 console.log(f ? `\n${f} FALLARON` : '\nTODO OK');
