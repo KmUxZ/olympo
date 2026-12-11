@@ -152,6 +152,7 @@ if (link) {
     const all = await (await open('/api/hermes/labels?status=despachado&day=todos', adm)).text();
     check('las etiquetas salen por día: el de hoy trae las de hoy, ayer no trae las de hoy, y se pueden ver todas', otherDay.status === 404 && sameDay.includes(`/api/hermes/orders/${o1.id}/label.jpg`) && all.includes(`/api/hermes/orders/${o1.id}/label.jpg`) && /Despachadas el día: <strong>hoy \(\d+\)<\/strong>/.test(byFilter), [otherDay.status]);
   }
+  check('al imprimir o guardar en PDF, cada etiqueta lleva su código y su guía como texto que se puede buscar', /\.label span\{position:absolute[^}]*color:rgba\(0,0,0,\.01\)\}/.test(byFilter) && !/\.label span\{display:none\}/.test(byFilter));
   // La hoja siguiente empieza justo después de la última etiqueta de la anterior: no repite ni se salta ninguna.
   const idsIn = (html) => [...html.matchAll(/orders\/([0-9a-f-]{36})\/label\.jpg" data-code/g)].map((m) => m[1]);
   const inOrder = idsIn(byFilter);
