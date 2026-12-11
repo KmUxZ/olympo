@@ -52,5 +52,6 @@ check('nuevo', summarizeHistory({ delivered: 0, returned: 0, cancelled: 0, refus
   check('el apodo del municipio ya no sale como ciudad desconocida', !codes(a).includes('ciudad_desconocida'), a.issues);
   check('una casa sin barrio lo sigue pidiendo', codes(checkAddress('Calle 50 # 49B-26', 'Medellín')).includes('sin_barrio'));
 }
+check('«reclama en Oficina Carrera 3 # 5-56» en Bolívar, Cauca: ni barrio ni ciudad desconocida', !codes(checkAddress('reclama en Oficina CARRERA 3 # 5-56 CENTRO', 'BOLIVAR/CAUCA')).match(/sin_barrio|ciudad_desconocida/), checkAddress('reclama en Oficina CARRERA 3 # 5-56 CENTRO', 'BOLIVAR/CAUCA').issues);
 console.log(f ? `\n${f} FALLOS` : '\nTODO OK');
 process.exit(f ? 1 : 0);

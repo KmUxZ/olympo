@@ -21,5 +21,7 @@ check('apodo del municipio: «ARMENIA MANTEQUILLA/ANTIOQUIA» es Armenia, Antioq
 check('y sin el departamento también, por el apodo', daneCode('Armenia Mantequilla'), '05059000');
 check('Armenia sola con Quindío sigue siendo la de Quindío', daneCode('ARMENIA/QUINDIO'), '63001000');
 check('una palabra suelta recortada no se adivina', daneCode('SAN/ANTIOQUIA'), null);
+check('«BOLIVAR/CAUCA» es Bolívar, Cauca: Cauca no se confunde con Valle del Cauca', daneCode('BOLIVAR/CAUCA'), '19100000');
+check('y Bolívar, Valle sigue siendo el del Valle', daneCode('BOLIVAR/VALLE'), '76100000');
 console.log(f ? `\n${f} FALLOS` : '\nTODO OK');
 process.exit(f ? 1 : 0);

@@ -72,6 +72,8 @@ const BLOCK_RE =/\b(manzana|mza|mz)\b\.?\s*[a-z0-9]+.*\b(casa|cs|lote|lt)\b\.?\s
 const RURAL_RE = /\b(vereda|vda|corregimiento|finca|parcela|km|kil[oó]metro|v[ií]a a|zona rural)\b/i;
 /** Misma regla con la que LogiGho decide que la entrega es en oficina: la dirección empieza por «oficina». */
 const OFFICE_RE = /^\s*oficina\b/i;
+/** «reclama en oficina …», «recoge en la oficina …»: el cliente pasa por la oficina de la transportadora. */
+const PICKUP_RE = /^\s*(?:(?:reclam|recog)\w*\s+(?:en\s+)?(?:la\s+)?)?oficina\b/i;
 const BARRIO_RE =/\b(barrio|brr|br|urbanizaci[oó]n|urb|sector|ciudadela|etapa|conjunto|conj|unidad residencial)\b|b\//i;
 const COMPLEX_RE = /\b(edificio|edif|torre|conjunto|conj|unidad|bloque|bl)\b/i;
 const UNIT_RE = /\b(apartamento|apto|apt|ap|casa|cs|interior|int|local|oficina|of|piso)\b\.?\s*#?\s*[a-z0-9]+/i;
@@ -135,7 +137,7 @@ export function checkAddress(rawAddress: string, rawCity: string): AddressCheck 
     return /^[\p{L}][\p{L}\s.]{2,40}$/u.test(p) && p.split(/\s+/).length <= 5 && !VIA_RE.test(p) && !UNIT_RE.test(p) && !COMPLEX_RE.test(p);
   });
   // Reclamo en oficina con la dirección de la oficina («oficina de Interrapidísimo Cll 50 # 49B-26»): el barrio no hace falta.
-  if (!office && !(OFFICE_RE.test(address) && /inter|r[aá]pid|env[ií]a|servientrega|tcc|coordinadora|transportadora/i.test(address)) && !rural && !BARRIO_RE.test(address) && !looseBarrio) add('sin_barrio', 'Falta el barrio.', 'el barrio');
+  if (!office && !(PICKUP_RE.test(address) && /^\s*(reclam|recog)|inter|r[aá]pid|env[ií]a|servientrega|tcc|coordinadora|transportadora/i.test(address)) && !rural && !BARRIO_RE.test(address) && !looseBarrio) add('sin_barrio', 'Falta el barrio.', 'el barrio');
   if (!office && COMPLEX_RE.test(address) && !UNIT_RE.test(address)) add('sin_unidad', 'Menciona edificio, torre o conjunto pero no el apartamento o la casa.', 'el número de apartamento o casa');
 
   const city = findCity(rawCity);

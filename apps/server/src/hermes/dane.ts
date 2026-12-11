@@ -69,6 +69,9 @@ export function daneCode(rawCity: string, rawDepartment = ''): string | null {
   const pick = (found: Place[]): Place | null => {
     if (found.length === 1) return found[0];
     if (!found.length || !department) return null;
+    // El departamento exacto manda: «CAUCA» no es «VALLE DEL CAUCA», aunque uno contenga al otro.
+    const exact = found.filter((p) => p.department === department);
+    if (exact.length === 1) return exact[0];
     const mine = found.filter((p) => sameDepartment(p.department, department));
     return mine.length === 1 ? mine[0] : null;
   };
