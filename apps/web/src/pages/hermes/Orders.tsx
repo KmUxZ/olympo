@@ -8,7 +8,7 @@ import type { Validation } from './shared';
 import { ImportModal } from './Import';
 import { carrierLabel } from './sheet';
 import { MyOrders } from './MyOrders';
-import { LogighoGuidesModal } from './Operators';
+import { GuidesModal, LogighoGuidesModal } from './Operators';
 import type { OperatorList } from './Operators';
 
 interface Order { id: string; code: string; customerName: string; phone: string; city: string; items: { name: string; qty: number; free?: boolean }[]; total: number; payment: string; status: string; attention: boolean; attentionReason: string; addressCheck: { level: string } | null; customerRisk: string; sellerName: string | null; carrier: string; trackingNumber: string; operatorId: string | null; operatorName: string | null; createdAt: string; address: string; customerDocument?: string; guideState?: string; storeName?: string; wantedCarrier?: string }
@@ -66,6 +66,8 @@ function ManageOrders() {
   const canGuide = (o: Order) => logighoOps.length > 0 && o.status === 'confirmado' && !o.trackingNumber && o.guideState !== 'creando' && o.guideState !== 'incierta' && (!o.operatorId || logighoOps.some((op) => op.id === o.operatorId));
   const guidable = (list.data?.orders ?? []).filter((o) => picked.includes(o.id) && canGuide(o));
   const [guiding, setGuiding] = useState<Order[] | null>(null);
+  // Subir guías hechas por fuera: el PDF de etiquetas de Interrapidísimo o el Excel de un operador.
+  const [uploading, setUploading] = useState(false);
   const toggle = (id: string) => setChosen(chosen.includes(id) ? chosen.filter((x) => x !== id) : [...chosen, id]);
 
   async function assign() {
@@ -113,6 +115,7 @@ function ManageOrders() {
         <input aria-label="Buscar pedido" placeholder="Buscar por nombre, teléfono, pedido o guía" value={search} onChange={(e) => setSearch(e.target.value)} style={{ maxWidth: 320 }} />
         {withLabel.length > 0 && <a className="btn" href={path.replace('/api/hermes/orders?', '/api/hermes/labels?')} target="_blank" rel="noopener noreferrer" title="Abre las etiquetas de todos los pedidos con guía que cumplen los filtros de esta lista, de a 100 por hoja, para imprimirlas con Ctrl+P">Imprimir etiquetas</a>}
         <a className="btn" href="/api/hermes/guides/failed" download title="Descarga en Excel los pedidos que quedaron sin guía por un error, con su código Hermes. Corrígelos en Excel y vuelve a importarlos en «Importar pedidos» para reintentar las guías, sin crear pedidos repetidos">Guías con error</a>
+        {operators.some((op) => op.active) && <button className="btn" onClick={() => setUploading(true)} title="Sube el PDF de etiquetas de Interrapidísimo (o el Excel de un operador): cada guía se casa con su pedido confirmado y se despacha.">Subir guías (PDF)</button>}
         {operators.length > 0 && (
           <select aria-label="Operador logístico" value={operator} onChange={(e) => setOperator(e.target.value)} style={{ width: 190 }}>
             <option value="">Todos los operadores</option>
@@ -202,6 +205,7 @@ function ManageOrders() {
           }}
         />
       )}
+      {uploading && <GuidesModal operators={operators} onClose={() => setUploading(false)} onDone={() => { void list.reload(); void ops.reload(); }} />}
       {importing && <ImportModal onClose={() => setImporting(false)} onImported={() => void list.reload()} />}
       {guiding && <LogighoGuidesModal orders={guiding} operators={guiding.length === 1 && guiding[0].operatorId ? logighoOps.filter((op) => op.id === guiding[0].operatorId) : logighoOps} onClose={() => setGuiding(null)} onDone={() => { setChosen([]); void Promise.all([list.reload(), ops.reload()]); }} />}
       {open && <OrderDetailModal orderId={open} onClose={() => setOpen(null)} onChanged={() => void list.reload()} />}
