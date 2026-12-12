@@ -94,6 +94,8 @@ write(F, 'Hola', null, ago(250)); write(F, 'quiero hablar con un asesor', null, 
 const G = `${PAGE}_573002220007`; // la vendedora ya le cerró la venta y el cliente solo respondió «ok, gracias»
 write(G, 'Quiero 5 camisetas', null, ago(200)); write(G, '✨ Confirmación de tu pedido ✨ Producto: 5 Camisetas básicas. Valor: $99.900. Pago contra entrega', 'Carolina', ago(180)); write(G, 'Okey gracias', null, ago(170));
 
+const H = `${PAGE}_573002220008`; // la vendedora le pidió la guía y el cliente solo respondió «a ok gracias»
+write(H, 'No me ha llegado el pedido', null, ago(200)); write(H, 'Hola, me podrías enviar la guía para ver dónde está tu paquete', 'Carolina', ago(180)); write(H, 'a ok gracias 👍', null, ago(170));
 // ── La línea en vivo, con la etiqueta de venta ──
 let r = await call('POST', '/api/athena/lines', adm, { name: 'Turnos', pageId: PAGE, token: TOKEN, enabled: true, liveEnabled: true, quietTag: 'venta' });
 check('se conecta la línea en vivo', r.status < 300 && Boolean(r.json.id ?? r.json.line?.id), r.json);
@@ -130,6 +132,7 @@ check('y le pide a la IA que se disculpe por la demora', /disculpa breve por la 
 check('lee lo que habló la vendedora para seguir el hilo', askedAbout('trabajan en Cali').includes('Valen $39.900'));
 check('no toca el que lleva pocos minutos, el que respondió la vendedora, el de más de un día ni el de la etiqueta de venta', !sentTo(B).length && !sentTo(C).length && !sentTo(D).length && !sentTo(E).length, sent.map((s) => s.conv));
 check('ni el chat donde la vendedora ya le había confirmado el pedido al cliente', !sentTo(G).length, sentTo(G));
+check('ni el chat donde la vendedora escribió y el cliente solo respondió «ok, gracias»', !sentTo(H).length, sentTo(H));
 check('ni el que Athena dejó para una persona', sentTo(F).length === fSent && (await conv(fConv.id)).conversation?.status === 'humano');
 check('cuenta lo que hizo', r.json.taken === 1 && /retomó 1 chat/.test(r.json.status) && /1 esperan? a una persona/.test(r.json.status), r.json);
 const a = (await inbox()).find((c) => c.phone.endsWith('3002220001'));

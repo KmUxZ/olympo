@@ -907,6 +907,13 @@ export function lastSweepSlot(times: string[], timezone: string, now = new Date(
 }
 
 type SweepOutcome = 'tomado' | 'persona' | 'limite' | 'nada';
+/** ¿El mensaje es solo un «ok», «gracias», «listo» o un emoji de visto bueno? */
+const ACK_WORDS = new Set(['a', 'ah', 'ahh', 'ok', 'okey', 'okay', 'oki', 'okis', 'vale', 'listo', 'bueno', 'dale', 'perfecto', 'gracias', 'muchas', 'mil', 'bien', 'de', 'acuerdo', 'entendido', 'si', 'super', 'genial', 'igualmente', 'bendiciones', 'amen', 'con', 'gusto']);
+export function onlyAck(text: string): boolean {
+  const words = text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-zñ\s]/g, ' ').split(/\s+/).filter(Boolean);
+  if (!words.length) return /\p{Extended_Pictographic}/u.test(text);
+  return words.length <= 6 && words.every((w) => ACK_WORDS.has(w));
+}
 const hhmmOf = (tz: string, at: Date) => { const p = localParts(tz || 'America/Bogota', at); return `${String(p.hour).padStart(2, '0')}:${String(p.minute).padStart(2, '0')}`; };
 const waitedText = (ms: number) => (ms >= 90 * 60_000 ? `${Math.round(ms / 3_600_000)} h` : `${Math.max(1, Math.round(ms / 60_000))} min`);
 
@@ -926,6 +933,9 @@ async function sweepChat(s: ShadowRow, ch: pancake.Channel, externalId: string, 
   }
   // Un vendedor ya le cerró la venta en estos días («Confirmación de tu pedido»…): el «ok, gracias» del cliente no es un chat sin atender.
   if (dated.some((m) => m.sender === 'equipo' && m.human && m.at && Date.now() - m.at.getTime() < SELLER_CLOSED_DAYS * 86_400_000 && engine.SELLER_CLOSED.test(m.text ?? ''))) return 'nada';
+  // Una persona del equipo le escribió y el cliente solo respondió «ok, gracias»: no está esperando nada. El barrido no se mete.
+  const lastTeam = [...dated].reverse().find((m) => m.sender === 'equipo');
+  if (lastTeam?.human && onlyAck(last.text ?? '')) return 'nada';
   const conv = (await db.query<engine.Conversation & { reply_lock: Date | null; handoff_reason: string }>(`SELECT * FROM athena_conversations WHERE company_id = $1 AND external_id = $2`, [s.company_id, externalId])).rows[0];
   if (conv?.quiet_at) return 'nada';
   // Athena ya lo está respondiendo ahora mismo.

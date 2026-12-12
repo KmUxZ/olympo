@@ -890,6 +890,12 @@ export function liveReply(companyId: string, conversationId: string, at: Date): 
         return false;
       }
       const { k, model, boost, hermes, form } = await knowledgeOf(companyId, c.line_id);
+      if (!k.products.length) {
+        // Sin productos que ofrecer en esta línea, Athena terminaría diciendo que no tiene catálogo: no responde y el chat queda para una persona.
+        await addMessage(c, 'sistema', 'Athena no respondió: esta línea no tiene productos del catálogo para ofrecer. Revisa en el Catálogo que haya productos activos y que sus páginas estén marcadas en la línea.', '', { turn });
+        await handoff(c, 'La línea no tiene productos del catálogo para ofrecer: Athena no le respondió', 'El sistema');
+        return false;
+      }
       const tools = toolsFor(c, hermes, k.canCreateOrders, priceFloor(k.products), form, k.categories, k.shippingCost, k.assistantName, k.shippingCostBogota ?? null);
       const history = (await db.query(`SELECT role, body, meta->'photos' AS photos FROM athena_messages WHERE conversation_id = $1 AND role <> 'sistema' AND created_at >= coalesce($2::timestamptz, '-infinity'::timestamptz) ORDER BY created_at, id`, [c.id, c.live_from])).rows as Turn[];
       // Si el cliente lleva un rato esperando (el barrido por turnos, un chat que se le pasó a Athena), que lo note y se disculpe.
