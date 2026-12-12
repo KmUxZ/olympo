@@ -989,6 +989,19 @@ async function deliver(c: Conversation, since: Date): Promise<void> {
   }
 }
 
+/** Lo único que Athena le escribe a un cliente que vuelve por un reclamo que ya pasó a una persona: un saludo y que ya lo atienden. */
+export const CASE_GREETING = '¡Hola de nuevo! 😊 Ya le pasé tu caso a una persona del equipo para que te ayude. En un momento te escribe.';
+export async function caseGreeting(c: Conversation): Promise<boolean> {
+  const ch = await athenaChannel(c);
+  const res: pancake.SendResult = ch && c.external_id ? await pancake.replyText(ch, c.external_id, CASE_GREETING) : { ok: false, error: 'La página de Pancake no está conectada' };
+  if (!res.ok) {
+    await addMessage(c, 'sistema', `No se pudo enviar el saludo por WhatsApp (${res.error ?? 'error'}).`);
+    return false;
+  }
+  await addMessage(c, 'athena', CASE_GREETING, '', { sent: true, caseGreeting: true });
+  return true;
+}
+
 /**
  * Retoma: un mensaje fijo para el cliente que dejó de responder. Solo sale si el chat sigue como estaba: lo lleva Athena,
  * no hay pedido y ella fue la última en escribir. `step` es cuántas retomas llevaba.

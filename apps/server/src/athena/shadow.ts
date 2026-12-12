@@ -684,15 +684,13 @@ async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string, ado
     // estaba esperando y le registró la venta), no es un regreso y no se borra lo hecho. Así no se registra la venta dos veces.
     const attended = first ? (await db.query(`SELECT 1 FROM athena_messages WHERE conversation_id = $1 AND role = 'athena' AND created_at >= $2 LIMIT 1`, [conv.id, first])).rows.length > 0 : false;
     // Si Athena pasó este chat por un reclamo o una novedad de un pedido en esta semana, lo que el cliente escriba ahora es de
-    // ese mismo caso, aunque el equipo lo haya cerrado en Pancake: no se le saluda de nuevo ni se le repite que ya le confirman.
-    // Queda con una persona.
+    // ese mismo caso, aunque el equipo lo haya cerrado en Pancake: no lo atiende como cliente nuevo. Lo saluda una sola vez,
+    // le dice que ya lo pasó a una persona y el chat queda con el equipo; si sigue escribiendo, no le repite nada.
     const openCase = returning && live && first && !quiet ? await recentCase(conv.id, 7) : '';
+    let greetCase = false;
     if (openCase) {
       const moved = await db.query(`UPDATE athena_conversations SET status = 'humano', attention = true, handoff_reason = $2 WHERE id = $1 AND status <> 'humano' RETURNING id`, [conv.id, openCase.slice(0, 300)]);
-      if (moved.rows.length) {
-        conv.status = 'humano';
-        await engine.addMessage(conv, 'sistema', `El cliente volvió a escribir sobre el mismo caso (${openCase.slice(0, 160)}): Athena no le responde y queda para una persona.`);
-      }
+      if (moved.rows.length) { conv.status = 'humano'; greetCase = true; }
     }
     if (!openCase && !quiet && picked && !adopting && returning && live && untouched && first && !attended && (!conv.live_from || first.getTime() - 1000 > new Date(conv.live_from).getTime())) {
       conv = (await db.query<engine.Conversation>(
@@ -712,6 +710,10 @@ async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string, ado
     await notePriorSale(conv, dated, from);
     const made = await ingestLive(s, conv, dated.filter((m) => m.at!.getTime() >= from), adopting, Boolean(quiet) || dropped);
     if (quiet) await applyQuiet(s, conv, quiet);
+    if (greetCase) {
+      await engine.addMessage(conv, 'sistema', `El cliente volvió a escribir sobre el mismo caso (${openCase.slice(0, 160)}): Athena lo saluda, le dice que ya lo pasó a una persona y no le responde más.`);
+      await engine.caseGreeting(conv);
+    }
     return made;
   }
 

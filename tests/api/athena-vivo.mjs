@@ -316,8 +316,11 @@ write(CR, 'nadie me responde lo del pedido', null, new Date(later + 60_000));
 await poll();
 cr = await byPhone('3001119911');
 d = await conv(cr.id);
-check('si vuelve a escribir días después, Athena no lo saluda otra vez ni le repite que ya le confirman', sentTo(CR).length === crSent, sentTo(CR).slice(crSent));
+check('si vuelve a escribir días después, Athena lo saluda una sola vez y le dice que ya lo pasó a una persona', sentTo(CR).length === crSent + 1 && /Hola de nuevo/.test(sentTo(CR).at(-1).message) && /persona del equipo/.test(sentTo(CR).at(-1).message), sentTo(CR).slice(crSent));
 check('…y el chat queda otra vez con una persona, con el mismo motivo', d.conversation.status === 'humano' && d.conversation.attention === true && /reclama/.test(d.conversation.handoffReason) && d.messages.some((m) => m.role === 'sistema' && m.body.includes('mismo caso')) && !d.messages.some((m) => m.body.includes('conversación nueva')), [d.conversation.status, d.conversation.handoffReason, d.messages.filter((m) => m.role === 'sistema').map((m) => m.body.slice(0, 80))]);
+write(CR, 'aló??', null, new Date(later + 120_000));
+await poll();
+check('si sigue escribiendo, no le repite nada', sentTo(CR).length === crSent + 1, sentTo(CR).slice(crSent));
 
 // ── Devolverle el chat a Athena ──
 const sentC2 = sentTo(C2).length;
