@@ -82,6 +82,16 @@ check('ni aunque lo intente', lastBot(await conv(s.conversationId)).includes('No
 s = await say('3007780005', 'a mi casa en quibdó');
 check('a domicilio en Quibdó sí se puede', lastBot(await conv(s.conversationId)).includes('Los datos están completos'), lastBot(await conv(s.conversationId)));
 
+// ── Mensajes propios de la empresa para esos casos ──
+r = await call('PUT', '/api/athena/settings', adm, { ...settings, noCoverage: s1.noCoverage, homeOnly: s1.homeOnly, prepayFrom: 300000, noCoverageMessage: 'Lo sentimos, no llegamos a {ciudad}.', homeOnlyMessage: 'Para {ciudad} solo enviamos a la casa con pago al recibir.' });
+const s2 = (await call('GET', '/api/athena/settings', adm)).json.settings;
+check('se guardan los mensajes de sin cobertura y de solo domicilio', r.status === 200 && s2.noCoverageMessage === 'Lo sentimos, no llegamos a {ciudad}.' && s2.homeOnlyMessage.startsWith('Para {ciudad}'), [r.status, s2.noCoverageMessage, s2.homeOnlyMessage]);
+s = await say('3007780011', 'soy de bahia solano');
+check('sin cobertura, Athena manda el mensaje de la empresa con el lugar puesto', lastBot(await conv(s.conversationId)).includes('exactamente este mensaje') && lastBot(await conv(s.conversationId)).includes('«Lo sentimos, no llegamos a Bahía Solano.»'), lastBot(await conv(s.conversationId)));
+check('y la IA lo sabe desde el principio', seen.at(-1).system[0].text.includes('Lo sentimos, no llegamos a {ciudad}.'), seen.at(-1).system[0].text.slice(-900));
+s = await say('3007780012', 'quiero recoger en oficina en quibdó');
+check('para oficina donde solo es domicilio, manda el mensaje de la empresa', lastBot(await conv(s.conversationId)).includes('«Para Quibdó solo enviamos a la casa con pago al recibir.»'), lastBot(await conv(s.conversationId)));
+
 // ── Pago por adelantado ──
 s = await say('3007780006', 'quiero al por mayor');
 await say('3007780006', 'sí');

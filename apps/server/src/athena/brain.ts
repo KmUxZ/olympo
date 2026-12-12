@@ -36,6 +36,9 @@ export interface Knowledge {
   homeOnly?: string[];
   /** Desde qué total (con el envío) el pedido se paga por adelantado. */
   prepayFrom?: number | null;
+  /** Mensajes exactos de la empresa para esos casos ({ciudad} = el lugar). */
+  noCoverageMessage?: string;
+  homeOnlyMessage?: string;
   faqs: { question: string; answer: string }[];
 }
 export interface Turn { role: 'cliente' | 'athena' | 'persona'; body: string; /** Enlaces de las fotos que el cliente mandó en ese mensaje. */ photos?: Photo[] | null }
@@ -105,8 +108,8 @@ ${tail}
 /** La empresa cobra un envío en Bogotá y otro en el resto del país. */
 /** Las reglas fijas de cobertura y de pago, dichas a Athena. Cada una termina en salto de línea; vacío si no hay ninguna. */
 const saleRulesText = (k: Knowledge) => [
-  k.noCoverage?.length ? `- No hay cobertura en: ${k.noCoverage.join(', ')}. Apenas sepas que el cliente es de uno de esos lugares, díselo con amabilidad (por ahora no enviamos allá; si tiene una dirección en otra ciudad, se lo mandamos allá). No le pidas más datos ni registres el pedido.` : '',
-  k.homeOnly?.length ? `- En ${k.homeOnly.join(', ')} los envíos llegan solo a domicilio: ahí no ofrezcas recoger en oficina y pídele la dirección de su casa con el barrio.` : '',
+  k.noCoverage?.length ? `- No hay cobertura en: ${k.noCoverage.join(', ')}. Apenas sepas que el cliente es de uno de esos lugares, ${k.noCoverageMessage?.trim() ? `mándale exactamente este mensaje (cambia {ciudad} por el lugar): «${k.noCoverageMessage.trim()}»` : 'díselo con amabilidad (por ahora no enviamos allá; si tiene una dirección en otra ciudad, se lo mandamos allá)'}. No le pidas más datos ni registres el pedido.` : '',
+  k.homeOnly?.length ? `- En ${k.homeOnly.join(', ')} los envíos llegan solo a domicilio: ahí no ofrezcas recoger en oficina${k.homeOnlyMessage?.trim() ? `; si el cliente pide oficina, mándale exactamente este mensaje (cambia {ciudad} por el lugar): «${k.homeOnlyMessage.trim()}»` : ''} y pídele la dirección de su casa con nomenclatura completa (tipo de vía, número y placa) y el barrio.` : '',
   k.prepayFrom ? `- Los pedidos de más de ${money(k.prepayFrom)} (sumando el envío) y las compras al por mayor (para revender o de muchas unidades) se pagan por adelantado, no contraentrega. Si el pedido pasa de ese valor, toma los datos como siempre y usa crear_pedido: el sistema lo pasa a una persona para darle los datos del pago. Si es una compra al por mayor que no llega a ese valor, trátala como pago por adelantado: usa pasar_a_humano con el motivo «Pago por adelantado: compra al por mayor» y lo que pide.` : '',
 ].filter(Boolean).map((x) => `${x}\n`).join('');
 const twoShippings = (k: Knowledge) => k.shippingCostBogota != null && k.shippingCostBogota !== k.shippingCost;

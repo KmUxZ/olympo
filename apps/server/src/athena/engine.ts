@@ -9,7 +9,7 @@ import { createOrder, inspectOrder, parseOrder } from '../hermes/routes.ts';
 import { aiReady, complaintByWords, looksLikeComplaint, replyWithAI, replyWithScript } from './brain.ts';
 import { MAX_SEEN_PHOTOS } from './brain.ts';
 import type { CatalogPhoto, Knowledge, Tools, Turn } from './brain.ts';
-import { categoriesOf, missingForForm, sendSale } from './form-orders.ts';
+import { categoriesOf, isMobile, missingForForm, nameProblem, contactPhoneProblem, sendSale } from './form-orders.ts';
 import type { FormConfig } from './form-orders.ts';
 import { FormError } from './gforms.ts';
 import { priorSale } from './sheet-check.ts';
@@ -74,6 +74,9 @@ export async function settingsOf(companyId: string) {
     noCoverage: (r.no_coverage as string) ?? '',
     /** Lugares donde solo se entrega a domicilio: no se recoge en oficina. */
     homeOnly: (r.home_only as string) ?? '',
+    /** Mensajes exactos para esos dos casos; {ciudad} se cambia por el lugar. Vacío = Athena lo dice con sus palabras. */
+    noCoverageMessage: (r.no_coverage_message as string) ?? '',
+    homeOnlyMessage: (r.home_only_message as string) ?? '',
     /** Desde qué total (productos + envío) el pedido se paga por adelantado. null = nunca. */
     prepayFrom: r.prepay_from == null ? null : Number(r.prepay_from),
     /** Modelo dinámico: en los turnos difíciles responde un modelo más capaz. Tope de turnos al día. */
@@ -214,7 +217,7 @@ async function knowledgeOf(companyId: string, lineId: string | null = null): Pro
       assistantName: s.assistantName, companyName: company.name, about: s.businessAbout, tone: s.tone, shipping: s.shippingPolicy, payment: s.paymentPolicy, rules: s.extraRules, lessons: lessons.rows.map((l) => (l.situation ? `${l.situation.replace(/[.:]+$/, '')}: ${l.lesson}` : l.lesson)), dataRequest: s.dataRequest, welcome: s.welcomeMessage,
       canCreateOrders: s.createOrders && (s.orderDestination === 'formulario' ? Boolean(form) : hermes), products: products.rows, faqs: faqs.rows,
       orderMode: s.orderDestination, categories, officePickup: Boolean(form?.officeId), shippingCost: s.shippingCost, shippingCostBogota: s.shippingCostBogota,
-      noCoverage: placesOf(s.noCoverage), homeOnly: placesOf(s.homeOnly), prepayFrom: s.prepayFrom,
+      noCoverage: placesOf(s.noCoverage), homeOnly: placesOf(s.homeOnly), prepayFrom: s.prepayFrom, noCoverageMessage: s.noCoverageMessage, homeOnlyMessage: s.homeOnlyMessage,
     },
   };
 }
@@ -355,7 +358,9 @@ async function flagUnread(c: Conversation): Promise<void> {
 /** Qué falta para poder crear el pedido, en palabras que entienda el cerebro. */
 function missing(d: Draft): string[] {
   const out: string[] = [];
-  if (!d.nombre?.trim()) out.push('nombre completo');
+  if (!d.nombre?.trim()) out.push('nombre y apellido');
+  else if (nameProblem(d.nombre)) out.push(nameProblem(d.nombre));
+  for (const f of ['celular', 'celular2'] as const) if (contactPhoneProblem(f, d[f])) out.push(contactPhoneProblem(f, d[f]));
   if (!d.direccion?.trim()) out.push('dirección');
   if (!d.ciudad?.trim()) out.push('ciudad');
   if (!d.productos?.trim()) out.push('productos');
@@ -446,16 +451,19 @@ async function salePage(c: Conversation, d: Draft, general: string): Promise<{ p
 
 /** El celular de contacto: el que dio el cliente si es un número válido; si no, el del chat. */
 function contactPhone(c: Conversation, d: Draft): string {
+  // Solo un celular de Colombia: una cédula o un fijo que el cliente haya escrito no reemplaza su número de WhatsApp.
   const given = (d.celular ?? '').replace(/\D/g, '');
-  return given.length >= 10 && given.length <= 13 ? given : c.phone;
+  return isMobile(given) ? given : c.phone;
 }
 
 const cop = (n: number) => `$${n.toLocaleString('es-CO')}`;
 const plainName = (s: string) => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
 
 /** Reglas fijas de la empresa al registrar una venta (Ajustes → Pedidos y envíos). */
-export interface SaleRules { noCoverage: string[]; homeOnly: string[]; prepayFrom: number | null }
-const saleRules = (k: Knowledge): SaleRules => ({ noCoverage: k.noCoverage ?? [], homeOnly: k.homeOnly ?? [], prepayFrom: k.prepayFrom ?? null });
+export interface SaleRules { noCoverage: string[]; homeOnly: string[]; prepayFrom: number | null; noCoverageMessage: string; homeOnlyMessage: string }
+const saleRules = (k: Knowledge): SaleRules => ({ noCoverage: k.noCoverage ?? [], homeOnly: k.homeOnly ?? [], prepayFrom: k.prepayFrom ?? null, noCoverageMessage: k.noCoverageMessage ?? '', homeOnlyMessage: k.homeOnlyMessage ?? '' });
+/** El mensaje de la empresa con el lugar puesto donde dice {ciudad}. */
+export const withPlace = (message: string, place: string) => message.replace(/\{\s*ciudad\s*\}/gi, place);
 /** Una lista de lugares escrita a mano: uno por renglón o separados por comas o punto y coma. */
 export const placesOf = (text: string): string[] => [...new Set((text ?? '').split(/[\n,;]+/).map((x) => x.trim()).filter(Boolean))].slice(0, 300);
 const placeKey = (t: string) => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim().replace(/^puerto /, '');
@@ -469,7 +477,7 @@ export function placeIn(list: string[], city: string, dept = ''): string {
   return list.find((p) => { const k = placeKey(p); return Boolean(k) && parts.some((x) => x === k || x.replace(/ /g, '') === k.replace(/ /g, '')); }) ?? '';
 }
 
-function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: number, form: FormConfig | null, categories: string[], shipping: number, assistantName: string, shippingBogota: number | null = null, rules: SaleRules = { noCoverage: [], homeOnly: [], prepayFrom: null }): Tools {
+function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: number, form: FormConfig | null, categories: string[], shipping: number, assistantName: string, shippingBogota: number | null = null, rules: SaleRules = { noCoverage: [], homeOnly: [], prepayFrom: null, noCoverageMessage: '', homeOnlyMessage: '' }): Tools {
   // El envío de este pedido: el de Bogotá si la empresa lo tiene aparte y la ciudad guardada es Bogotá; si no, el general.
   const ship = () => (shippingBogota != null && isBogota(c.draft.ciudad ?? '') ? shippingBogota : shipping);
   // Qué falta depende de a dónde va la venta: el formulario pide otros datos que Hermes.
@@ -483,8 +491,12 @@ function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: n
   const noCoverage = (d: Draft) => placeIn(rules.noCoverage, d.ciudad ?? '', d.departamento ?? '');
   const atOffice = (d: Draft) => d.entrega === 'oficina' || (!d.direccion?.trim() && Boolean(d.oficina?.trim()));
   const homeOnly = (d: Draft) => (atOffice(d) ? placeIn(rules.homeOnly, d.ciudad ?? '', d.departamento ?? '') : '');
-  const NO_COVERAGE = (place: string) => `No hay cobertura en ${place}: es uno de los lugares a donde la empresa no hace envíos. Díselo al cliente con amabilidad, en un mensaje corto: por ahora no enviamos a ${place}; si tiene una dirección en otra ciudad, con gusto se lo mandamos allá. No le pidas más datos, no registres el pedido y no lo pases a una persona.`;
-  const HOME_ONLY = (place: string) => `En ${place} los envíos llegan solo a domicilio: no se puede recoger en oficina. Pídele al cliente la dirección completa de su casa con el barrio y guárdala con entrega «domicilio». No registres el pedido para oficina.`;
+  const NO_COVERAGE = (place: string) => rules.noCoverageMessage.trim()
+    ? `No hay cobertura en ${place}: es uno de los lugares a donde la empresa no hace envíos. Mándale al cliente exactamente este mensaje, sin cambiarle ni agregarle nada: «${withPlace(rules.noCoverageMessage.trim(), place)}». No le pidas más datos ni registres el pedido.`
+    : `No hay cobertura en ${place}: es uno de los lugares a donde la empresa no hace envíos. Díselo al cliente con amabilidad, en un mensaje corto: por ahora no enviamos a ${place}; si tiene una dirección en otra ciudad, con gusto se lo mandamos allá. No le pidas más datos, no registres el pedido y no lo pases a una persona.`;
+  const HOME_ONLY = (place: string) => rules.homeOnlyMessage.trim()
+    ? `En ${place} los envíos llegan solo a domicilio: no se puede recoger en oficina. Mándale al cliente exactamente este mensaje, sin cambiarle ni agregarle nada: «${withPlace(rules.homeOnlyMessage.trim(), place)}». Cuando te dé la dirección de su casa con nomenclatura completa y el barrio, guárdala con entrega «domicilio». No registres el pedido para oficina.`
+    : `En ${place} los envíos llegan solo a domicilio: no se puede recoger en oficina. Pídele al cliente la dirección completa de su casa con el barrio y guárdala con entrega «domicilio». No registres el pedido para oficina.`;
   return {
     async guardar_datos(input) {
       const d: Draft = { ...c.draft };

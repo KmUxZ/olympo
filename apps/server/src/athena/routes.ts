@@ -87,6 +87,9 @@ export function athenaRoutes(app: FastifyInstance): void {
         /** Lugares sin cobertura y lugares solo a domicilio: uno por renglón o separados por comas. */
         noCoverage: z.string().trim().max(3000).optional(),
         homeOnly: z.string().trim().max(3000).optional(),
+        /** El mensaje exacto para cada caso; {ciudad} se cambia por el lugar. */
+        noCoverageMessage: z.string().trim().max(1000).optional(),
+        homeOnlyMessage: z.string().trim().max(1000).optional(),
         /** Desde qué total el pedido se paga por adelantado. null = nunca. */
         prepayFrom: z.number().int().min(1000).max(100_000_000).nullable().optional(),
         model: z.enum(MODELS),
@@ -151,6 +154,8 @@ export function athenaRoutes(app: FastifyInstance): void {
       [req.ctx.companyId, b.boostEnabled ?? prev.boostEnabled, b.boostDailyLimit ?? prev.boostDailyLimit, b.shippingCostBogota === undefined ? prev.shippingCostBogota : b.shippingCostBogota]);
     await db.query(`UPDATE athena_settings SET no_coverage = $2, home_only = $3, prepay_from = $4 WHERE company_id = $1`,
       [req.ctx.companyId, b.noCoverage ?? prev.noCoverage, b.homeOnly ?? prev.homeOnly, b.prepayFrom === undefined ? prev.prepayFrom : b.prepayFrom]);
+    await db.query(`UPDATE athena_settings SET no_coverage_message = $2, home_only_message = $3 WHERE company_id = $1`,
+      [req.ctx.companyId, b.noCoverageMessage ?? prev.noCoverageMessage, b.homeOnlyMessage ?? prev.homeOnlyMessage]);
     shadow.forgetReplyWait();
     await auditBy(req.ctx, { action: 'athena.ajustes', entityType: 'empresa', entityId: req.ctx.companyId, summary: `Cambió los ajustes de Athena (las ventas van a ${dest === 'formulario' ? 'el formulario de Google' : 'Hermes'})` });
     return { ok: true };

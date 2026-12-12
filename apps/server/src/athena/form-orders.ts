@@ -55,11 +55,28 @@ export function officeText(d: FormDraft): string {
   if (known) return officeLine(known);
   const address = (d.oficina ?? '').trim();
   const barrio = (d.barrio ?? '').trim().replace(/^barrio\s+/i, '');
-  if (address) return barrio && !address.toLowerCase().includes(barrio.toLowerCase()) ? `${address}, BARRIO ${barrio.toUpperCase()}` : address;
+  if (address) {
+    // Siempre con «OFICINA INTERRAPIDISIMO» adelante, como lo escribe el equipo, aunque el cliente solo diga la dirección.
+    const line = /interrapid/i.test(address) ? address.toUpperCase() : `OFICINA INTERRAPIDISIMO ${address.replace(/^(la\s+)?oficinas?\s+(de\s+)?/i, '').toUpperCase()}`;
+    return barrio && !line.toLowerCase().includes(barrio.toLowerCase()) ? `${line}, BARRIO ${barrio.toUpperCase()}` : line;
+  }
   return barrio ? `OFICINA INTERRAPIDISIMO BARRIO ${barrio.toUpperCase()}` : '';
 }
 
 const local10 = (phone: string) => { const d = phone.replace(/\D/g, ''); return d.startsWith('57') && d.length === 12 ? d.slice(2) : d; };
+/** Un celular de Colombia: 10 dígitos que empiezan por 3 (con o sin el 57 adelante). Una cédula o un fijo no lo son. */
+export const isMobile = (phone: string) => /^3\d{9}$/.test(local10(phone ?? ''));
+/** Si el celular que dio el cliente no sirve, el porqué en palabras para Athena; vacío si está bien o no dio ninguno. */
+export function contactPhoneProblem(field: 'celular' | 'celular2', value: string | undefined): string {
+  const v = (value ?? '').trim();
+  if (!v || isMobile(v)) return '';
+  return `${field === 'celular' ? 'el celular' : 'el segundo celular'}: «${v.slice(0, 20)}» no es un celular de Colombia (10 dígitos que empiezan por 3). Puede ser la cédula u otro número: pídele al cliente su número de celular y guárdalo en ${field}${field === 'celular2' ? ', o deja celular2 vacío si no tiene otro' : ''}. La cédula nunca va en los celulares`;
+}
+/** Nombre y apellido: Hermes y el equipo no aceptan un solo nombre. Vacío si está bien. */
+export function nameProblem(name: string | undefined): string {
+  const words = (name ?? '').trim().split(/\s+/).filter((w) => /\p{L}{2,}/u.test(w));
+  return words.length >= 2 ? '' : `nombre y apellido: el cliente dio solo «${(name ?? '').trim().slice(0, 40)}». Pídele también el apellido (un solo nombre no se acepta) y guarda el nombre completo`;
+}
 
 // En «Pedido» va solo lo que se despacha: cantidad, producto, talla y color. Una prenda «por confirmar» o una nota
 // para el equipo («el cliente dijo…») quiere decir que la venta todavía no está lista para registrarse.
@@ -80,7 +97,9 @@ export function addressExtra(resto: string): string {
 /** Qué falta para poder registrar la venta, en palabras que entienda el cerebro. Vacío = está completo. */
 export function missingForForm(d: FormDraft, categories: string[]): string[] {
   const out: string[] = [];
-  if (!d.nombre?.trim()) out.push('nombre completo');
+  if (!d.nombre?.trim()) out.push('nombre y apellido');
+  else if (nameProblem(d.nombre)) out.push(nameProblem(d.nombre));
+  for (const f of ['celular', 'celular2'] as const) if (contactPhoneProblem(f, (d as Record<string, string | undefined>)[f])) out.push(contactPhoneProblem(f, (d as Record<string, string | undefined>)[f]));
   if (!d.productos?.trim()) out.push('productos, cantidades y tallas');
   else if (productsProblem(d.productos)) out.push(productsProblem(d.productos));
   if (!d.total) out.push('valor total');
@@ -112,10 +131,12 @@ export function missingForForm(d: FormDraft, categories: string[]): string[] {
 }
 
 const SIZE = /\btallas?\s*:?\s*([a-z0-9]{1,5})\b/i;
+/** Talla escrita sola, sin la palabra «talla»: «camiseta L roja», «polo xl». */
+const BARE_SIZE = /(?:^|\s)(xxxl|xxl|xl|xs|2xl|3xl|4xl|l|m|s)(?=\s|$)/i;
 const plainText = (t: string) => t.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 /** Quita lo que no dice nada en la hoja («par de», «color», «para») y deja el texto en mayúsculas. */
 const tidy = (t: string) => t
-  .replace(/\b(un )?par(es)? de\b/gi, ' ').replace(/\bde colou?r(es)?\b/gi, (m) => (/es$/i.test(m) ? ' colores' : ' ')).replace(/\bcolor\b/gi, ' ')
+  .replace(/\b(un )?par(es)? de\b/gi, ' ').replace(/\bde colou?r(es)?\b/gi, (m) => (/es$/i.test(m) ? ' colores' : ' ')).replace(/\bcolor\b/gi, ' ').replace(/\blogos?\b/gi, ' ')
   .replace(/\bpara (hombre|mujer|dama|caballero|nino|niño|niña|nina)s?\b/gi, ' $1').replace(/\s+/g, ' ').replace(/\s+([,.])/g, '$1').replace(/^[\s,.:-]+|[\s,.:-]+$/g, '').toUpperCase();
 
 /**
@@ -146,9 +167,16 @@ export function shortOrder(text: string, catalog = ''): string {
     // «1 combo de 12 bóxers» son 12 bóxers.
     const combo = /^(?:combos?|paquetes?|docenas?) de (\d{1,3})\s+(.+)$/i.exec(rest);
     if (combo && qty === 1) { qty = Number(combo[1]); rest = combo[2]; }
-    const size = SIZE.exec(rest)?.[1] ?? '';
+    let size = SIZE.exec(rest)?.[1] ?? '';
     if (new RegExp(SIZE.source, 'gi').exec(rest.replace(SIZE, ''))) return light; // dos tallas en una misma prenda: no se toca
-    rest = tidy(rest.replace(SIZE, ' '));
+    rest = rest.replace(SIZE, ' ');
+    if (!size) {
+      // Sin «talla»: una talla suelta, si hay una sola.
+      const bare = BARE_SIZE.exec(rest)?.[1] ?? '';
+      if (bare && BARE_SIZE.exec(rest.replace(BARE_SIZE, ' '))) return light;
+      if (bare) { size = bare; rest = rest.replace(BARE_SIZE, ' '); }
+    }
+    rest = tidy(rest);
     const [noun, ...more] = rest.split(' ');
     if (!noun) return light;
     items.push({ qty, noun, size: size.toUpperCase(), desc: more.join(' ') });
@@ -160,22 +188,39 @@ export function shortOrder(text: string, catalog = ''): string {
     else groups.push({ qty: it.qty, noun: it.noun, size: it.size, descs: [{ qty: it.qty, desc: it.desc }] });
   }
   const plural = (n: string, q: number) => (q > 1 && !/S$/.test(n) ? `${n}${/[AEIOUÁÉÍÓÚ]$/.test(n) ? 'S' : 'ES'}` : n);
-  const out = groups.map((g) => {
-    const many = g.descs.length > 1;
-    // Lo que todas las prendas del renglón tienen en común («BASICAS», «AIR FORCE») va junto al nombre, antes de la talla.
-    const words = g.descs.map((x) => x.desc.split(' ').filter(Boolean));
-    let shared = 0;
-    while (words[0][shared] && words.every((w) => w[shared] === words[0][shared]) && (!many || words.every((w) => w.length > shared + 1))) shared++;
-    const head = words[0].slice(0, shared).join(' ');
-    const list = many ? g.descs.map((x, i) => { const d = words[i].slice(shared).join(' '); return x.qty > 1 && d ? `${x.qty} ${d}` : d; }).filter(Boolean).join(', ') : '';
-    // El equipo, la marca o la línea del producto del catálogo, si Athena no lo escribió en ninguna prenda del pedido.
-    const extra = named[0] && key(named[0]) === key(g.noun) ? named.slice(1, 5).filter((w) => !has(w)).join(' ').toUpperCase() : '';
-    return [String(g.qty), plural(g.noun, g.qty), extra, head, g.size ? `T:${g.size}` : '', list].filter(Boolean).join(' ');
+  /** Las palabras que están en todos los textos («PUMA», «AIR FORCE»), en el orden del primero. */
+  const common = (texts: string[]) => {
+    const lists = texts.map((t) => t.split(' ').filter(Boolean));
+    if (lists.length < 2) return [] as string[];
+    return lists[0].filter((w, i) => lists[0].indexOf(w) === i && lists.every((l) => l.includes(w)) && lists.every((l) => l.length > 1));
+  };
+  const without = (t: string, drop: string[]) => t.split(' ').filter((w) => w && !drop.includes(w)).join(' ');
+  // El equipo, la marca o la línea del producto del catálogo, si Athena no lo escribió en ninguna prenda del pedido.
+  const extraFor = (noun: string) => (named[0] && key(named[0]) === key(noun) ? named.slice(1, 5).filter((w) => !has(w)).join(' ').toUpperCase() : '');
+  // Un renglón por prenda: si la misma prenda va en varias tallas, en el mismo renglón separadas con «+»
+  // («1 pijama niña talla 8, 1 pijama niño talla 10» → «2 PIJAMAS NIÑA T:8 + NIÑO T:10»).
+  const nouns: string[] = [];
+  for (const g of groups) if (!nouns.includes(key(g.noun))) nouns.push(key(g.noun));
+  const out = nouns.map((k) => {
+    const gs = groups.filter((g) => key(g.noun) === k);
+    const total = gs.reduce((n, g) => n + g.qty, 0);
+    const allDescs = gs.flatMap((g) => g.descs.map((x) => x.desc));
+    // Lo que todas las prendas del renglón tienen en común va junto al nombre, antes de lo que cambia.
+    const head = common(allDescs);
+    const parts = gs.map((g) => {
+      const descs = g.descs.map((x) => ({ qty: x.qty, desc: without(x.desc, head) }));
+      const list = descs.map((x) => (x.qty > 1 && x.desc && (descs.length > 1 || gs.length > 1) ? `${x.qty} ${x.desc}` : x.desc)).filter(Boolean).join(', ');
+      const size = g.size ? `T:${g.size}` : '';
+      // Con una sola talla, la talla va antes de los colores; con varias, cada grupo lleva la suya al final.
+      return gs.length > 1 || descs.length === 1 ? [list, size].filter(Boolean).join(' ') : [size, list].filter(Boolean).join(' ');
+    });
+    return [String(total), plural(gs[0].noun, total), extraFor(gs[0].noun), head.join(' '), parts.join(' + ')].filter(Boolean).join(' ');
   }).join(' + ');
   // Comprobación: las mismas tallas y la misma cantidad total que escribió Athena.
-  const sizesIn = [...clean.matchAll(new RegExp(SIZE.source, 'gi'))].map((x) => x[1].toUpperCase()).sort().join();
+  const sizesIn = items.map((x) => x.size).filter(Boolean).sort().join();
   const sizesOut = groups.flatMap((g) => g.descs.map(() => g.size)).filter(Boolean).sort().join();
-  return sizesIn === sizesOut && out.length <= light.length + 40 ? out : light;
+  const qtyIn = items.reduce((n, x) => n + x.qty, 0), qtyOut = groups.reduce((n, g) => n + g.qty, 0);
+  return sizesIn === sizesOut && qtyIn === qtyOut && out.length <= light.length + 40 ? out : light;
 }
 
 /** Los datos de la venta puestos en las casillas del formulario que corresponde. */

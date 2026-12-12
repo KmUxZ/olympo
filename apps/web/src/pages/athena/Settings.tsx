@@ -16,7 +16,7 @@ const TITLE: Record<Key, string> = { como: 'Cómo responde', pedidos: 'Pedidos y
 /** Qué campos del guardado general pertenecen a cada sección: sirve para avisar qué hay pendiente en las demás. */
 const FIELDS: Record<Key, (keyof S)[]> = {
   como: ['assistantName', 'tone', 'businessAbout', 'extraRules', 'welcomeMessage', 'dataRequest', 'replyWaitSeconds'],
-  pedidos: ['shippingCost', 'shippingCostBogota', 'noCoverage', 'homeOnly', 'prepayFrom', 'shippingPolicy', 'paymentPolicy', 'orderDestination', 'formHomeUrl', 'formOfficeUrl', 'formHomeSheetUrl', 'formOfficeSheetUrl', 'formSeller', 'formPage', 'createOrders'],
+  pedidos: ['shippingCost', 'shippingCostBogota', 'noCoverage', 'homeOnly', 'noCoverageMessage', 'homeOnlyMessage', 'prepayFrom', 'shippingPolicy', 'paymentPolicy', 'orderDestination', 'formHomeUrl', 'formOfficeUrl', 'formHomeSheetUrl', 'formOfficeSheetUrl', 'formSeller', 'formPage', 'createOrders'],
   ia: ['model', 'boostEnabled', 'boostDailyLimit', 'dailyBudgetUsd'],
 };
 const money = (n: number) => `$${n.toLocaleString('es-CO')}`;
@@ -162,10 +162,16 @@ export function AthenaSettings() {
                   <Field label="Lugares sin cobertura" hint="Uno por renglón o separados por comas. Athena le dice al cliente que no enviamos allá y no registra la venta. Se compara el nombre entero: «Ciénaga» no incluye «Ciénaga de Oro».">
                     <textarea rows={3} maxLength={3000} placeholder="Bahía Solano, Inírida, Barrancominas" value={f.noCoverage ?? ''} onChange={(e) => set('noCoverage', e.target.value)} />
                   </Field>
+                  <Field label="Mensaje para esos lugares (opcional)" hint="Athena se lo manda al cliente tal cual. Donde escribas {ciudad} va el lugar. Vacío = Athena lo dice con sus palabras.">
+                    <textarea rows={4} maxLength={1000} placeholder="Queremos disculparnos, pero actualmente no contamos con cobertura de entrega en {ciudad}…" value={f.noCoverageMessage ?? ''} onChange={(e) => set('noCoverageMessage', e.target.value)} />
+                  </Field>
                 </div>
                 <div className="grow">
                   <Field label="Solo a domicilio (sin oficina)" hint="Ahí Athena no registra la venta para recoger en oficina: le pide al cliente la dirección de su casa.">
-                    <textarea rows={3} maxLength={3000} placeholder="Quibdó" value={f.homeOnly ?? ''} onChange={(e) => set('homeOnly', e.target.value)} />
+                    <textarea rows={3} maxLength={3000} placeholder="Medellín, Cali, Cartagena, Santa Marta, Quibdó" value={f.homeOnly ?? ''} onChange={(e) => set('homeOnly', e.target.value)} />
+                  </Field>
+                  <Field label="Mensaje para esos lugares (opcional)" hint="Athena se lo manda al cliente tal cual. Donde escribas {ciudad} va el lugar. Vacío = Athena lo dice con sus palabras.">
+                    <textarea rows={4} maxLength={1000} placeholder="Para {ciudad}, actualmente contamos con envío únicamente con pago en casa…" value={f.homeOnlyMessage ?? ''} onChange={(e) => set('homeOnlyMessage', e.target.value)} />
                   </Field>
                 </div>
               </div>
