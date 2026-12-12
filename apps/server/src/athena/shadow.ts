@@ -749,7 +749,7 @@ async function ingestLive(s: ShadowRow, conv: engine.Conversation, dated: pancak
   if (s.live_enabled && s.live_over_staff && conv.status === 'humano') {
     const last = (await db.query<{ body: string }>(`SELECT body FROM athena_messages WHERE conversation_id = $1 AND role = 'sistema' ORDER BY created_at DESC, id DESC LIMIT 1`, [conv.id])).rows[0];
     if (last?.body.includes('respondió desde Pancake')) {
-      await db.query(`UPDATE athena_conversations SET status = 'bot', attention = false, taken_by = '' WHERE id = $1 AND status = 'humano'`, [conv.id]);
+      await db.query(`UPDATE athena_conversations SET status = 'bot', attention = false, taken_by = '', taken_by_user = NULL WHERE id = $1 AND status = 'humano'`, [conv.id]);
       conv.status = 'bot';
       await engine.addMessage(conv, 'sistema', 'Athena retoma esta conversación: está encendido que atienda también los chats que ya respondió el equipo.');
     }
@@ -817,7 +817,7 @@ async function makeLive(companyId: string, externalId: string, conv: engine.Conv
   if (conv) {
     await db.query(`DELETE FROM athena_messages WHERE conversation_id = $1 AND ((role = 'athena' AND meta->>'shadow' = 'true') OR (role = 'sistema' AND body LIKE 'En sombra%'))`, [conv.id]);
     return (await db.query<engine.Conversation>(
-      `UPDATE athena_conversations SET is_live = true, status = 'bot', attention = false, handoff_reason = '', taken_by = '', live_from = $2, line_id = coalesce(line_id, $3),
+      `UPDATE athena_conversations SET is_live = true, status = 'bot', attention = false, handoff_reason = '', taken_by = '', taken_by_user = NULL, live_from = $2, line_id = coalesce(line_id, $3),
               draft = CASE WHEN is_shadow THEN '{}'::jsonb ELSE draft END, order_code = CASE WHEN is_shadow THEN '' ELSE order_code END, is_shadow = false WHERE id = $1 RETURNING *`,
       [conv.id, since, lineId],
     )).rows[0];

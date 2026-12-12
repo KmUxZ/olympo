@@ -28,6 +28,7 @@ import { logighoRoutes } from './hermes/logigho.routes.ts';
 import { officeRoutes } from './hermes/office.routes.ts';
 import { exportRoutes } from './hermes/export.routes.ts';
 import { athenaRoutes } from './athena/routes.ts';
+import { athenaInboxRoutes } from './athena/inbox.routes.ts';
 import { zeusRoutes } from './zeus/routes.ts';
 import { startJobs } from './argos/jobs.ts';
 
@@ -109,6 +110,7 @@ logighoRoutes(app);
 officeRoutes(app);
 exportRoutes(app);
 athenaRoutes(app);
+athenaInboxRoutes(app);
 zeusRoutes(app);
 
 // En producción el servidor entrega también la plataforma web ya compilada.

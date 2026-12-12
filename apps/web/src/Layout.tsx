@@ -15,7 +15,11 @@ interface Item {
   to?: string; // sin ruta = módulo previsto, aún no disponible
   roles?: Role[];
   badge?: 'openAlerts' | 'unreadMessages' | 'pendingToday' | 'hermesAttention' | 'athenaAttention' | 'athenaWarnings' | 'zeusAttention';
+  /** Solo se muestra si la empresa tiene este producto. */
+  needs?: string;
 }
+/** Bandeja del vendedor con los chats que Athena pasó a una persona: va en el menú que él tenga abierto. */
+const MY_CHATS: Item = { label: 'Mis chats', icon: 'message', to: '/mis-chats', roles: ['seller'], badge: 'athenaAttention', needs: 'athena' };
 type Group = { group: string; items: Item[] };
 
 interface Counts {
@@ -38,6 +42,7 @@ const NAV: Record<string, Group[]> = {
       items: [
         { label: 'Dashboard', icon: 'home', to: '/dashboard', roles: ['admin', 'supervisor'] },
         { label: 'Mi turno', icon: 'home', to: '/mi-turno', roles: ['seller'] },
+        MY_CHATS,
         { label: 'Agenda', icon: 'calendar', to: '/agenda', badge: 'pendingToday' },
         { label: 'Novedades', icon: 'note', to: '/novedades' },
         { label: 'Turnos', icon: 'clock', to: '/turnos', roles: ['admin', 'supervisor'] },
@@ -70,6 +75,7 @@ const NAV: Record<string, Group[]> = {
         { label: 'Chats', icon: 'message', to: '/hermes/chats', roles: ['admin', 'supervisor'], badge: 'hermesAttention' },
         { label: 'Pedidos', icon: 'box', to: '/hermes/pedidos', roles: ['admin', 'supervisor'] },
         { label: 'Mis pedidos', icon: 'box', to: '/hermes/pedidos', roles: ['seller'], badge: 'hermesAttention' },
+        MY_CHATS,
         { label: 'Novedades de entrega', icon: 'alert', to: '/hermes/novedades', roles: ['admin', 'supervisor'] },
         { label: 'En oficina', icon: 'clock', to: '/hermes/oficina', roles: ['admin', 'supervisor'] },
         { label: 'Panel de entregas', icon: 'chart', to: '/hermes/panel', roles: ['admin', 'supervisor'] },
@@ -83,6 +89,7 @@ NAV.athena = [
     group: 'Ventas con IA',
     items: [
       { label: 'Conversaciones', icon: 'message', to: '/athena/conversaciones', roles: ['admin', 'supervisor'], badge: 'athenaAttention' },
+      MY_CHATS,
       { label: 'Catálogo y respuestas', icon: 'box', to: '/athena/catalogo', roles: ['admin', 'supervisor'] },
       { label: 'Auditoría de ventas', icon: 'shield', to: '/athena/auditoria', roles: ['admin', 'supervisor'] },
       { label: 'Aprendizajes', icon: 'star', to: '/athena/aprendizajes', roles: ['admin', 'supervisor'] },
@@ -255,7 +262,7 @@ export function Layout() {
 
         <nav className="nav" aria-label={`Menú de ${info.name}`}>
           {groups.map(({ group, items }) => {
-            const visible = items.filter((i) => !i.roles || i.roles.includes(role));
+            const visible = items.filter((i) => (!i.roles || i.roles.includes(role)) && (!i.needs || owned.includes(i.needs)));
             if (!visible.length) return null;
             return (
               <div className="nav-group" key={group}>

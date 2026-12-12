@@ -430,6 +430,51 @@ write(Q1, 'quiero la devolución de mi plata', null);
 await poll();
 const q1 = await byPhone('3001118801');
 check('si después escribe un reclamo, ahí sí queda para una persona', Boolean(q1) && q1.attention === true && sentTo(Q1).length === 0, q1);
+
+// ── «Mis chats» del vendedor: toma un chat que Athena pasó a una persona y lo atiende aquí y en Pancake a la vez ──
+{
+  const ven1 = await login('vendedora1'), ven2 = await login('vendedora2');
+  const inboxOf = async (who) => (await call('GET', '/api/athena/inbox', who)).json;
+  const qid = q2.id, q1id = q1.id;
+  let b1 = await inboxOf(ven1);
+  check('el vendedor ve en «Mis chats» los chats que Athena pasó a una persona, con el motivo', b1.chats?.some((c) => c.id === qid && c.attention && !c.mine && /Reclamo/.test(c.handoffReason)) && b1.chats.some((c) => c.id === q1id), b1);
+  check('y no ve los chats que Athena atiende sola', !b1.chats.some((c) => c.status === 'bot' && !c.attention), b1.chats?.filter((c) => c.status === 'bot'));
+  const counts = (await call('GET', '/api/argos/notifications', ven1)).json;
+  check('el menú del vendedor cuenta los chats que lo esperan', counts.athenaAttention >= 2, counts);
+  let r = await call('GET', '/api/athena/conversations', ven1);
+  check('sigue sin entrar a la bandeja completa de Athena', r.status === 403, r.status);
+  r = await call('POST', `/api/athena/inbox/${qid}/take`, ven1, {});
+  b1 = await inboxOf(ven1);
+  const b2 = await inboxOf(ven2);
+  check('al tomarlo queda a su nombre y sale de la bandeja de los demás', r.status === 200 && b1.chats.some((c) => c.id === qid && c.mine && !c.attention) && !b2.chats.some((c) => c.id === qid), [r.status, b1.chats.find((c) => c.id === qid), b2.chats.map((c) => c.id)]);
+  r = await call('GET', `/api/athena/inbox/${qid}`, ven2);
+  const r2 = await call('POST', `/api/athena/inbox/${qid}/message`, ven2, { body: 'hola' });
+  const r3 = await call('POST', `/api/athena/inbox/${qid}/release`, ven2, {});
+  check('otro vendedor no puede abrirlo, escribirle ni soltarlo', r.status === 404 && r2.status === 404 && r3.status === 404, [r.status, r2.status, r3.status]);
+  const before = sentTo(Q2).length;
+  r = await call('POST', `/api/athena/inbox/${qid}/message`, ven1, { body: 'Hola, ya reviso tu pedido' });
+  check('lo que escribe en «Mis chats» sale por WhatsApp (Pancake)', r.status === 200 && sentTo(Q2).slice(before).some((x) => x.message === 'Hola, ya reviso tu pedido'), [r.status, sentTo(Q2).slice(before)]);
+  write(Q2, 'te escribo por acá también', 'Karol');
+  await poll();
+  let d1 = (await call('GET', `/api/athena/inbox/${qid}`, ven1)).json;
+  check('lo que se contesta en Pancake aparece en el mismo chat, con quién lo escribió, y sigue siendo suyo', d1.messages.some((m) => m.role === 'persona' && m.sender === 'Karol' && m.body === 'te escribo por acá también') && d1.chat.mine && d1.messages.filter((m) => m.body === 'Hola, ya reviso tu pedido').length === 1, d1);
+  check('mientras lo tiene, Athena no le escribe', sentTo(Q2).slice(before).every((x) => ['Hola, ya reviso tu pedido'].includes(x.message)), sentTo(Q2).slice(before));
+  write(Q2, 'gracias, quedo atento', null);
+  await poll();
+  b1 = await inboxOf(ven1);
+  check('si el cliente vuelve a escribir, se le avisa solo a quien lo tomó', b1.chats.some((c) => c.id === qid && c.mine && c.attention) && !(await inboxOf(ven2)).chats.some((c) => c.id === qid), b1.chats.find((c) => c.id === qid));
+  r = await call('POST', `/api/athena/inbox/${q1id}/done`, ven1, {});
+  check('no puede cerrar un chat que no ha tomado', r.status === 409, r.status);
+  r = await call('POST', `/api/athena/inbox/${qid}/done`, ven1, {});
+  b1 = await inboxOf(ven1);
+  check('con «Listo» se cierra y sale de su bandeja', r.status === 200 && !b1.chats.some((c) => c.id === qid) && (await conv(qid)).conversation.status === 'cerrada', [r.status, b1.chats.map((c) => c.id)]);
+  r = await call('POST', `/api/athena/inbox/${q1id}/take`, ven2, {});
+  const r4 = await call('POST', `/api/athena/inbox/${q1id}/take`, ven1, {});
+  check('dos vendedores no pueden tomar el mismo chat', r.status === 200 && r4.status === 404, [r.status, r4.status]);
+  r = await call('POST', `/api/athena/inbox/${q1id}/release`, ven2, {});
+  const back = (await conv(q1id)).conversation;
+  check('«Devolver a Athena» se lo devuelve: Athena lo vuelve a atender', r.status === 200 && back.status === 'bot' && !back.attention && !(await inboxOf(ven2)).chats.some((c) => c.id === q1id), [r.status, back]);
+}
 // Un chat que Athena venía atendiendo y al que le ponen la etiqueta
 const sentQ = sentTo(C3).length;
 tagsOf[C3] = [{ id: 7, text: 'Venta' }];

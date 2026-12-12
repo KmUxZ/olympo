@@ -40,6 +40,7 @@ const AthenaCatalog = lazy(() => import('./pages/athena/Catalog').then((m) => ({
 const AthenaSettings = lazy(() => import('./pages/athena/Settings').then((m) => ({ default: m.AthenaSettings })));
 const AthenaLearning = lazy(() => import('./pages/athena/Learning').then((m) => ({ default: m.AthenaLearning })));
 const AthenaAudit = lazy(() => import('./pages/athena/Audit').then((m) => ({ default: m.AthenaAudit })));
+const AthenaMyChats = lazy(() => import('./pages/athena/MyChats').then((m) => ({ default: m.AthenaMyChats })));
 const ZeusCustomers = lazy(() => import('./pages/zeus/Customers').then((m) => ({ default: m.ZeusCustomers })));
 const ZeusRepurchase = lazy(() => import('./pages/zeus/Repurchase').then((m) => ({ default: m.ZeusRepurchase })));
 const ZeusFollowups = lazy(() => import('./pages/zeus/Followups').then((m) => ({ default: m.ZeusFollowups })));
@@ -86,7 +87,7 @@ function App() {
   if (me.user.mustChangePassword) return <ChangePassword forced />;
   // Cada empresa ve solo los productos que tiene contratados.
   const has = (p: string) => me.company.products.includes(p);
-  const home = has('argos') ? (me.user.role === 'seller' ? '/mi-turno' : '/dashboard') : has('hermes') ? '/hermes/pedidos' : has('athena') && me.user.role !== 'seller' ? '/athena/conversaciones' : '/usuarios';
+  const home = has('argos') ? (me.user.role === 'seller' ? '/mi-turno' : '/dashboard') : has('hermes') ? '/hermes/pedidos' : has('athena') ? (me.user.role === 'seller' ? '/mis-chats' : '/athena/conversaciones') : '/usuarios';
   return (
     <ExtensionGate active={me.user.role === 'seller' && has('argos') && !me.support}>
     <Routes>
@@ -126,6 +127,7 @@ function App() {
             <Route path="/athena/aprendizajes" element={<Only roles={['admin', 'supervisor']}><AthenaLearning /></Only>} />
             <Route path="/athena/auditoria" element={<Only roles={['admin', 'supervisor']}><AthenaAudit /></Only>} />
             <Route path="/athena/ajustes" element={<Only roles={['admin', 'supervisor']}><AthenaSettings /></Only>} />
+            <Route path="/mis-chats" element={<Only roles={['seller']}><AthenaMyChats /></Only>} />
           </>
         )}
         {has('zeus') && (

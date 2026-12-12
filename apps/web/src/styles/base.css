@@ -723,3 +723,14 @@ td .sub.show-sm { display: none; }
 .save-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); padding-top: var(--space-3); border-top: 1px solid var(--color-border); }
 .toolbar select { width: auto; max-width: 100%; }
 @media (max-width: 760px) { .toolbar .spacer { display: none; } .toolbar select { flex: 1 1 150px; min-width: 0; } }
+/* Athena · «Mis chats» del vendedor: lista y chat, sin la columna de datos. En celular se ve una cosa a la vez. */
+.inbox.two { grid-template-columns: 330px minmax(0, 1fr); }
+.inbox.two .thread-back { display: none; }
+.inbox.two .inbox-section { padding: 10px var(--space-3) 4px; font-size: 0.6875rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--color-text-muted); }
+.inbox.two .inbox-reason { display: block; margin-top: 2px; font-size: var(--text-xs); color: var(--color-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 760px) {
+  .inbox.two { grid-template-columns: 1fr; height: calc(100vh - 170px); min-height: 460px; }
+  .inbox.two .inbox-list { max-height: none; }
+  .inbox.two.has-thread .inbox-list, .inbox.two:not(.has-thread) .inbox-empty { display: none; }
+  .inbox.two .thread-back { display: inline-flex; }
+}

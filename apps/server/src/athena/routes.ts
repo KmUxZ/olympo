@@ -767,7 +767,7 @@ export function athenaRoutes(app: FastifyInstance): void {
     } else
     // El envío real se conecta cuando se configure el número; hasta entonces queda registrado como simulado.
     await engine.addMessage(c, 'persona', b.body, req.ctx.name, { status: c.is_test || driver === 'simulado' ? 'simulado' : 'pendiente_de_canal' });
-    await db.query(`UPDATE athena_conversations SET status = 'humano', attention = false, taken_by = $2 WHERE id = $1`, [id, req.ctx.name]);
+    await db.query(`UPDATE athena_conversations SET status = 'humano', attention = false, taken_by = $2, taken_by_user = $3 WHERE id = $1`, [id, req.ctx.name, req.ctx.userId]);
     return { ok: true };
   });
 
@@ -788,10 +788,10 @@ export function athenaRoutes(app: FastifyInstance): void {
     if (!c) throw notFound('Conversación no encontrada.');
     if (c.is_shadow) throw badRequest('Esta conversación es de solo lectura: la atiende el equipo en Pancake.', 'solo_lectura');
     if (b.human) {
-      await db.query(`UPDATE athena_conversations SET status = 'humano', taken_by = $2 WHERE id = $1`, [id, req.ctx.name]);
+      await db.query(`UPDATE athena_conversations SET status = 'humano', taken_by = $2, taken_by_user = $3 WHERE id = $1`, [id, req.ctx.name, req.ctx.userId]);
       await engine.addMessage(c, 'sistema', `${req.ctx.name} tomó la conversación.`);
     } else {
-      await db.query(`UPDATE athena_conversations SET status = 'bot', attention = false, handoff_reason = '', taken_by = '' WHERE id = $1`, [id]);
+      await db.query(`UPDATE athena_conversations SET status = 'bot', attention = false, handoff_reason = '', taken_by = '', taken_by_user = NULL WHERE id = $1`, [id]);
       await engine.addMessage(c, 'sistema', `${req.ctx.name} le devolvió la conversación a Athena.`);
       // En vivo: si el cliente quedó esperando, Athena le responde ya, sin esperar a que vuelva a escribir.
       if (c.is_live && c.external_id) void shadow.recheck(req.ctx.companyId, c.external_id).catch(() => undefined);

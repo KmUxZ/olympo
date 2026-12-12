@@ -1,5 +1,6 @@
 // Contadores para el menú: alertas abiertas, mensajes sin leer y tareas pendientes de hoy.
 import { healthOf } from '../athena/health.ts';
+import { waitingFor } from '../athena/inbox.routes.ts';
 import type { FastifyInstance } from 'fastify';
 import { db } from '../db/db.ts';
 import { guard, scopeSql } from '../core/http.ts';
@@ -51,7 +52,8 @@ export function notificationRoutes(app: FastifyInstance): void {
     // Para la vendedora lo pendiente son las correcciones que le pidieron, no la atención de logística.
     const hermes = await db.query(`SELECT count(*)::int AS n FROM hermes_orders WHERE company_id = $1 AND ${ctx.role === 'seller' ? 'correction_requested_at IS NOT NULL' : 'attention'} ${hScope}`, hParams);
 
-    const athena = ctx.role === 'seller' ? 0 : (await db.query(`SELECT count(*)::int AS n FROM athena_conversations WHERE company_id = $1 AND attention AND NOT is_test`, [ctx.companyId])).rows[0].n;
+    // Para el vendedor: los chats que Athena pasó a una persona y nadie tomó, más los suyos en que el cliente volvió a escribir.
+    const athena = ctx.role === 'seller' ? (ctx.company.products.includes('athena') ? await waitingFor(ctx) : 0) : (await db.query(`SELECT count(*)::int AS n FROM athena_conversations WHERE company_id = $1 AND attention AND NOT is_test`, [ctx.companyId])).rows[0].n;
     // Avisos de Athena: se alcanzó el límite de gasto o una línea dejó de leerse.
     const athenaWarnings = ctx.role === 'seller' || !ctx.company.products.includes('athena') ? 0 : (await healthOf(ctx.companyId).catch(() => ({ warnings: [] as string[] }))).warnings.length;
 
