@@ -91,6 +91,7 @@ createServer((req, res) => {
       : /nota interna/i.test(said) ? msg([{ type: 'text', text: '<bienvenida producto="Camisetas Básicas">\nHola, bienvenido 😊\n¿En qué ciudad te ubicas? 📍\n</bienvenida>\n\n---\n\nNota para el equipo: por error llamé a pasar_a_humano con un motivo inválido, así que la conversación quedó transferida.' }], 'end_turn')
       : /sin motivo/i.test(said) ? tool('pasar_a_humano', { motivo: ' - ' })
       : /momentico/i.test(said) ? msg([{ type: 'text', text: 'Dame un momentico y ya te confirmo 😊' }], 'end_turn')
+      : /lleg[oó] roto/i.test(said) ? tool('pasar_a_humano', { motivo: 'El cliente ya compró y reclama: el pedido le llegó roto' })
       : /asesor/i.test(said) ? tool('pasar_a_humano', { motivo: 'El cliente pide una persona' })
       : /fotos/i.test(said) ? tool('enviar_fotos', { producto: 'Camisetas Básicas' })
       : /pedido para (bogot|medell)/i.test(said) ? tool('guardar_datos', { nombre: 'Ana Ruiz', productos: '5 camisetas', total: 99900, categoria: 'camisetas basicas', entrega: 'domicilio', ciudad: /bogot/i.test(said) ? 'Bogotá' : 'Medellín', direccion: 'carrera 15 # 20-19', barrio: 'Centro' })
@@ -300,6 +301,23 @@ d = await conv(cv?.id);
 const asked = seen.at(-1).messages.filter((m) => typeof m.content === 'string' && !m.content.startsWith('<estado>')).map((m) => m.content);
 check('a un cliente antiguo que vuelve después de más de un día se le responde como conversación nueva', sentTo(CV).length === 1 && sentTo(CV)[0].message === 'RESPUESTA a: ¡Hola! Quiero más información.' && cv?.isLive === true, [sentTo(CV), cv]);
 check('y lo que se habló hace días no entra como contexto ni queda en la conversación', asked.length === 1 && asked[0] === '¡Hola! Quiero más información.' && !d.messages.some((m) => m.body.includes('obsequio')), [asked, d.messages.map((m) => m.body)]);
+
+// ── Un cliente con un reclamo vuelve días después, con el chat ya cerrado: no se le saluda de nuevo ──
+const CR = `${PAGE}_573001119911`;
+write(CR, 'hola, me llegó roto el pedido', null);
+await poll();
+let cr = await byPhone('3001119911');
+const crSent = sentTo(CR).length;
+check('un reclamo pasa a una persona', cr?.status === 'humano' && /reclama/.test(cr?.handoffReason ?? ''), cr);
+await call('POST', `/api/athena/conversations/${cr.id}/close`, sup, {});
+const later = Date.now() + 2 * 86400_000; // vuelve a escribir dos días después
+write(CR, 'hola?', null, new Date(later));
+write(CR, 'nadie me responde lo del pedido', null, new Date(later + 60_000));
+await poll();
+cr = await byPhone('3001119911');
+d = await conv(cr.id);
+check('si vuelve a escribir días después, Athena no lo saluda otra vez ni le repite que ya le confirman', sentTo(CR).length === crSent, sentTo(CR).slice(crSent));
+check('…y el chat queda otra vez con una persona, con el mismo motivo', d.conversation.status === 'humano' && d.conversation.attention === true && /reclama/.test(d.conversation.handoffReason) && d.messages.some((m) => m.role === 'sistema' && m.body.includes('mismo caso')) && !d.messages.some((m) => m.body.includes('conversación nueva')), [d.conversation.status, d.conversation.handoffReason, d.messages.filter((m) => m.role === 'sistema').map((m) => m.body.slice(0, 80))]);
 
 // ── Devolverle el chat a Athena ──
 const sentC2 = sentTo(C2).length;

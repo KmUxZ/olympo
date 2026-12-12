@@ -562,6 +562,16 @@ function inOrder(messages: pancake.RemoteMessage[]): pancake.RemoteMessage[] {
   return dated;
 }
 
+/** El motivo con el que Athena pasó este chat a una persona en los últimos días, si fue un reclamo o una novedad de un pedido. */
+async function recentCase(conversationId: string, days: number): Promise<string> {
+  const passed = (await db.query<{ body: string }>(
+    `SELECT body FROM athena_messages WHERE conversation_id = $1 AND role = 'sistema' AND body LIKE 'Athena pasó la conversación a una persona:%' AND created_at > now() - make_interval(days => $2) ORDER BY created_at DESC, id DESC LIMIT 1`,
+    [conversationId, days],
+  )).rows[0];
+  const reason = passed?.body.slice(passed.body.indexOf(':') + 1).trim() ?? '';
+  return reason && engine.isCaseReason(reason) ? reason : '';
+}
+
 /** La conversación de ahora: si hubo un silencio de más de un día, empieza después de él. */
 function currentSession(dated: pancake.RemoteMessage[]): pancake.RemoteMessage[] {
   for (let i = dated.length - 1; i > 0; i--) {
@@ -673,7 +683,18 @@ async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string, ado
     // Solo si Athena no ha atendido todavía esta conversación de ahora: si ya le respondió (por ejemplo, la retomó porque
     // estaba esperando y le registró la venta), no es un regreso y no se borra lo hecho. Así no se registra la venta dos veces.
     const attended = first ? (await db.query(`SELECT 1 FROM athena_messages WHERE conversation_id = $1 AND role = 'athena' AND created_at >= $2 LIMIT 1`, [conv.id, first])).rows.length > 0 : false;
-    if (!quiet && picked && !adopting && returning && live && untouched && first && !attended && (!conv.live_from || first.getTime() - 1000 > new Date(conv.live_from).getTime())) {
+    // Si Athena pasó este chat por un reclamo o una novedad de un pedido en esta semana, lo que el cliente escriba ahora es de
+    // ese mismo caso, aunque el equipo lo haya cerrado en Pancake: no se le saluda de nuevo ni se le repite que ya le confirman.
+    // Queda con una persona.
+    const openCase = returning && live && first && !quiet ? await recentCase(conv.id, 7) : '';
+    if (openCase) {
+      const moved = await db.query(`UPDATE athena_conversations SET status = 'humano', attention = true, handoff_reason = $2 WHERE id = $1 AND status <> 'humano' RETURNING id`, [conv.id, openCase.slice(0, 300)]);
+      if (moved.rows.length) {
+        conv.status = 'humano';
+        await engine.addMessage(conv, 'sistema', `El cliente volvió a escribir sobre el mismo caso (${openCase.slice(0, 160)}): Athena no le responde y queda para una persona.`);
+      }
+    }
+    if (!openCase && !quiet && picked && !adopting && returning && live && untouched && first && !attended && (!conv.live_from || first.getTime() - 1000 > new Date(conv.live_from).getTime())) {
       conv = (await db.query<engine.Conversation>(
         `UPDATE athena_conversations SET status = 'bot', attention = false, handoff_reason = '', taken_by = '', draft = '{}'::jsonb, order_code = '', order_id = NULL, live_from = $2 WHERE id = $1 RETURNING *`,
         [conv.id, new Date(first.getTime() - 1000)],
@@ -912,9 +933,8 @@ async function sweepChat(s: ShadowRow, ch: pancake.Channel, externalId: string, 
   // Athena ya pasó este chat por una queja o una novedad de un pedido en estos días: aunque después lo hayan cerrado o
   // devuelto, lo que el cliente escriba ahora es de ese mismo caso. No lo retoma ni le repite que ya le confirman.
   if (conv && !conv.is_shadow && conv.status !== 'bot') {
-    const passed = (await db.query<{ body: string }>(`SELECT body FROM athena_messages WHERE conversation_id = $1 AND role = 'sistema' AND body LIKE 'Athena pasó la conversación a una persona:%' AND created_at > now() - interval '3 days' ORDER BY created_at DESC, id DESC LIMIT 1`, [conv.id])).rows[0];
-    const reason = passed?.body.slice(passed.body.indexOf(':') + 1).trim() ?? '';
-    if (reason && engine.isCaseReason(reason)) {
+    const reason = await recentCase(conv.id, 3);
+    if (reason) {
       await db.query(`UPDATE athena_conversations SET status = 'humano', attention = true, handoff_reason = $2 WHERE id = $1 AND status <> 'humano'`, [conv.id, reason.slice(0, 300)]);
       return 'persona';
     }
