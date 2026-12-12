@@ -733,4 +733,6 @@ td .sub.show-sm { display: none; }
   .inbox.two .inbox-list { max-height: none; }
   .inbox.two.has-thread .inbox-list, .inbox.two:not(.has-thread) .inbox-empty { display: none; }
   .inbox.two .thread-back { display: inline-flex; }
+  .inbox.two .thread-head { flex-wrap: wrap; row-gap: 8px; }
+  .inbox.two .thread-head .actions { width: 100%; justify-content: flex-end; }
 }
