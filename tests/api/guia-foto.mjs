@@ -120,27 +120,21 @@ check('sin ventana abierta sale la plantilla con el enlace', await until(() => t
 await sleep(800);
 check('y no se intenta mandar foto', uploads.length === 1 && !to('3005550003').some((x) => Array.isArray(x.content_ids)), uploads.length);
 
-// ── Con la plantilla de la foto aprobada: quien no ha escrito recibe la foto arriba del mensaje ──
+// ── Aunque la plantilla de solo foto esté aprobada, sale la que trae el número de guía escrito ──
+// (la de solo foto no lo lleva, y el cliente y los vendedores en Pancake necesitan copiarlo).
 const TEMPLATES = { hermes_confirmacion: 'tpl_conf', hermes_recordatorio: 'tpl_rec', hermes_guia: 'tpl_guia', hermes_guia_pdf: 'tpl_guia_pdf', hermes_novedad: 'tpl_nov', hermes_guia_foto: 'tpl_guia_foto' };
 r = await call('PUT', '/api/hermes/channel', adm, { pageId: PAGE, token: TOKEN, templates: TEMPLATES });
 await call('POST', '/api/hermes/channel/activate', adm, { active: true });
-check('la plantilla con foto aparece en la lista y se puede guardar', r.status === 200 && r.json.templates?.hermes_guia_foto === 'tpl_guia_foto' && r.json.catalog?.some((t) => t.key === 'hermes_guia_foto' && !t.required), r.json);
+check('la plantilla con foto se puede seguir guardando', r.status === 200 && r.json.templates?.hermes_guia_foto === 'tpl_guia_foto', r.json);
 const e = await order('Dani Plantilla Foto', '3005550004');
 const before = uploads.length;
 await guideReady(9204, '3005550004');
-check('sin ventana abierta sale la plantilla con la foto de la guía', await until(() => to('3005550004').some((x) => x.template_id === 'tpl_guia_foto')), to('3005550004'));
-const eSent = to('3005550004').find((x) => x.template_id === 'tpl_guia_foto');
-const imageUrl = eSent?.template_params?.HEADER_PARAMS?.IMAGE?.url ?? '';
-check('la foto va en el encabezado como una dirección pública y la plantilla no lleva variables', /\/g\/[A-Za-z0-9_-]{12,40}\/foto\.jpg$/.test(imageUrl) && !('BODY_PARAMS' in eSent.template_params), eSent);
+check('sin ventana abierta sale la plantilla con el número de guía y el enlace, no la de solo foto', await until(() => to('3005550004').some((x) => x.template_id === 'tpl_guia_pdf' && /\d/.test(x.template_params?.BODY_PARAMS?.tracking_number ?? ''))) && !to('3005550004').some((x) => x.template_id === 'tpl_guia_foto'), to('3005550004'));
 check('es un solo mensaje y no se sube nada aparte', to('3005550004').filter((x) => String(x.template_id ?? '').startsWith('tpl_guia') || Array.isArray(x.content_ids)).length === 1 && uploads.length === before, to('3005550004'));
-const pic = await fetch(BASE + new URL(imageUrl || 'http://x/nada').pathname);
-const picBytes = Buffer.from(await pic.arrayBuffer());
-check('esa dirección entrega la foto de la guía en JPG de menos de 500 KB', pic.status === 200 && pic.headers.get('content-type') === 'image/jpeg' && picBytes[0] === 0xff && picBytes[1] === 0xd8 && picBytes.length > 5000 && picBytes.length < 500 * 1024, { status: pic.status, size: picBytes.length });
-check('una dirección de foto que no existe no entrega nada', (await fetch(`${BASE}/g/AAAAAAAAAAAAAAAA/foto.jpg`)).status === 404);
-const sample = await fetch(`${BASE}/g/muestra/foto.jpg`);
-check('hay una foto de muestra para el envío de prueba', sample.status === 200 && sample.headers.get('content-type') === 'image/jpeg');
 d = await get(e.id);
-check('en el pedido queda como plantilla enviada con la foto', d.messages.some((m) => m.kind === 'plantilla' && m.template === 'hermes_guia_foto' && m.status === 'enviado' && m.body.includes('Foto de la guía') && m.body.includes('Te adjunto la foto de tu guía')), d.messages.map((m) => [m.kind, m.template, m.status, m.body.slice(0, 40)]));
+check('en el pedido el mensaje muestra el número de guía', d.messages.some((m) => m.template === 'hermes_guia_pdf' && m.status === 'enviado' && /Guía: \S+/.test(m.body)), d.messages.map((m) => [m.kind, m.template, m.status, m.body.slice(0, 60)]));
+const sample = await fetch(`${BASE}/g/muestra/foto.jpg`);
+check('la foto de muestra sigue disponible', sample.status === 200 && sample.headers.get('content-type') === 'image/jpeg');
 
 // ── La foto no se puede sacar: sale la plantilla con el enlace, como antes ──
 const g = await order('Eli Sin Foto', '3005550005');

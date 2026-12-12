@@ -55,6 +55,8 @@ const REVIEW_LABEL: Record<string, string> = { modificacion: 'Modificación', nu
  */
 const CARRIER_RAW = `upper(replace(translate(coalesce(nullif(o.carrier, ''), o.wanted_carrier), 'áéíóúÁÉÍÓÚ', 'aeiouAEIOU'), ' ', ''))`;
 export const CARRIER_SQL = `(CASE WHEN ${CARRIER_RAW} LIKE 'INTER%' THEN 'INTERRAPIDISIMO' WHEN ${CARRIER_RAW} LIKE 'ENVIA%' THEN 'ENVIA' WHEN ${CARRIER_RAW} = 'TCC' THEN 'TCC' WHEN ${CARRIER_RAW} LIKE 'SERVIENTREGA%' THEN 'SERVIENTREGA' ELSE upper(btrim(coalesce(nullif(o.carrier, ''), o.wanted_carrier))) END)`;
+/** Grupo de la bandeja de chats: lo que despacha Hoko va aparte (aunque la guía sea de Interrapidísimo); lo demás, por transportadora. */
+const CHAT_CARRIER_SQL = `(CASE WHEN EXISTS (SELECT 1 FROM hermes_operators op WHERE op.id = o.operator_id AND lower(op.name) LIKE '%hoko%') THEN 'HOKO' ELSE coalesce(nullif(${CARRIER_SQL}, ''), 'SIN') END)`;
 
 const ORDER_COLUMNS = `o.id, o.code, o.customer_name AS "customerName", o.phone, o.address, o.city, o.department, o.notes, o.items, o.total, o.payment,
   o.status, o.awaiting, o.attention, o.attention_reason AS "attentionReason", o.seller_user_id AS "sellerUserId", u.name AS "sellerName",
@@ -825,7 +827,7 @@ export function hermesRoutes(app: FastifyInstance): void {
 
   app.get('/api/hermes/chats', guard('admin', 'supervisor'), async (req, reply) => {
     const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional();
-    const q = parse(z.object({ format: z.enum(['xlsx']).optional(), from: day, to: day, ball: z.enum(['persona', 'cliente', 'proceso', 'cerrado', 'cancelado', 'devolucion', 'rectificada', 'novedad', 'modificacion', 'nuevo_intento']).optional(), stage: z.enum(['activa', 'transito', 'bodega', 'reparto', 'finalizada', 'novedad', 'oficina', 'devolucion']).optional(), q: z.string().trim().max(80).optional() }), req.query);
+    const q = parse(z.object({ format: z.enum(['xlsx']).optional(), from: day, to: day, ball: z.enum(['persona', 'cliente', 'proceso', 'cerrado', 'cancelado', 'devolucion', 'rectificada', 'novedad', 'modificacion', 'nuevo_intento']).optional(), carrier: z.string().max(40).optional(), stage: z.enum(['activa', 'transito', 'bodega', 'reparto', 'finalizada', 'novedad', 'oficina', 'devolucion']).optional(), q: z.string().trim().max(80).optional() }), req.query);
     const FINAL = `('entregado', 'devuelto', 'cancelado')`;
     const BALL = `CASE WHEN o.attention THEN 'persona' WHEN o.status IN ${FINAL} THEN 'cerrado' WHEN o.awaiting IS NOT NULL THEN 'cliente' ELSE 'proceso' END`;
     // Etapa de la guía según el último estado que informó el operador (Hoko). Solo aplica a pedidos enlazados a una orden suya.
@@ -847,6 +849,9 @@ export function hermesRoutes(app: FastifyInstance): void {
     let dates = '';
     if (q.from) { base.push(dayStart(q.from)); dates += ` AND o.created_at >= $${base.length}::timestamptz`; }
     if (q.to) { base.push(dayStart(q.to, 1)); dates += ` AND o.created_at < $${base.length}::timestamptz`; }
+    // Los contadores por transportadora se cuentan con las fechas, sin la transportadora elegida.
+    const datesOnly = dates, baseOnly = [...base];
+    if (q.carrier) { base.push(q.carrier.toUpperCase()); dates += ` AND ${CHAT_CARRIER_SQL} = $${base.length}`; }
     let params: unknown[] = [...base];
     let where = dates;
     if (q.stage) {
@@ -922,7 +927,7 @@ export function hermesRoutes(app: FastifyInstance): void {
         .header('x-hermes-count', String(list.length))
         .send(buildXlsx('Pedidos', sheet));
     }
-    const [rows, counts, stages] = await Promise.all([
+    const [rows, counts, stages, carriers] = await Promise.all([
       db.query(
         `SELECT o.id, o.code, o.customer_name AS "customerName", o.phone, o.city, o.status, o.awaiting, o.attention, o.attention_reason AS "attentionReason",
                 o.bot_paused AS "botPaused", o.taken_by AS "takenBy", o.total, o.tracking_number AS "trackingNumber", ${BALL} AS ball, ${STAGE} AS stage, o.created_at AS "createdAt", ${RETURN} AS "isReturn", o.return_received_at AS "returnReceivedAt", o.return_received_by AS "returnReceivedBy", o.review_tag AS "reviewTag", o.review_note AS "reviewNote",
@@ -943,8 +948,13 @@ export function hermesRoutes(app: FastifyInstance): void {
                 UNION ALL SELECT 'novedad', count(*)::int FROM hermes_orders o WHERE o.company_id = $1 ${dates} AND ${NOVELTY}
                 UNION ALL SELECT o.review_tag, count(*)::int FROM hermes_orders o WHERE o.company_id = $1 ${dates} AND o.review_tag <> '' AND o.status NOT IN ${FINAL} GROUP BY 1`, base),
       db.query(`SELECT ${STAGE} AS stage, count(*)::int AS n FROM hermes_orders o WHERE o.company_id = $1 ${dates} AND o.operator_ref <> '' GROUP BY 1`, base),
+      db.query<{ carrier: string; n: number }>(`SELECT ${CHAT_CARRIER_SQL} AS carrier, count(*)::int AS n FROM hermes_orders o WHERE o.company_id = $1 ${datesOnly} AND o.status <> 'cancelado' GROUP BY 1`, baseOnly),
     ]);
-    return { serverTime: new Date(), chats: rows.rows, counts: Object.fromEntries(counts.rows.map((c) => [c.ball, c.n])), stages: Object.fromEntries(stages.rows.filter((c) => c.stage).map((c) => [c.stage, c.n])) };
+    const carrierLabel = (c: string) => (c === 'HOKO' ? 'Hoko' : c === 'SIN' ? 'Sin transportadora' : CARRIER_NAMES[c] ?? c.charAt(0) + c.slice(1).toLowerCase());
+    return {
+      serverTime: new Date(), chats: rows.rows, counts: Object.fromEntries(counts.rows.map((c) => [c.ball, c.n])), stages: Object.fromEntries(stages.rows.filter((c) => c.stage).map((c) => [c.stage, c.n])),
+      carriers: carriers.rows.sort((a, b) => (a.carrier === 'SIN' ? 1 : b.carrier === 'SIN' ? -1 : b.n - a.n)).map((c) => ({ value: c.carrier, label: carrierLabel(c.carrier), n: c.n })),
+    };
   });
 
   /**

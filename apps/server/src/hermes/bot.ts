@@ -117,7 +117,7 @@ export const TEMPLATES: { key: string; title: string; required: boolean; when: s
     sample: { order_code: 'H-000123', carrier: 'Interrapidísimo', tracking_number: '240012345678', guide_url: `${publicUrl()}/g/Ab3xK9pQ2mZt7LwD` },
   },
   {
-    key: 'hermes_guia_foto', title: 'Pedido despachado, con la foto de la guía', required: false, when: 'Al despachar, cuando el operador tiene su cuenta conectada. El cliente recibe la foto de la guía arriba del mensaje. Al crearla en Meta ponle encabezado de tipo imagen (sube cualquier foto de una guía como muestra) y un texto corto sin variables. Si está aprobada, se usa en lugar de las otras dos de despacho.',
+    key: 'hermes_guia_foto', title: 'Pedido despachado, con la foto de la guía', required: false, when: 'Ya no se usa: esta plantilla no lleva el número de guía, y el cliente y los vendedores necesitan copiarlo. Hermes manda «Pedido despachado» (o la del PDF, si está aprobada).',
     text: 'Tu pedido ya va en camino 📦 Te adjunto la foto de tu guía.',
     buttons: [],
     sample: {},
@@ -635,9 +635,9 @@ async function sendGuide(o: Order): Promise<void> {
   // Si el cliente escribió hace poco, la guía le llega como foto en el chat en vez del enlace. HERMES_GUIDE_PHOTO=0 lo apaga.
   const photo = Boolean(link) && ch.driver === 'pancake' && Boolean(ch.channel) && isWindowOpen(o) && process.env.HERMES_GUIDE_PHOTO !== '0';
   const usual = MESSAGES.guia(o, photo ? '' : link, Boolean(!photo && link && ch.templates.hermes_guia_pdf));
-  // Si el cliente no ha escrito, WhatsApp solo deja mandar plantillas: la foto va arriba de la plantilla que la lleva, si la empresa la tiene aprobada.
-  const withPhoto = !photo && Boolean(link) && ch.driver === 'pancake' && Boolean(ch.channel) && !isWindowOpen(o) && Boolean(ch.templates.hermes_guia_foto) && process.env.HERMES_GUIDE_PHOTO !== '0';
-  await send(o, withPhoto ? { ...MESSAGES.guia(o), template: 'hermes_guia_foto', params: {}, image: `${link}/foto.jpg`, fallback: usual } : usual);
+  // Si el cliente no ha escrito, WhatsApp solo deja mandar plantillas. Va la que trae el número de guía escrito (y el enlace
+  // al PDF si está aprobada), no la de solo foto: el cliente y los vendedores en Pancake necesitan poder copiar el número.
+  await send(o, usual);
   if (!photo) return;
   await db.query(
     `INSERT INTO hermes_messages (company_id, order_id, phone, direction, kind, template, body, buttons, status, sender, delivery)
