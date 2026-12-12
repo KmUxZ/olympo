@@ -435,7 +435,13 @@ check('si después escribe un reclamo, ahí sí queda para una persona', Boolean
 {
   const ven1 = await login('vendedora1'), ven2 = await login('vendedora2');
   const inboxOf = async (who) => (await call('GET', '/api/athena/inbox', who)).json;
-  const qid = q2.id, q1id = q1.id;
+  // Dos chats propios, para no cambiarles el estado a los que se revisan más adelante.
+  const M1 = `${PAGE}_573009990701`, M2 = `${PAGE}_573009990702`;
+  tagsOf[M1] = [{ id: 7, text: 'venta' }]; tagsOf[M2] = [{ id: 7, text: 'venta' }];
+  write(M1, 'me llegó dañado el pedido', null); write(M2, 'quiero la devolución de mi plata', null);
+  await poll();
+  const m1 = await byPhone('3009990701'), m2 = await byPhone('3009990702');
+  const qid = m1?.id, q1id = m2?.id;
   let b1 = await inboxOf(ven1);
   check('el vendedor ve en «Mis chats» los chats que Athena pasó a una persona, con el motivo', b1.chats?.some((c) => c.id === qid && c.attention && !c.mine && /Reclamo/.test(c.handoffReason)) && b1.chats.some((c) => c.id === q1id), b1);
   check('y no ve los chats que Athena atiende sola', !b1.chats.some((c) => c.status === 'bot' && !c.attention), b1.chats?.filter((c) => c.status === 'bot'));
@@ -451,15 +457,15 @@ check('si después escribe un reclamo, ahí sí queda para una persona', Boolean
   const r2 = await call('POST', `/api/athena/inbox/${qid}/message`, ven2, { body: 'hola' });
   const r3 = await call('POST', `/api/athena/inbox/${qid}/release`, ven2, {});
   check('otro vendedor no puede abrirlo, escribirle ni soltarlo', r.status === 404 && r2.status === 404 && r3.status === 404, [r.status, r2.status, r3.status]);
-  const before = sentTo(Q2).length;
+  const before = sentTo(M1).length;
   r = await call('POST', `/api/athena/inbox/${qid}/message`, ven1, { body: 'Hola, ya reviso tu pedido' });
-  check('lo que escribe en «Mis chats» sale por WhatsApp (Pancake)', r.status === 200 && sentTo(Q2).slice(before).some((x) => x.message === 'Hola, ya reviso tu pedido'), [r.status, sentTo(Q2).slice(before)]);
-  write(Q2, 'te escribo por acá también', 'Karol');
+  check('lo que escribe en «Mis chats» sale por WhatsApp (Pancake)', r.status === 200 && sentTo(M1).slice(before).some((x) => x.message === 'Hola, ya reviso tu pedido'), [r.status, sentTo(M1).slice(before)]);
+  write(M1, 'te escribo por acá también', 'Karol');
   await poll();
   let d1 = (await call('GET', `/api/athena/inbox/${qid}`, ven1)).json;
   check('lo que se contesta en Pancake aparece en el mismo chat, con quién lo escribió, y sigue siendo suyo', d1.messages.some((m) => m.role === 'persona' && m.sender === 'Karol' && m.body === 'te escribo por acá también') && d1.chat.mine && d1.messages.filter((m) => m.body === 'Hola, ya reviso tu pedido').length === 1, d1);
-  check('mientras lo tiene, Athena no le escribe', sentTo(Q2).slice(before).every((x) => ['Hola, ya reviso tu pedido'].includes(x.message)), sentTo(Q2).slice(before));
-  write(Q2, 'gracias, quedo atento', null);
+  check('mientras lo tiene, Athena no le escribe', sentTo(M1).slice(before).every((x) => ['Hola, ya reviso tu pedido'].includes(x.message)), sentTo(M1).slice(before));
+  write(M1, 'gracias, quedo atento', null);
   await poll();
   b1 = await inboxOf(ven1);
   check('si el cliente vuelve a escribir, se le avisa solo a quien lo tomó', b1.chats.some((c) => c.id === qid && c.mine && c.attention) && !(await inboxOf(ven2)).chats.some((c) => c.id === qid), b1.chats.find((c) => c.id === qid));
