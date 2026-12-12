@@ -14,6 +14,12 @@ import type { OperatorList } from './Operators';
 interface Order { id: string; code: string; customerName: string; phone: string; city: string; items: { name: string; qty: number; free?: boolean }[]; total: number; payment: string; status: string; attention: boolean; attentionReason: string; addressCheck: { level: string } | null; customerRisk: string; sellerName: string | null; carrier: string; trackingNumber: string; operatorId: string | null; operatorName: string | null; createdAt: string; address: string; customerDocument?: string; guideState?: string; storeName?: string; wantedCarrier?: string }
 
 const TABS: [string, string][] = [['', 'Todos'], ['atencion', 'Por atender'], ['por_confirmar', 'Por confirmar'], ['confirmado', 'Por despachar'], ['despachado', 'Despachados'], ['en_reparto', 'En reparto'], ['novedad', 'Con novedad'], ['entregado', 'Entregados'], ['devuelto', 'Devueltos'], ['cancelado', 'Cancelados']];
+/** Los estados en el orden en que avanza un pedido, por grupos, con el color que los distingue. */
+const TAB_GROUPS: { title: string; tabs: [string, string, string][] }[] = [
+  { title: 'Antes de salir', tabs: [['atencion', 'Por atender', 'danger'], ['por_confirmar', 'Por confirmar', 'info'], ['confirmado', 'Por despachar', 'accent']] },
+  { title: 'En camino', tabs: [['despachado', 'Despachados', 'accent'], ['en_reparto', 'En reparto', 'accent'], ['novedad', 'Con novedad', 'warn']] },
+  { title: 'Cerrados', tabs: [['entregado', 'Entregados', 'ok'], ['devuelto', 'Devueltos', 'muted'], ['cancelado', 'Cancelados', 'muted']] },
+];
 
 /** La vendedora tiene su propia pantalla: solo lo que subió y lo que debe corregir. */
 export function HermesOrders() {
@@ -105,13 +111,31 @@ function ManageOrders() {
       <ErrorNote error={error} />
 
       <div className="row" style={{ flexWrap: 'wrap' }}>
-        <div className="tabs grow" role="tablist" style={{ flexWrap: 'wrap', minWidth: 'min(100%, 560px)' }}>
-          {TABS.map(([v, label]) => (
-            <button key={v} role="tab" aria-selected={tab === v} onClick={() => setTab(v)}>
-              {label}{v === 'atencion' ? attention > 0 && <> <Badge tone="danger">{attention}</Badge></> : v && count(v) > 0 && <span className="tab-count">{count(v).toLocaleString('es-CO')}</span>}
-            </button>
+        <div className="status-tabs" role="tablist" aria-label="Estado del pedido">
+          <button role="tab" className="status-tab all" aria-selected={tab === ''} onClick={() => setTab('')}>
+            <span className="status-label">Todos</span>
+            <span className="status-n">{TABS.slice(2).reduce((n, [v]) => n + count(v), 0).toLocaleString('es-CO')}</span>
+          </button>
+          {TAB_GROUPS.map((g) => (
+            <div key={g.title} className="status-group" role="presentation">
+              <span className="status-group-title">{g.title}</span>
+              <div className="status-group-tabs">
+                {g.tabs.map(([v, label, tone]) => {
+                  const n = v === 'atencion' ? attention : count(v);
+                  return (
+                    <button key={v} role="tab" className={`status-tab tone-${tone} ${n === 0 ? 'empty' : ''} ${v === 'atencion' && n > 0 ? 'alert' : ''}`} aria-selected={tab === v} onClick={() => setTab(v)}>
+                      <span className="status-dot" aria-hidden="true" />
+                      <span className="status-label">{label}</span>
+                      <span className="status-n">{n.toLocaleString('es-CO')}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           ))}
         </div>
+      </div>
+      <div className="row" style={{ flexWrap: 'wrap' }}>
         <input aria-label="Buscar pedido" placeholder="Buscar por nombre, teléfono, pedido o guía" value={search} onChange={(e) => setSearch(e.target.value)} style={{ maxWidth: 320 }} />
         {withLabel.length > 0 && <a className="btn" href={path.replace('/api/hermes/orders?', '/api/hermes/labels?')} target="_blank" rel="noopener noreferrer" title="Abre las etiquetas de todos los pedidos con guía que cumplen los filtros de esta lista, de a 100 por hoja, para imprimirlas con Ctrl+P">Imprimir etiquetas</a>}
         <a className="btn" href="/api/hermes/guides/failed" download title="Descarga en Excel los pedidos que quedaron sin guía por un error, con su código Hermes. Corrígelos en Excel y vuelve a importarlos en «Importar pedidos» para reintentar las guías, sin crear pedidos repetidos">Guías con error</a>
