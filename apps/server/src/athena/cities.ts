@@ -37,7 +37,8 @@ function load(): Map<string, Entry[]> {
     const entry = { value, name, department };
     // «LAS PLATAS (SANTAFE)» también se encuentra por «LAS PLATAS».
     const short = plain(value.slice(0, cut).split('(')[0]);
-    for (const key of new Set([name, short])) if (key) (index.get(key) ?? index.set(key, []).get(key)!).push(entry);
+    // «SANTAFE DE ANTIOQUIA» también se encuentra por «Santa Fe de Antioquia»: se guarda además sin espacios.
+    for (const key of new Set([name, short, name.replace(/ /g, '')])) if (key) (index.get(key) ?? index.set(key, []).get(key)!).push(entry);
   }
   return index;
 }
@@ -58,7 +59,7 @@ export function resolveCity(rawCity: string, rawDepartment = '', opts: { office?
   const bogota = opts.office ? undefined : (BOGOTA[city] ?? (parts.length > 1 ? BOGOTA[plain(rawCity)] : undefined));
   if (bogota) return { ok: true, value: bogota, saleType: 'Bogotá' };
 
-  const found = load().get(city) ?? [];
+  const found = load().get(city) ?? load().get(city.replace(/ /g, '')) ?? [];
   if (!found.length) return { ok: false, reason: 'no_encontrada' };
   // El mismo par ciudad/departamento puede venir repetido con otra escritura: basta el primero.
   const byDepartment = new Map<string, Entry>();

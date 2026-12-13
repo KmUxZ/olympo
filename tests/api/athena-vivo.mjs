@@ -546,6 +546,15 @@ check('el panel cuenta las retomas enviadas y cuántas tuvieron respuesta', r.js
 await call('PUT', '/api/athena/followups', adm, FU('RETOMA UNO', 'RETOMA DOS', false));
 await wait(3500);
 check('apagadas, no sale ninguna', (await runFollow()) === 0 && retomas(F1, 'RETOMA DOS') === 1);
+// Athena le contesta tarde (el cliente escribió hace rato): la retoma no sale enseguida detrás de su respuesta.
+await call('PUT', '/api/athena/followups', adm, FU('RETOMA UNO', 'RETOMA DOS'));
+await wait(1100);
+const F3 = `${PAGE}_573001119903`;
+write(F3, 'hola, me ayudas con un pedido?', null);
+await wait(6000);
+await poll();
+check('si Athena contesta tarde, la retoma no sale enseguida: el tiempo cuenta desde su respuesta', sentTo(F3).length === 1 && (await runFollow()) === 0 && retomas(F3, 'RETOMA UNO') === 0, sentTo(F3));
+await call('PUT', '/api/athena/followups', adm, FU('RETOMA UNO', 'RETOMA DOS', false));
 
 // ── Cliente que ya compró: vuelve a escribir días después y Athena sabe que no es un cliente nuevo ──
 const P1 = `${PAGE}_573001118801`, P2 = `${PAGE}_573001118802`;
