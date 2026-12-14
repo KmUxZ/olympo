@@ -75,5 +75,17 @@ b = (await login('admin@clienteb.test', reset.json.tempPassword)).cookie;
 await call('POST', '/api/auth/change-password', b, { current: reset.json.tempPassword, next: 'otra-clave-b-456' });
 check('nueva vendedora tras ampliar', (await call('POST', '/api/users', b, { name: 'Vendedora B2', email: 'v2@clienteb.test', role: 'seller' })).status === 200);
 
+
+// Llaves de IA por empresa.
+check('llaves de IA: solo la plataforma las ve', (await call('GET', '/api/platform/ai-keys', sup)).status === 403 && (await call('GET', '/api/platform/ai-keys', b)).status === 403);
+const keys = await call('GET', '/api/platform/ai-keys', plat);
+const rowB = keys.json.companies?.find((c) => c.id === bId);
+check('llaves de IA: la empresa sale sin llave propia y con su gasto medido', keys.status === 200 && rowB && rowB.keyHint === null && rowB.measuredMonthUsd === 0 && keys.json.adminReady === false, JSON.stringify(keys.json).slice(0, 300));
+check('una llave que no es de Anthropic se rechaza', (await call('PUT', `/api/platform/companies/${bId}/ai-key`, plat, { key: 'hola-esto-no-es-una-llave-123' })).status === 400);
+check('la llave de administrador no se acepta como llave del bot', (await call('PUT', `/api/platform/companies/${bId}/ai-key`, plat, { key: 'sk-ant-admin01-aaaaaaaaaaaaaaaaaaaaaaaa' })).status === 400);
+check('una empresa no puede poner llaves', (await call('PUT', `/api/platform/companies/${bId}/ai-key`, b, { key: 'sk-ant-api03-aaaaaaaaaaaaaaaaaaaaaaaa' })).status === 403);
+check('sin llave de administrador no se crean espacios', (await call('POST', `/api/platform/companies/${bId}/ai-workspace`, plat)).status === 400);
+check('quitar la llave deja a la empresa con la general', (await call('DELETE', `/api/platform/companies/${bId}/ai-key`, plat)).status === 200);
+
 console.log(failures ? `\n${failures} FALLOS` : '\nTODO OK');
 process.exit(failures ? 1 : 0);

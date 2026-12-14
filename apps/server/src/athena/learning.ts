@@ -1,5 +1,6 @@
 // Athena · aprendizajes: lee los chats que atendió el vendedor (los que Athena ve en sombra o que una persona tomó)
 // y propone lecciones de cómo vende. Nada se aplica solo: un administrador aprueba cada lección.
+import { aiFor } from '../core/ai-keys.ts';
 import { db } from '../db/db.ts';
 import { aiReady, extractLessons } from './brain.ts';
 import { settingsOf } from './engine.ts';
@@ -60,7 +61,7 @@ export async function studyLine(companyId: string, lineId: string, auto = false)
   const known = (await db.query<{ lesson: string }>(`SELECT lesson FROM athena_lessons WHERE company_id = $1 AND (line_id IS NULL OR line_id = $2) ORDER BY created_at DESC LIMIT 80`, [companyId, lineId])).rows.map((r) => r.lesson);
   const model = (await settingsOf(companyId)).model;
   try {
-    const out = await extractLessons(model, chats, known);
+    const out = await extractLessons(await aiFor(companyId), model, chats, known);
     const seen = new Set(known.map((k) => k.toLowerCase()));
     const fresh = out.lessons.filter((l) => !seen.has(l.lesson.toLowerCase()));
     for (const l of fresh) {

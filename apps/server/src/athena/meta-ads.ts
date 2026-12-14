@@ -5,6 +5,7 @@
 //   3. La IA compara el texto y la página con el catálogo. Si está segura, lo asigna; si duda, lo deja sugerido;
 //      si es algo que no está en el catálogo, crea un borrador apagado para que alguien lo revise.
 // Nunca se publica ni se cambia nada en Meta.
+import { aiFor } from '../core/ai-keys.ts';
 import { db } from '../db/db.ts';
 import { audit } from '../core/http.ts';
 import { decryptSecret, encryptSecret } from '../core/secrets.ts';
@@ -466,7 +467,7 @@ async function decide(companyId: string, link: string, ad: Found, autoAssign: bo
     `SELECT id, name, price, offers, description, form_page, extra_pages, active, origin FROM athena_products WHERE company_id = $1 AND (active OR origin = 'anuncio') ORDER BY active DESC, created_at`,
     [companyId],
   )).rows;
-  const m = await matchAdToProduct(BASE_MODEL, { pageName: ad.pageName, text: ad.body }, products.map((p) => ({ name: p.name, price: p.price, offers: p.offers, description: p.description, pages: pagesOf(p), draft: !p.active })));
+  const m = await matchAdToProduct(await aiFor(companyId), BASE_MODEL, { pageName: ad.pageName, text: ad.body }, products.map((p) => ({ name: p.name, price: p.price, offers: p.offers, description: p.description, pages: pagesOf(p), draft: !p.active })));
   const cost = costUsd(BASE_MODEL, m.usage);
   await recordSpend(companyId, 'anuncio', BASE_MODEL, m.usage);
   const product = m.product ? products[m.product - 1] : undefined;

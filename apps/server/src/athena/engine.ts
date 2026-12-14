@@ -1,5 +1,6 @@
 // Athena · motor de conversación: recibe el mensaje del cliente, consulta al cerebro y ejecuta lo que pida
 // (guardar datos, crear el pedido en Hermes, pasar a una persona). Todo queda escrito en la conversación.
+import { aiFor, noteKeyStatus } from '../core/ai-keys.ts';
 import { db } from '../db/db.ts';
 import { decryptSecret } from '../core/secrets.ts';
 import * as pancake from '../hermes/pancake.ts';
@@ -232,14 +233,19 @@ async function adState(c: Conversation): Promise<string> {
  * La consulta a la IA de un turno. Lo que cuesta queda en el mensaje de Athena cuando hay respuesta; cuando no la hay
  * (Athena no escribió nada, o la consulta falló a medias) se anota aparte, para que el gasto del día esté completo.
  */
-async function askAI(companyId: string, ...args: Parameters<typeof replyWithAI>): Promise<Awaited<ReturnType<typeof replyWithAI>>> {
+type AfterClient<T extends unknown[]> = T extends [unknown, ...infer R] ? R : never;
+async function askAI(companyId: string, ...args: AfterClient<Parameters<typeof replyWithAI>>): Promise<Awaited<ReturnType<typeof replyWithAI>>> {
   try {
-    const out = await replyWithAI(...args);
+    const out = await replyWithAI(await aiFor(companyId), ...args);
+    void noteKeyStatus(companyId, 'ok');
     if (!out.reply) await recordSpend(companyId, 'sin_respuesta', args[1], out.usage);
     noteAI(true);
     return out;
   } catch (err) {
     noteAI(false, err);
+    const status = (err as { status?: number } | null)?.status;
+    if (status === 401 || status === 403) void noteKeyStatus(companyId, 'Anthropic rechazó la llave de esta empresa.');
+    else if (/credit|saldo|billing/i.test(String((err as Error | null)?.message ?? ''))) void noteKeyStatus(companyId, 'La cuenta de Anthropic de esta empresa se quedó sin créditos.');
     await recordSpend(companyId, 'fallida', args[1], (err as { usage?: { input: number; output: number; cached: number; write: number } } | null)?.usage);
     throw err;
   }
@@ -309,7 +315,7 @@ export async function complaintCheck(companyId: string, turns: { who: 'cliente' 
   if (!aiReady() || (await spendOf(companyId)).overBudget) return byWords();
   try {
     const { model } = await settingsOf(companyId);
-    const r = await looksLikeComplaint(model, turns);
+    const r = await looksLikeComplaint(await aiFor(companyId), model, turns);
     return { complaint: r.complaint, reason: r.reason, meta: usageMeta(r.usage, model) };
   } catch {
     return byWords();

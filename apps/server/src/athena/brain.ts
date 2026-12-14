@@ -257,7 +257,6 @@ const TOOLS: Anthropic.Beta.BetaTool[] = [
   },
 ];
 
-let client: Anthropic | null = null;
 
 /**
  * Última barrera antes de que el texto le llegue al cliente: quita lo que no es para él. Notas para el equipo,
@@ -334,8 +333,7 @@ export function parseLessons(said: string): Lesson[] {
 }
 
 /** Lee chats ya terminados y propone lecciones de cómo vende el vendedor. No le responde a nadie. Lanza si la API falla. */
-export async function extractLessons(model: string, chats: string[], known: string[]): Promise<{ lessons: Lesson[]; usage: { input: number; output: number; cached: number; write: number } }> {
-  client ??= new Anthropic({ timeout: AI_TIMEOUT_MS, maxRetries: 1 });
+export async function extractLessons(client: Anthropic, model: string, chats: string[], known: string[]): Promise<{ lessons: Lesson[]; usage: { input: number; output: number; cached: number; write: number } }> {
   const response = await client.beta.messages.create({
     model,
     max_tokens: 4000,
@@ -349,8 +347,7 @@ export async function extractLessons(model: string, chats: string[], known: stri
 }
 
 /** ¿Lo último que escribió el cliente es un reclamo? Lee el chat y no le responde a nadie. Lanza si la API falla. */
-export async function looksLikeComplaint(model: string, turns: { who: 'cliente' | 'equipo'; text: string }[]): Promise<{ complaint: boolean; reason: string; usage: { input: number; output: number; cached: number; write: number } }> {
-  client ??= new Anthropic({ timeout: AI_TIMEOUT_MS, maxRetries: 1 });
+export async function looksLikeComplaint(client: Anthropic, model: string, turns: { who: 'cliente' | 'equipo'; text: string }[]): Promise<{ complaint: boolean; reason: string; usage: { input: number; output: number; cached: number; write: number } }> {
   const chat = turns.slice(-30).map((t) => `${t.who === 'cliente' ? 'Cliente' : 'Tienda'}: ${t.text.slice(0, 600)}`).join('\n');
   const response = await client.beta.messages.create({
     model,
@@ -402,11 +399,11 @@ export function parseAdMatch(said: string): AdMatch {
 
 /** ¿De cuál producto del catálogo es este anuncio? Lanza si la API falla. */
 export async function matchAdToProduct(
+  client: Anthropic,
   model: string,
   ad: { pageName: string; text: string },
   products: { name: string; price: number; offers: string; description: string; pages: string[]; draft: boolean }[],
 ): Promise<AdMatch & { usage: { input: number; output: number; cached: number; write: number } }> {
-  client ??= new Anthropic({ timeout: AI_TIMEOUT_MS, maxRetries: 1 });
   const list = products.map((p, i) => `${i + 1}. ${p.name}${p.draft ? ' (borrador, aún no se vende)' : ''} — ${money(p.price)}${p.offers ? ` · Ofertas: ${p.offers.replace(/\s+/g, ' ').slice(0, 300)}` : ''}${p.pages.length ? ` · Páginas: ${p.pages.join(', ')}` : ''}${p.description ? ` · ${p.description.replace(/\s+/g, ' ').slice(0, 200)}` : ''}`).join('\n');
   const response = await client.beta.messages.create({
     model,
@@ -441,8 +438,7 @@ export function withoutRepeats(text: string): string {
 /** Foto de un producto del catálogo, para que la IA compare con ella la foto que mandó el cliente. */
 export interface CatalogPhoto { name: string; mime: string; data: string }
 
-export async function replyWithAI(k: Knowledge, model: string, history: Turn[], state: string, tools: Tools, refs: CatalogPhoto[] = []): Promise<BrainOutput> {
-  client ??= new Anthropic({ timeout: AI_TIMEOUT_MS, maxRetries: 1 });
+export async function replyWithAI(client: Anthropic, k: Knowledge, model: string, history: Turn[], state: string, tools: Tools, refs: CatalogPhoto[] = []): Promise<BrainOutput> {
   // El primer mensaje debe ser del cliente; lo que diga una persona del equipo cuenta como turno de la asesora.
   const start = history.findIndex((t) => t.role === 'cliente');
   const turns = history.slice(Math.max(0, start)).slice(-40);
