@@ -187,7 +187,8 @@ export function shortOrder(text: string, catalog = ''): string {
     if (g) { g.qty += it.qty; g.descs.push({ qty: it.qty, desc: it.desc }); }
     else groups.push({ qty: it.qty, noun: it.noun, size: it.size, descs: [{ qty: it.qty, desc: it.desc }] });
   }
-  const plural = (n: string, q: number) => (q > 1 && !/S$/.test(n) ? `${n}${/[AEIOUÁÉÍÓÚ]$/.test(n) ? 'S' : 'ES'}` : n);
+  // Las prendas con nombre en inglés que terminan en «r» (bóxer, jogger) se dejan como las escriben los vendedores: «12 BÓXER».
+  const plural = (n: string, q: number) => (q > 1 && !/[SR]$/.test(n) ? `${n}${/[AEIOUÁÉÍÓÚ]$/.test(n) ? 'S' : 'ES'}` : n);
   /** Las palabras que están en todos los textos («PUMA», «AIR FORCE»), en el orden del primero. */
   const common = (texts: string[]) => {
     const lists = texts.map((t) => t.split(' ').filter(Boolean));
@@ -216,6 +217,19 @@ export function shortOrder(text: string, catalog = ''): string {
     });
     return [String(total), plural(gs[0].noun, total), extraFor(gs[0].noun), head.join(' '), parts.join(' + ')].filter(Boolean).join(' ');
   }).join(' + ');
+  // Varias prendas con una sola talla entre todas («12 bóxer talla M surtidos + 1 medias»): la talla va una sola vez,
+  // al final, y después los colores o diseños («12 BÓXERES + MEDIAS T:M SURTIDOS»), como lo escriben los vendedores.
+  const oneSize = [...new Set(items.map((x) => x.size).filter(Boolean))];
+  if (nouns.length > 1 && oneSize.length === 1) {
+    const names = nouns.map((k, i) => {
+      const gs = groups.filter((g) => key(g.noun) === k);
+      const total = gs.reduce((n, g) => n + g.qty, 0);
+      return [i > 0 && total === 1 ? '' : String(total), plural(gs[0].noun, total), extraFor(gs[0].noun)].filter(Boolean).join(' ');
+    });
+    const descs = [...new Set(items.map((x) => x.desc).filter(Boolean))];
+    const joined = [names.join(' + '), `T:${oneSize[0]}`, descs.join(', ')].filter(Boolean).join(' ');
+    if (joined.length <= light.length + 40) return joined;
+  }
   // Comprobación: las mismas tallas y la misma cantidad total que escribió Athena.
   const sizesIn = items.map((x) => x.size).filter(Boolean).sort().join();
   const sizesOut = groups.flatMap((g) => g.descs.map(() => g.size)).filter(Boolean).sort().join();
