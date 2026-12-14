@@ -40,6 +40,18 @@ function ManageOrders() {
   const [carrier, setCarrier] = useState('');
   const [chosen, setChosen] = useState<string[]>([]);
   const [target, setTarget] = useState('');
+  const missingPhoto = useApi<{ orders: number }>('/api/hermes/guides/missing-photo', 120_000);
+  const [resending, setResending] = useState(false);
+  async function resendPhotos() {
+    const n = missingPhoto.data?.orders ?? 0;
+    if (!n || !confirm(`¿Mandarle la foto de la guía a ${n.toLocaleString('es-CO')} cliente(s) que no la recibieron? Cada uno recibe un WhatsApp (plantilla).`)) return;
+    setResending(true);
+    try {
+      const r = await api('POST', '/api/hermes/guides/resend-photo');
+      setNotice(`Foto de la guía en cola para ${r.queued.toLocaleString('es-CO')} cliente(s)${r.skipped ? `; ${r.skipped} no se pudieron (sin plantilla o sin foto de la guía)` : ''}.`);
+      await missingPhoto.reload();
+    } catch (e) { setNotice((e as Error).message); } finally { setResending(false); }
+  }
   const [error, setError] = useState<string | null>(null);
   const ops = useApi<OperatorList>('/api/hermes/operators');
   const operators = ops.data?.operators ?? [];
@@ -138,6 +150,7 @@ function ManageOrders() {
       <div className="row" style={{ flexWrap: 'wrap' }}>
         <input aria-label="Buscar pedido" placeholder="Buscar por nombre, teléfono, pedido o guía" value={search} onChange={(e) => setSearch(e.target.value)} style={{ maxWidth: 320 }} />
         {withLabel.length > 0 && <a className="btn" href={path.replace('/api/hermes/orders?', '/api/hermes/labels?')} target="_blank" rel="noopener noreferrer" title="Abre las etiquetas de todos los pedidos con guía que cumplen los filtros de esta lista, de a 300 por hoja, para imprimirlas con Ctrl+P">Imprimir etiquetas</a>}
+        {(missingPhoto.data?.orders ?? 0) > 0 && <button className="btn" disabled={resending} onClick={() => void resendPhotos()} title="Les manda la foto de la guía a los clientes despachados que todavía no la han recibido">Reenviar foto de la guía ({missingPhoto.data!.orders.toLocaleString('es-CO')})</button>}
         <a className="btn" href="/api/hermes/guides/failed" download title="Descarga en Excel los pedidos que quedaron sin guía por un error, con su código Hermes. Corrígelos en Excel y vuelve a importarlos en «Importar pedidos» para reintentar las guías, sin crear pedidos repetidos">Guías con error</a>
         {operators.some((op) => op.active) && <button className="btn" onClick={() => setUploading(true)} title="Sube el PDF de etiquetas de Interrapidísimo (o el Excel de un operador): cada guía se casa con su pedido confirmado y se despacha.">Subir guías (PDF)</button>}
         {operators.length > 0 && (

@@ -659,6 +659,22 @@ export function hermesRoutes(app: FastifyInstance): void {
    * más el código Hermes y el error. Se corrige en Excel y se vuelve a importar: Hermes corrige esos pedidos y reintenta la guía.
    * Con `codes` trae solo esos pedidos (los que fallaron en una carga); sin él, todos los que siguen abiertos.
    */
+  /** Pedidos despachados hoy o antes que no recibieron la foto de la guía: cuántos, y reenviársela solo a esos. */
+  app.get('/api/hermes/guides/missing-photo', guard('admin', 'supervisor'), async (req) => {
+    const { rows } = await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM hermes_orders o WHERE o.company_id = $1 AND o.dispatched_at >= now() - interval '7 days' AND ${bot.MISSING_GUIDE_PHOTO}`, [req.ctx.companyId]);
+    return { orders: rows[0]?.n ?? 0 };
+  });
+  app.post('/api/hermes/guides/resend-photo', guard('admin', 'supervisor'), async (req) => {
+    const { rows } = await db.query<{ id: string }>(`SELECT o.id FROM hermes_orders o WHERE o.company_id = $1 AND o.dispatched_at >= now() - interval '7 days' AND ${bot.MISSING_GUIDE_PHOTO} ORDER BY o.dispatched_at LIMIT 2000`, [req.ctx.companyId]);
+    let queued = 0, skipped = 0;
+    for (const r of rows) {
+      const o = await bot.getOrder(req.ctx.companyId, r.id);
+      if (o && (await bot.sendGuidePhoto(o))) queued++; else skipped++;
+    }
+    await auditBy(req.ctx, { action: 'hermes.reenviar_foto_guia', entityType: 'pedido', summary: `Reenvió la foto de la guía a ${queued} pedido(s) que no la habían recibido`, metadata: { queued, skipped } });
+    return { queued, skipped };
+  });
+
   app.get('/api/hermes/guides/failed', guard('admin', 'supervisor'), async (req, reply) => {
     const q = parse(z.object({ codes: z.string().max(20_000).optional() }), req.query);
     const codes = (q.codes ?? '').split(',').map((c) => c.trim().toUpperCase()).filter(Boolean).slice(0, 1000);
