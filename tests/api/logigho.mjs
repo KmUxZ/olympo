@@ -159,6 +159,10 @@ if (link) {
   const next = await open('/api/hermes/labels?status=despachado&page=2&after=' + inOrder[0], adm);
   const nextIds = next.status === 200 ? idsIn(await next.text()) : [];
   check('cada hoja sigue donde quedó la anterior', inOrder.length >= 1 && (inOrder.length === 1 ? next.status === 404 : next.status === 200) && nextIds.join() === inOrder.slice(1).join(), [next.status, inOrder.length, nextIds.length]);
+  // Un lote de 300 etiquetas va en una sola dirección: el servidor tiene que aceptarla completa.
+  const many = Array.from({ length: 300 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`).join(',');
+  const big = await open(`/api/hermes/labels?ids=${o1.id},${many}`, adm);
+  check('una hoja de 300 etiquetas por lote se abre (la dirección no es demasiado larga)', big.status === 200 && (await big.text()).includes(`/api/hermes/orders/${o1.id}/label.jpg`), big.status);
   check('una hoja que no existe o un filtro sin pedidos no falla', (await open('/api/hermes/labels?status=despachado&page=9', adm)).status === 404 && (await open('/api/hermes/labels?q=nadie-se-llama-asi', adm)).status === 404 && (await open('/api/hermes/labels?status=confirmado', adm)).status === 404);
   res = await open(`/api/hermes/orders/${o1.id}/label.jpg`, adm);
   const jpg = Buffer.from(await res.arrayBuffer());

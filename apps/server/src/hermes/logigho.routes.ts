@@ -10,7 +10,7 @@ import { guidePdfUrl, labelImage, labelPdf, pdfjsFile } from './guide-image.ts';
 import { CARRIER_SQL } from './routes.ts';
 
 /** Cuántas etiquetas caben en una hoja de impresión. */
-const LABELS_PER_SHEET = 100;
+const LABELS_PER_SHEET = 300;
 
 // Lo que corre en la hoja de etiquetas. Va en su propio archivo porque la página no admite scripts escritos dentro.
 // Mientras falte alguna imagen, la hoja no deja imprimir: una etiqueta a medio bajar sale con la mitad en gris.
@@ -262,7 +262,7 @@ export function logighoRoutes(app: FastifyInstance): void {
   app.get('/api/hermes/labels', guard('admin', 'supervisor'), async (req, reply) => {
     const q = parse(
       z.object({
-        ids: z.string().max(4000).optional(), status: z.string().trim().max(30).optional(), attention: z.enum(['1']).optional(), operator: z.uuid().or(z.literal('ninguno')).optional(),
+        ids: z.string().max(LABELS_PER_SHEET * 37 + 100).optional(), status: z.string().trim().max(30).optional(), attention: z.enum(['1']).optional(), operator: z.uuid().or(z.literal('ninguno')).optional(),
         store: z.string().trim().max(80).optional(), carrier: z.string().trim().max(40).optional(), q: z.string().trim().max(80).optional(), today: z.enum(['1']).optional(), day: z.string().regex(/^(\d{4}-\d{2}-\d{2}|todos)$/).optional(), page: z.coerce.number().int().min(1).max(500).default(1), after: z.uuid().optional(),
       }),
       req.query,
@@ -282,7 +282,7 @@ export function logighoRoutes(app: FastifyInstance): void {
       without = rows.filter((o) => !o.tracking_number);
       total = withGuide.length;
     } else {
-      // Los mismos filtros de la lista de pedidos: salen todos los que cumplen, de a 100 por hoja.
+      // Los mismos filtros de la lista de pedidos: salen todos los que cumplen, de a 300 por hoja.
       // Van de la más antigua a la más nueva, y cada hoja empieza justo después de la última etiqueta de la anterior
       // (`after`): así, si se despachan guías mientras se imprime, quedan al final y ninguna se repite ni se salta.
       const params: unknown[] = [req.ctx.companyId];

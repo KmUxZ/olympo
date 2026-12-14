@@ -137,7 +137,7 @@ function ManageOrders() {
       </div>
       <div className="row" style={{ flexWrap: 'wrap' }}>
         <input aria-label="Buscar pedido" placeholder="Buscar por nombre, teléfono, pedido o guía" value={search} onChange={(e) => setSearch(e.target.value)} style={{ maxWidth: 320 }} />
-        {withLabel.length > 0 && <a className="btn" href={path.replace('/api/hermes/orders?', '/api/hermes/labels?')} target="_blank" rel="noopener noreferrer" title="Abre las etiquetas de todos los pedidos con guía que cumplen los filtros de esta lista, de a 100 por hoja, para imprimirlas con Ctrl+P">Imprimir etiquetas</a>}
+        {withLabel.length > 0 && <a className="btn" href={path.replace('/api/hermes/orders?', '/api/hermes/labels?')} target="_blank" rel="noopener noreferrer" title="Abre las etiquetas de todos los pedidos con guía que cumplen los filtros de esta lista, de a 300 por hoja, para imprimirlas con Ctrl+P">Imprimir etiquetas</a>}
         <a className="btn" href="/api/hermes/guides/failed" download title="Descarga en Excel los pedidos que quedaron sin guía por un error, con su código Hermes. Corrígelos en Excel y vuelve a importarlos en «Importar pedidos» para reintentar las guías, sin crear pedidos repetidos">Guías con error</a>
         {operators.some((op) => op.active) && <button className="btn" onClick={() => setUploading(true)} title="Sube el PDF de etiquetas de Interrapidísimo (o el Excel de un operador): cada guía se casa con su pedido confirmado y se despacha.">Subir guías (PDF)</button>}
         {operators.length > 0 && (
