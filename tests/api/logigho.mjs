@@ -261,6 +261,12 @@ platform.set(g4, { Numeropreenvio: g4, Estado: 'Devolucion Completada', 'Fecha D
 check('entregado en LogiGho → entregado en Hermes', await until(async () => (await get(o1.id)).order.status === 'entregado'), (await get(o1.id)).order.status);
 check('devuelto en LogiGho → devuelto en Hermes', await until(async () => (await get(o4.id)).order.status === 'devuelto'), (await get(o4.id)).order.status);
 check('un pedido sin novedades en LogiGho sigue despachado', (await get(o5.id)).order.status === 'despachado');
+const g5 = (await get(o5.id)).order.trackingNumber;
+platform.set(g5, { Numeropreenvio: g5, Estado: 'Reclame en oficina', 'Fecha Despacho': '2026-12-01', 'Fecha Entrega': '', 'Fecha Devolucion': '' });
+check('«Reclame en oficina» en LogiGho → queda en oficina y se le avisa al cliente', await until(async () => (await get(o5.id)).events.some((e) => e.type === 'en_oficina')), (await get(o5.id)).events.map((e) => e.type));
+await sleep(2500);
+check('el aviso de oficina sale una sola vez aunque LogiGho lo siga diciendo', (await get(o5.id)).events.filter((e) => e.type === 'en_oficina').length === 1 && (await get(o5.id)).order.status === 'despachado');
+
 
 // ───────── Importar con cédula y operador ─────────
 const fila = (name, phone, extra) => ({ customerName: name, phone, address: 'Carrera 7 # 12-34', neighborhood: 'Centro', city: 'Pereira', products: '1 camiseta', total: 60000, ...extra });
