@@ -9,14 +9,19 @@ import { money, OrderDetailModal } from './shared';
 interface Row {
   id: string; code: string; customerName: string; phone: string; city: string; carrier: string; trackingNumber: string; total: number; payment: string; status: string;
   attention: boolean; attentionReason: string; reminders: number; sellerName: string | null; operatorName: string | null;
-  since: string | null; lastAnswer: string | null; noteAt: string | null; note: string | null; noteBy: string | null;
+  since: string | null; /** No hay aviso de la transportadora: `since` es el día del despacho. */ estimated: boolean; lastAnswer: string | null; noteAt: string | null; note: string | null; noteBy: string | null;
 }
 
 const prettyPhone = (phone: string) => (phone.startsWith('57') && phone.length === 12 ? `${phone.slice(2, 5)} ${phone.slice(5, 8)} ${phone.slice(8)}` : phone);
 const daysIn = (since: string | null, now: number) => (since ? Math.max(0, Math.floor((now - new Date(since).getTime()) / 86_400_000)) : 0);
 const sameDay = (a: string | null, now: number) => Boolean(a) && new Date(a!).toDateString() === new Date(now).toDateString();
-/** Qué tan urgente es: la transportadora suele devolver tras varios días sin reclamar. */
-const urgency = (days: number): { tone: string; label: string } => (days >= 4 ? { tone: 'danger', label: 'Urgente' } : days >= 2 ? { tone: 'warn', label: 'Insistir' } : { tone: 'info', label: 'Reciente' });
+/**
+ * Qué tan urgente es: la transportadora suele devolver tras varios días sin reclamar. Si solo se sabe el día del despacho,
+ * se le suman 3 días de viaje antes de contar.
+ */
+const URGENT_DAYS = 4, TRAVEL_DAYS = 3;
+const waitDays = (r: { since: string | null; estimated: boolean }, now: number) => Math.max(0, daysIn(r.since, now) - (r.estimated ? TRAVEL_DAYS : 0));
+const urgency = (days: number): { tone: string; label: string } => (days >= URGENT_DAYS ? { tone: 'danger', label: 'Urgente' } : days >= 2 ? { tone: 'warn', label: 'Insistir' } : { tone: 'info', label: 'Reciente' });
 const answerTone = (a: string | null) => (!a ? 'plain' : /no puede/i.test(a) ? 'danger' : /recogi/i.test(a) ? 'ok' : 'info');
 
 type Filter = 'todos' | 'hoy' | 'urgentes' | 'no_puede' | 'sin_respuesta';
@@ -32,12 +37,12 @@ export function HermesOffice() {
   const groups = useMemo(() => ({
     todos: all,
     hoy: all.filter((r) => !sameDay(r.noteAt, now)),
-    urgentes: all.filter((r) => daysIn(r.since, now) >= 4),
+    urgentes: all.filter((r) => waitDays(r, now) >= URGENT_DAYS),
     no_puede: all.filter((r) => /no puede/i.test(r.lastAnswer ?? '')),
     sin_respuesta: all.filter((r) => !r.lastAnswer && r.reminders > 0),
   }), [all, now]);
   const rows = groups[filter];
-  const tabs: [Filter, string][] = [['todos', 'Todos'], ['hoy', 'Sin gestionar hoy'], ['urgentes', '4 días o más'], ['no_puede', 'No puede ir'], ['sin_respuesta', 'No responde']];
+  const tabs: [Filter, string][] = [['todos', 'Todos'], ['hoy', 'Sin gestionar hoy'], ['urgentes', 'Urgentes'], ['no_puede', 'No puede ir'], ['sin_respuesta', 'No responde']];
 
   return (
     <>
@@ -47,7 +52,7 @@ export function HermesOffice() {
         subtitle="Pedidos que esperan a que el cliente los reclame. Si nadie va, la transportadora los devuelve: aquí se les hace seguimiento."
         kpis={[
           { label: 'Esperando en oficina', value: list.data ? all.length : '—' },
-          { label: '4 días o más', value: list.data ? groups.urgentes.length : '—' },
+          { label: 'Urgentes', value: list.data ? groups.urgentes.length : '—' },
           { label: 'Sin gestionar hoy', value: list.data ? groups.hoy.length : '—' },
           { label: 'Valor por recaudar', value: list.data ? money(all.filter((r) => r.payment !== 'pagado').reduce((n, r) => n + r.total, 0)) : '—' },
         ]}
@@ -71,13 +76,14 @@ export function HermesOffice() {
               <tbody>
                 {rows.map((r) => {
                   const days = daysIn(r.since, now);
-                  const u = urgency(days);
+                  const u = urgency(waitDays(r, now));
                   return (
                     <tr key={r.id}>
                       <td className="nowrap">
                         <strong style={{ fontSize: 'var(--text-lg)' }}>{days === 0 ? 'Hoy' : `${days} día${days === 1 ? '' : 's'}`}</strong>
                         <span className="sub"><Badge tone={u.tone}>{u.label}</Badge></span>
-                        <span className="sub">desde {r.since ? fmtDateTime(r.since) : '—'}</span>
+                        <span className="sub">{r.estimated ? 'despachado' : 'en oficina'} {r.since ? fmtDateTime(r.since) : '—'}</span>
+                        {r.estimated && <span className="sub muted">Llegada sin confirmar</span>}
                       </td>
                       <td style={{ minWidth: 190 }}>
                         <strong>{r.customerName}</strong>
@@ -104,7 +110,7 @@ export function HermesOffice() {
             </table>
           </div>
         ) : (
-          <Empty>{all.length ? 'Ningún pedido en este filtro.' : 'No hay pedidos esperando en oficina. Aparecen aquí cuando la transportadora informa que el paquete quedó para reclamar.'}</Empty>
+          <Empty>{all.length ? 'Ningún pedido en este filtro.' : 'No hay pedidos para reclamar en oficina. Aparecen aquí los despachados a una oficina de la transportadora y los que ella informa que quedaron para reclamar.'}</Empty>
         )}
       </div>
 

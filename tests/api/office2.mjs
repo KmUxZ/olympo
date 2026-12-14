@@ -46,4 +46,18 @@ const n = await order('Eva Cinco', '3009990005');
 check('no se puede marcar en oficina un pedido sin despachar', (await call('POST', `/api/hermes/orders/${n.id}/office`, sup, {})).status === 400);
 await call('POST', `/api/hermes/orders/${m.id}/action`, sup, { action: 'devuelto' });
 check('devuelto sale de la bandeja', (await office()).length === 0);
+// Despachado para reclamar en oficina, sin aviso de la transportadora: entra contando desde el despacho.
+const p = (await call('POST', '/api/hermes/orders', sup, { customerName: 'Fabio Seis', phone: '3009990006', address: 'Oficina Interrapidísimo centro', neighborhood: '', city: 'Cali', items: [{ name: 'Faja', qty: 1, price: 90000 }] })).json;
+await call('POST', `/api/hermes/orders/${p.id}/action`, sup, { action: 'confirmar' });
+const q2 = (await call('POST', '/api/hermes/orders', sup, { customerName: 'Gina Siete', phone: '3009990007', address: 'Calle 8 # 4-10 casa', neighborhood: 'Centro', city: 'Cali', items: [{ name: 'Faja', qty: 1, price: 90000 }] })).json;
+await call('POST', `/api/hermes/orders/${q2.id}/action`, sup, { action: 'confirmar' });
+rows = await office();
+check('confirmado para oficina, sin despachar, todavía no entra', !rows.some((x) => x.id === p.id), rows);
+await call('POST', `/api/hermes/orders/${p.id}/action`, sup, { action: 'despachar', carrier: 'INTERRAPIDISIMO', trackingNumber: '240000000001' });
+await call('POST', `/api/hermes/orders/${q2.id}/action`, sup, { action: 'despachar', carrier: 'INTERRAPIDISIMO', trackingNumber: '240000000002' });
+rows = await office();
+const rp = rows.find((x) => x.id === p.id);
+check('el despachado para reclamar en oficina entra a la bandeja, contando desde el despacho', Boolean(rp) && rp.estimated === true && Boolean(rp.since), rows);
+check('el despachado a domicilio no entra', !rows.some((x) => x.id === q2.id), rows);
+check('el que la transportadora avisó no queda como estimado', rows.filter((x) => x.id !== p.id).every((x) => x.estimated === false));
 console.log(f ? `\n${f} FALLARON` : '\nTODO OK');
