@@ -1027,6 +1027,10 @@ export function followUp(companyId: string, conversationId: string, step: number
       [c.id],
     )).rows[0];
     if (!now || now.n !== step || now.role !== 'athena') return false;
+    // Se reclama en la base antes de enviar: al publicar hay un momento con dos servidores encendidos, y sin esto los dos
+    // mandaban la misma retoma (el cliente recibía el mismo mensaje dos o tres veces).
+    const claimed = await db.query(`UPDATE athena_conversations SET followups_sent = $2, followup_at = now() WHERE id = $1 AND followups_sent = $3 RETURNING id`, [c.id, step + 1, step]);
+    if (!claimed.rows.length) return false;
     const ch = await athenaChannel(c);
     const res: pancake.SendResult = ch ? await pancake.replyText(ch, c.external_id, text) : { ok: false, error: 'La página de Pancake no está conectada' };
     if (!res.ok) {
@@ -1036,7 +1040,6 @@ export function followUp(companyId: string, conversationId: string, step: number
       return false;
     }
     await addMessage(c, 'athena', text, '', { sent: true, followup: step + 1 });
-    await db.query(`UPDATE athena_conversations SET followups_sent = $2, followup_at = now() WHERE id = $1`, [c.id, step + 1]);
     return true;
   });
 }
