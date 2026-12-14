@@ -62,7 +62,8 @@ export function resolveCity(rawCity: string, rawDepartment = '', opts: { office?
   const bogota = opts.office ? undefined : (BOGOTA[city] ?? (parts.length > 1 ? BOGOTA[plain(rawCity)] : undefined));
   if (bogota) return { ok: true, value: bogota, saleType: 'Bogotá' };
 
-  const found = load().get(city) ?? load().get(city.replace(/ /g, '')) ?? (CITY_ALIAS[city] ? (load().get(CITY_ALIAS[city]) ?? []).filter((e) => !department || e.department === department || city.endsWith(e.department)) : []);
+  // «Copey» o «Bagre» sin el artículo: en la lista están como «EL COPEY» y «EL BAGRE». Y al revés, «La Dorada» escrita sin «LA» en la lista.
+  const found = load().get(city) ?? load().get(city.replace(/ /g, '')) ?? ['EL ', 'LA ', 'LOS ', 'LAS '].map((a) => load().get(a + city)).find((x) => x?.length) ?? load().get(city.replace(/^(EL|LA|LOS|LAS) /, '')) ?? (CITY_ALIAS[city] ? (load().get(CITY_ALIAS[city]) ?? []).filter((e) => !department || e.department === department || city.endsWith(e.department)) : []);
   if (!found.length) return { ok: false, reason: 'no_encontrada' };
   // El mismo par ciudad/departamento puede venir repetido con otra escritura: basta el primero.
   const byDepartment = new Map<string, Entry>();
