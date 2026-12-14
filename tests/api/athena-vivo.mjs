@@ -321,6 +321,13 @@ check('…y el chat queda otra vez con una persona, con el mismo motivo', d.conv
 write(CR, 'aló??', null, new Date(later + 120_000));
 await poll();
 check('si sigue escribiendo, no le repite nada', sentTo(CR).length === crSent + 1, sentTo(CR).slice(crSent));
+// Aunque cierren el chat otra vez y el cliente vuelva a escribir, el saludo del caso no se repite.
+await call('POST', `/api/athena/conversations/${cr.id}/close`, sup, {});
+write(CR, 'Ya la pedí', 'Laura', new Date(later + 2 * 86400_000));
+write(CR, 'gracias, quedo atento', null, new Date(later + 2 * 86400_000 + 60_000));
+await poll();
+check('el saludo del caso sale una sola vez aunque el chat se cierre y el cliente vuelva', sentTo(CR).filter((x) => /Hola de nuevo/.test(x.message ?? '')).length === 1, sentTo(CR).slice(crSent));
+
 
 // ── Devolverle el chat a Athena ──
 const sentC2 = sentTo(C2).length;

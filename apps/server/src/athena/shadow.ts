@@ -690,7 +690,10 @@ async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string, ado
     let greetCase = false;
     if (openCase) {
       const moved = await db.query(`UPDATE athena_conversations SET status = 'humano', attention = true, handoff_reason = $2 WHERE id = $1 AND status <> 'humano' RETURNING id`, [conv.id, openCase.slice(0, 300)]);
-      if (moved.rows.length) { conv.status = 'humano'; greetCase = true; }
+      // El saludo sale una sola vez por caso: si ya se lo dijo después de pasarlo (aunque el chat haya vuelto a Athena
+      // o lo hayan cerrado y reabierto), no se repite.
+      const greeted = (await db.query(`SELECT 1 FROM athena_messages WHERE conversation_id = $1 AND role = 'athena' AND meta ? 'caseGreeting' AND created_at > now() - interval '7 days' LIMIT 1`, [conv.id])).rows.length > 0;
+      if (moved.rows.length) { conv.status = 'humano'; greetCase = !greeted; }
     }
     if (!openCase && !quiet && picked && !adopting && returning && live && untouched && first && !attended && (!conv.live_from || first.getTime() - 1000 > new Date(conv.live_from).getTime())) {
       conv = (await db.query<engine.Conversation>(
