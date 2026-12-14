@@ -15,11 +15,30 @@ const HOJAS: Record<string, string> = {
   ]),
   hojaDeOficina0000000000002: hoja(['9/12/2026 7:00:00,Athena,Moteros Club,3130000000,,50000']),
 };
+// Meta de mentira: una cuenta, lo gastado hoy por anuncio, la página de cada anuncio y el nombre de cada página.
+const graphCalls: string[] = [];
+const META: Record<string, unknown> = {
+  '/me/adaccounts': { data: [{ account_id: '111', currency: 'COP' }] },
+  '/act_111/insights': { data: [{ ad_id: 'a1', spend: '60000' }, { ad_id: 'a2', spend: '30000.4' }, { ad_id: 'a3', spend: '50000' }, { ad_id: 'a4', spend: '0' }, { ad_id: 'a5', spend: '25000' }] },
+  '/p1': { name: 'THE BASIC' }, '/p2': { name: 'Básicas Store' }, '/p3': { name: 'Punto Tenis' },
+};
+const ADS: Record<string, unknown> = {
+  a1: { creative: { effective_object_story_id: 'p1_9' } }, a2: { creative: { object_story_spec: { page_id: 'p1' } } },
+  a3: { creative: { effective_object_story_id: 'p2_8' } }, a5: { creative: { object_story_id: 'p3_7' } },
+};
 const server = createServer((req, res) => {
   const chunks: Buffer[] = [];
   req.on('data', (c) => chunks.push(c));
   req.on('end', () => {
     const url = new URL(req.url ?? '/', 'http://x');
+    if (url.pathname.startsWith('/graph/')) {
+      graphCalls.push(url.pathname + url.search);
+      const route = url.pathname.slice('/graph'.length);
+      const body = META[route] ?? (route === '/' ? Object.fromEntries((url.searchParams.get('ids') ?? '').split(',').map((id) => [id, ADS[id]])) : undefined);
+      const bad = !body || (body as { error?: unknown }).error;
+      res.writeHead(bad ? 400 : 200, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify(body ?? { error: { message: 'no existe', code: 100 } }));
+    }
     const sheet = /^\/spreadsheets\/d\/([^/]+)\/gviz\/tq$/.exec(url.pathname)?.[1];
     if (sheet) { res.writeHead(HOJAS[sheet] ? 200 : 404, { 'content-type': 'text/csv; charset=utf-8' }); return res.end(HOJAS[sheet] ?? ''); }
     calls.push({ path: url.pathname, body: Buffer.concat(chunks) });
@@ -30,7 +49,7 @@ const server = createServer((req, res) => {
 await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
 const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
 const TOKEN = '123456:tokenDePrueba';
-Object.assign(process.env, { ATHENA_FORMS_URL: base, TELEGRAM_API_URL: base, TELEGRAM_TOKEN: TOKEN, TELEGRAM_CHAT: '-100200', HOJAS_VENTAS: 'hojaDePaisYBogota000000001:42,hojaDeOficina0000000000002' });
+Object.assign(process.env, { ATHENA_FORMS_URL: base, TELEGRAM_API_URL: base, TELEGRAM_TOKEN: TOKEN, TELEGRAM_CHAT: '-100200', HOJAS_VENTAS: 'hojaDePaisYBogota000000001:42,hojaDeOficina0000000000002', META_GRAPH_URL: `${base}/graph` });
 
 const R = await import('../../apps/server/src/athena/sales-report.ts');
 const { db } = await import('../../apps/server/src/db/db.ts');
@@ -99,6 +118,46 @@ check('el error no lleva el token ni la hoja', !fallo.includes(TOKEN) && !fallo.
 
 delete process.env.TELEGRAM_TOKEN;
 check('sin el token queda apagado', R.settings() === null && await R.hourlyTick(t(20, 5)) === false);
+
+// ── Costo por venta con Meta ──
+check('el gasto pasa a la página del reporte sin importar tildes ni mayúsculas, y la que no casa queda con su nombre',
+  JSON.stringify(obj(R.spendOnPages([{ pageId: '1', name: 'THE BASIC', spend: 10 }, { pageId: '2', name: 'básicas  store', spend: 5 }, { pageId: '3', name: 'Moteros Club Oficial', spend: 4 }, { pageId: '4', name: 'Otra Tienda', spend: 1 }], ['The Basic', 'Basicas Store', 'Moteros Club'])))
+    === JSON.stringify({ 'The Basic': 10, 'Basicas Store': 5, 'Moteros Club': 4, 'Otra Tienda': 1 }));
+check('los pesos van con punto de mil y sin decimales', R.money(1234567.6) === '$1.234.568' && R.money(950) === '$950' && R.money(12, 'USD') === '12 USD');
+check('sin Meta conectado el reporte sale igual, sin costo', rep.spend === null && !R.caption(rep).includes('Gasto'), rep.spend);
+
+const { encryptSecret } = await import('../../apps/server/src/core/secrets.ts');
+const companyId = (await db.query(`SELECT id FROM core_companies ORDER BY created_at LIMIT 1`)).rows[0].id as string;
+const antes = (await db.query(`SELECT * FROM athena_meta WHERE company_id = $1`, [companyId])).rows[0] as Record<string, unknown> | undefined;
+await db.query(`DELETE FROM athena_meta WHERE company_id = $1`, [companyId]);
+await db.query(`INSERT INTO athena_meta (company_id, token, user_name, accounts, status) VALUES ($1, $2, 'prueba', 1, '')`, [companyId, encryptSecret('tokenMeta')]);
+process.env.REPORTE_EMPRESA = companyId;
+try {
+  const conMeta = await R.buildReport(s, ahora);
+  check('suma el gasto de hoy por página: dos anuncios de The Basic, uno de Basicas Store y uno de una página sin ventas',
+    JSON.stringify(obj(conMeta.spend?.byPage ?? new Map())) === JSON.stringify({ 'The Basic': 90000.4, 'Basicas Store': 50000, 'Punto Tenis': 25000 }) && conMeta.spend?.total === 165000.4 && conMeta.spend?.error === '', conMeta.spend && { ...conMeta.spend, byPage: obj(conMeta.spend.byPage) });
+  check('lee el gasto solo del día del reporte', graphCalls.some((c) => c.includes('/act_111/insights') && decodeURIComponent(c).includes('"since":"2026-12-09","until":"2026-12-09"')), graphCalls);
+  check('el costo por venta es el gasto de la página entre sus ventas', R.costOf(conMeta, 'The Basic') === '$45.000' && R.costOf(conMeta, 'Basicas Store') === '$25.000', [R.costOf(conMeta, 'The Basic'), R.costOf(conMeta, 'Basicas Store')]);
+  check('una página que gastó sin vender se ve, y una que no gastó queda vacía', R.costOf(conMeta, 'Punto Tenis') === 'sin ventas' && R.costOf(conMeta, 'Moteros Club') === '' && R.asText(conMeta).includes('Punto Tenis: 0 / 0 / 0 / sin ventas'), R.asText(conMeta));
+  check('el pie trae el gasto y el costo por venta del día', R.caption(conMeta) === 'Ventas 9/12 · corte 5:41 p. m.\nAthena 3 · Vendedores 3 · Total 6\nGasto Meta $165.000 · Costo por venta $27.500', R.caption(conMeta));
+  const conCosto = await R.drawReport(conMeta);
+  if (process.env.REPORTE_PNG) writeFileSync(process.env.REPORTE_PNG.replace(/\.png$/, '-costo.png'), conCosto);
+  check('dibuja la imagen con la columna de costo', conCosto.subarray(1, 4).toString() === 'PNG' && conCosto.length > 20_000);
+  const leidos = graphCalls.filter((c) => c.startsWith('/graph/?')).length;
+  await R.buildReport(s, ahora);
+  check('la página de cada anuncio se pregunta una sola vez', leidos === 1 && graphCalls.filter((c) => c.startsWith('/graph/?')).length === 1, graphCalls);
+  META['/act_111/insights'] = { error: { message: 'Error validating access token', code: 190 } };
+  const caido = await R.buildReport(s, ahora);
+  check('si Meta falla el reporte sale igual, sin costo y con el aviso', !!caido.spend?.error && R.caption(caido) === 'Ventas 9/12 · corte 5:41 p. m.\nAthena 3 · Vendedores 3 · Total 6' && (await R.drawReport(caido)).subarray(1, 4).toString() === 'PNG', caido.spend);
+} finally {
+  await db.query(`DELETE FROM athena_meta WHERE company_id = $1`, [companyId]);
+  await db.query(`DELETE FROM athena_meta_pages WHERE company_id = $1 AND page_id IN ('p1', 'p2', 'p3')`, [companyId]);
+  if (antes) {
+    const cols = Object.keys(antes);
+    await db.query(`INSERT INTO athena_meta (${cols.join(', ')}) VALUES (${cols.map((_, i) => `$${i + 1}`).join(', ')})`, cols.map((c) => antes[c]));
+  }
+  delete process.env.REPORTE_EMPRESA;
+}
 
 server.close();
 console.log(f ? `\n${f} FALLARON` : '\nTODO OK');
