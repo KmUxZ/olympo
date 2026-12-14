@@ -20,6 +20,7 @@ check('un nombre que existe en varios departamentos pide el departamento', value
 check('…y con el departamento queda resuelto', value('Buenavista', 'Magdalena') === 'País|BUENAVISTA/MAGDALENA', value('Buenavista', 'Magdalena'));
 check('un departamento que no corresponde vuelve a preguntar', value('Medellín', 'Tolima').startsWith('ambigua:'), value('Medellín', 'Tolima'));
 check('una ciudad escrita separada se encuentra aunque el Excel la tenga junta («Santa Fe» / «SANTAFE»)', value('Santa Fe de Antioquia', 'Antioquia') === 'País|SANTAFE DE ANTIOQUIA/ANTIOQUIA' && value('Santa Fe de Antioquia') === 'País|SANTAFE DE ANTIOQUIA/ANTIOQUIA', [value('Santa Fe de Antioquia', 'Antioquia'), value('Santa Fe de Antioquia')]);
+check('Puerto Boyacá se encuentra aunque el Excel la tenga recortada («PUERTO/BOYACA»)', value('Puerto Boyacá', 'Boyacá') === 'País|PUERTO/BOYACA' && value('Puerto Boyaca') === 'País|PUERTO/BOYACA', [value('Puerto Boyacá', 'Boyacá'), value('Puerto Boyaca')]);
 check('una ciudad que no está en el Excel no se inventa', value('Ciudad Gótica') === 'no_encontrada' && value('') === 'vacia', [value('Ciudad Gótica'), value('')]);
 
 console.log(f ? `\n${f} FALLARON` : '\nTODO OK');

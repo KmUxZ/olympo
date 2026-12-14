@@ -20,6 +20,9 @@ const BOGOTA: Record<string, string> = {
 };
 const DEPARTMENT_ALIAS: Record<string, string> = { VALLE: 'VALLE DEL CAUCA', 'NORTE SANTANDER': 'NORTE DE SANTANDER', GUAJIRA: 'LA GUAJIRA', 'SAN ANDRES': 'ARCHIPIELAGO DE SAN ANDRES PROVIDENCIA Y SANTA CATALINA' };
 
+/** Ciudades que el Excel del equipo tiene recortadas: el nombre completo que dice el cliente → el del Excel. */
+const CITY_ALIAS: Record<string, string> = { 'PUERTO BOYACA': 'PUERTO', 'PTO BOYACA': 'PUERTO' };
+
 interface Entry { value: string; name: string; department: string }
 let index: Map<string, Entry[]> | null = null;
 
@@ -59,7 +62,7 @@ export function resolveCity(rawCity: string, rawDepartment = '', opts: { office?
   const bogota = opts.office ? undefined : (BOGOTA[city] ?? (parts.length > 1 ? BOGOTA[plain(rawCity)] : undefined));
   if (bogota) return { ok: true, value: bogota, saleType: 'Bogotá' };
 
-  const found = load().get(city) ?? load().get(city.replace(/ /g, '')) ?? [];
+  const found = load().get(city) ?? load().get(city.replace(/ /g, '')) ?? (CITY_ALIAS[city] ? (load().get(CITY_ALIAS[city]) ?? []).filter((e) => !department || e.department === department || city.endsWith(e.department)) : []);
   if (!found.length) return { ok: false, reason: 'no_encontrada' };
   // El mismo par ciudad/departamento puede venir repetido con otra escritura: basta el primero.
   const byDepartment = new Map<string, Entry>();
