@@ -68,9 +68,8 @@ function assertMine(ctx: Ctx, c: { status: string; taken_by_user: string | null 
 }
 
 export function athenaInboxRoutes(app: FastifyInstance): void {
-  const anyone = guard('admin', 'supervisor', 'seller');
 
-  app.get('/api/athena/inbox', anyone, async (req) => {
+  app.get('/api/athena/inbox', guard('admin', 'supervisor', 'seller'), async (req) => {
     const ctx = req.ctx;
     const { rows } = await db.query(
       `SELECT c.id, c.phone, c.customer_name AS "customerName", (SELECT l.name FROM athena_lines l WHERE l.id = c.line_id) AS "lineName",
@@ -87,7 +86,7 @@ export function athenaInboxRoutes(app: FastifyInstance): void {
     return { chats: rows, waiting: rows.filter((r) => r.attention).length };
   });
 
-  app.get('/api/athena/inbox/:id', anyone, async (req) => {
+  app.get('/api/athena/inbox/:id', guard('admin', 'supervisor', 'seller'), async (req) => {
     const { id } = parse(idParam, req.params);
     const c = await visibleConversation(req.ctx, id);
     const messages = await db.query(`SELECT id, role, body, sender, created_at AS "createdAt" FROM athena_messages WHERE conversation_id = $1 ORDER BY created_at, id`, [id]);
@@ -101,13 +100,13 @@ export function athenaInboxRoutes(app: FastifyInstance): void {
     };
   });
 
-  app.post('/api/athena/inbox/:id/take', anyone, async (req) => {
+  app.post('/api/athena/inbox/:id/take', guard('admin', 'supervisor', 'seller'), async (req) => {
     const { id } = parse(idParam, req.params);
     await take(req.ctx, await visibleConversation(req.ctx, id));
     return { ok: true };
   });
 
-  app.post('/api/athena/inbox/:id/message', anyone, async (req) => {
+  app.post('/api/athena/inbox/:id/message', guard('admin', 'supervisor', 'seller'), async (req) => {
     const { id } = parse(idParam, req.params);
     const b = parse(z.object({ body: z.string().trim().min(1).max(1500) }), req.body);
     const c = await visibleConversation(req.ctx, id);
@@ -120,7 +119,7 @@ export function athenaInboxRoutes(app: FastifyInstance): void {
   });
 
   /** Se lo devuelve a Athena: ella sigue atendiendo y, si el cliente quedó esperando, le responde ya. */
-  app.post('/api/athena/inbox/:id/release', anyone, async (req) => {
+  app.post('/api/athena/inbox/:id/release', guard('admin', 'supervisor', 'seller'), async (req) => {
     const { id } = parse(idParam, req.params);
     const c = await visibleConversation(req.ctx, id);
     assertMine(req.ctx, c);
@@ -131,7 +130,7 @@ export function athenaInboxRoutes(app: FastifyInstance): void {
   });
 
   /** Terminado: el chat se cierra y sale de la bandeja. Si el cliente vuelve a escribir, Athena decide de nuevo. */
-  app.post('/api/athena/inbox/:id/done', anyone, async (req) => {
+  app.post('/api/athena/inbox/:id/done', guard('admin', 'supervisor', 'seller'), async (req) => {
     const { id } = parse(idParam, req.params);
     const c = await visibleConversation(req.ctx, id);
     assertMine(req.ctx, c);
