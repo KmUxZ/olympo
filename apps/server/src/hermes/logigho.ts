@@ -377,8 +377,10 @@ export async function logighoTick(): Promise<void> {
   const moving = await db.query<{ id: string; company_id: string; operator_id: string; tracking_number: string; dispatched_at: Date | null; guide_platform: string }>(
     `SELECT o.id, o.company_id, o.operator_id, o.tracking_number, o.dispatched_at, o.guide_platform FROM hermes_orders o JOIN hermes_operators op ON op.id = o.operator_id AND op.driver = 'logigho' AND op.api_key IS NOT NULL
       WHERE o.guide_state = 'creada' AND o.tracking_number <> '' AND o.status IN ('despachado', 'en_reparto', 'novedad')
-        AND o.guide_checked_at < now() - make_interval(secs => $1) ORDER BY o.guide_checked_at LIMIT 10`,
-    [hours * 3600],
+        AND o.guide_checked_at < now() - make_interval(secs => CASE WHEN o.office_at IS NULL AND (o.address ILIKE 'oficina%' OR o.address ILIKE 'reclama%') THEN $2::float8 ELSE $1::float8 END)
+      ORDER BY o.guide_checked_at LIMIT 20`,
+    // Los que van a recoger en oficina se miran cada hora: el aviso de «ya llegó» tiene que salir pronto.
+    [hours * 3600, Math.min(hours, Math.max(0.001, Number(process.env.LOGIGHO_OFFICE_TRACK_HOURS) || 1)) * 3600],
   );
   for (const row of moving.rows) {
     const op = await operatorById(row.operator_id);
