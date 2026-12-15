@@ -12,7 +12,7 @@ export function officeRoutes(app: FastifyInstance): void {
   app.get('/api/hermes/office', guard('admin', 'supervisor'), async (req) => {
     const { rows } = await db.query(
       `SELECT o.id, o.code, o.customer_name AS "customerName", o.phone, o.city, o.carrier, o.tracking_number AS "trackingNumber", o.total, o.payment, o.status,
-              o.attention, o.attention_reason AS "attentionReason", o.office_reminders AS reminders, u.name AS "sellerName",
+              o.attention, o.attention_reason AS "attentionReason", o.office_reminders AS reminders, o.guide_platform AS "carrierState", u.name AS "sellerName",
               (SELECT op.name FROM hermes_operators op WHERE op.id = o.operator_id) AS "operatorName",
               coalesce((SELECT max(e.at) FROM hermes_events e WHERE e.order_id = o.id AND e.type = 'en_oficina'), o.dispatched_at, o.created_at) AS since,
               NOT EXISTS (SELECT 1 FROM hermes_events e WHERE e.order_id = o.id AND e.type = 'en_oficina') AS estimated,

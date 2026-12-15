@@ -9,7 +9,7 @@ import { money, OrderDetailModal } from './shared';
 interface Row {
   id: string; code: string; customerName: string; phone: string; city: string; carrier: string; trackingNumber: string; total: number; payment: string; status: string;
   attention: boolean; attentionReason: string; reminders: number; sellerName: string | null; operatorName: string | null;
-  since: string | null; /** No hay aviso de la transportadora: `since` es el día del despacho. */ estimated: boolean; lastAnswer: string | null; noteAt: string | null; note: string | null; noteBy: string | null;
+  since: string | null; /** No hay aviso de la transportadora: `since` es el día del despacho. */ estimated: boolean; carrierState?: string | null; lastAnswer: string | null; noteAt: string | null; note: string | null; noteBy: string | null;
 }
 
 const prettyPhone = (phone: string) => (phone.startsWith('57') && phone.length === 12 ? `${phone.slice(2, 5)} ${phone.slice(5, 8)} ${phone.slice(8)}` : phone);
@@ -24,7 +24,7 @@ const waitDays = (r: { since: string | null; estimated: boolean }, now: number) 
 const urgency = (days: number): { tone: string; label: string } => (days >= URGENT_DAYS ? { tone: 'danger', label: 'Urgente' } : days >= 2 ? { tone: 'warn', label: 'Insistir' } : { tone: 'info', label: 'Reciente' });
 const answerTone = (a: string | null) => (!a ? 'plain' : /no puede/i.test(a) ? 'danger' : /recogi/i.test(a) ? 'ok' : 'info');
 
-type Filter = 'todos' | 'hoy' | 'urgentes' | 'no_puede' | 'sin_respuesta';
+type Filter = 'todos' | 'hoy' | 'urgentes' | 'no_puede' | 'sin_respuesta' | 'camino';
 
 export function HermesOffice() {
   const list = useApi<{ orders: Row[]; now: string }>('/api/hermes/office', 30_000);
@@ -32,7 +32,10 @@ export function HermesOffice() {
   const [open, setOpen] = useState<string | null>(null);
   const [noting, setNoting] = useState<Row | null>(null);
   const now = list.data ? new Date(list.data.now).getTime() : Date.now();
-  const all = list.data?.orders ?? [];
+  const loaded = list.data?.orders ?? [];
+  // Solo están «en oficina» los que la transportadora confirmó; los demás van para oficina pero siguen en camino.
+  const all = useMemo(() => loaded.filter((r) => !r.estimated), [loaded]);
+  const onTheWay = useMemo(() => loaded.filter((r) => r.estimated), [loaded]);
 
   const groups = useMemo(() => ({
     todos: all,
@@ -40,18 +43,20 @@ export function HermesOffice() {
     urgentes: all.filter((r) => waitDays(r, now) >= URGENT_DAYS),
     no_puede: all.filter((r) => /no puede/i.test(r.lastAnswer ?? '')),
     sin_respuesta: all.filter((r) => !r.lastAnswer && r.reminders > 0),
-  }), [all, now]);
+    camino: onTheWay,
+  }), [all, onTheWay, now]);
   const rows = groups[filter];
-  const tabs: [Filter, string][] = [['todos', 'Todos'], ['hoy', 'Sin gestionar hoy'], ['urgentes', 'Urgentes'], ['no_puede', 'No puede ir'], ['sin_respuesta', 'No responde']];
+  const tabs: [Filter, string][] = [['todos', 'Todos'], ['hoy', 'Sin gestionar hoy'], ['urgentes', 'Urgentes'], ['no_puede', 'No puede ir'], ['sin_respuesta', 'No responde'], ['camino', 'En camino a oficina']];
 
   return (
     <>
       <PageHero
         tone="hermes"
         title="En oficina"
-        subtitle="Pedidos que esperan a que el cliente los reclame. Si nadie va, la transportadora los devuelve: aquí se les hace seguimiento."
+        subtitle="Pedidos que la transportadora confirmó en su oficina y esperan a que el cliente los reclame. Si nadie va, los devuelve: aquí se les hace seguimiento."
         kpis={[
-          { label: 'Esperando en oficina', value: list.data ? all.length : '—' },
+          { label: 'Ya en oficina', value: list.data ? all.length : '—' },
+          { label: 'En camino a oficina', value: list.data ? onTheWay.length : '—' },
           { label: 'Urgentes', value: list.data ? groups.urgentes.length : '—' },
           { label: 'Sin gestionar hoy', value: list.data ? groups.hoy.length : '—' },
           { label: 'Valor por recaudar', value: list.data ? money(all.filter((r) => r.payment !== 'pagado').reduce((n, r) => n + r.total, 0)) : '—' },
@@ -63,7 +68,7 @@ export function HermesOffice() {
       <div className="tabs" role="tablist" style={{ flexWrap: 'wrap' }}>
         {tabs.map(([key, label]) => (
           <button key={key} role="tab" aria-selected={filter === key} onClick={() => setFilter(key)}>
-            {label}{list.data && key !== 'todos' && groups[key].length > 0 && <> <Badge tone={key === 'urgentes' || key === 'no_puede' ? 'danger' : 'plain'}>{groups[key].length}</Badge></>}
+            {key === 'todos' ? 'En oficina' : label}{list.data && key !== 'todos' && groups[key].length > 0 && <> <Badge tone={key === 'urgentes' || key === 'no_puede' ? 'danger' : 'plain'}>{groups[key].length}</Badge></>}
           </button>
         ))}
       </div>
@@ -72,18 +77,18 @@ export function HermesOffice() {
         {!list.data ? (list.error ? <ErrorNote error={list.error} /> : <Loading />) : rows.length ? (
           <div className="table-wrap">
             <table>
-              <thead><tr><th>En oficina</th><th>Cliente</th><th>Guía</th><th>Por recaudar</th><th>Qué dijo el cliente</th><th>Última gestión</th><th></th></tr></thead>
+              <thead><tr><th>{filter === 'camino' ? 'Desde el despacho' : 'En oficina'}</th><th>Cliente</th><th>Guía</th><th>Por recaudar</th><th>Qué dijo el cliente</th><th>Última gestión</th><th></th></tr></thead>
               <tbody>
                 {rows.map((r) => {
                   const days = daysIn(r.since, now);
-                  const u = urgency(waitDays(r, now));
+                  const u = r.estimated ? { tone: 'info', label: r.carrierState || 'En camino' } : urgency(waitDays(r, now));
                   return (
                     <tr key={r.id}>
                       <td className="nowrap">
                         <strong style={{ fontSize: 'var(--text-lg)' }}>{days === 0 ? 'Hoy' : `${days} día${days === 1 ? '' : 's'}`}</strong>
                         <span className="sub"><Badge tone={u.tone}>{u.label}</Badge></span>
                         <span className="sub">{r.estimated ? 'despachado' : 'en oficina'} {r.since ? fmtDateTime(r.since) : '—'}</span>
-                        {r.estimated && <span className="sub muted">Llegada sin confirmar</span>}
+                        {r.estimated && <span className="sub muted">Todavía no llega a la oficina</span>}
                       </td>
                       <td style={{ minWidth: 190 }}>
                         <strong>{r.customerName}</strong>
