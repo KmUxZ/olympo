@@ -7,6 +7,7 @@ import { Badge, Empty, ErrorNote, Field, Loading, PageHero } from '../../compone
 import { money } from './shared';
 import { ChannelCard } from './Channel';
 import { OperatorsCard } from './Operators';
+import { BlockedCard } from './Blocked';
 
 interface Agg { name?: string; total: number; confirmed: number; dispatched: number; delivered: number; returned: number; cancelled: number; deliveredValue: number }
 interface PanelData { days: number; totals: Agg & { pending: number; attention: number }; bySeller: Agg[]; byCity: Agg[]; byCarrier: Agg[]; byOperator: Agg[]; byIncident: { type: string; label: string; total: number; resolved: number; returned: number }[]; messages: { sent: number; received: number }; minutesToConfirm: number | null }
@@ -87,6 +88,7 @@ export function HermesPanel() {
 
       <SettingsCard />
       <OperatorsCard />
+      <BlockedCard />
       <AdminChannel />
     </>
   );

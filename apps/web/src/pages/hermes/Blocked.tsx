@@ -29,7 +29,8 @@ export function BlockCustomerModal({ phone = '', name = '', onClose, onSaved }: 
   );
 }
 
-export function HermesBlocked() {
+/** Lista de clientes bloqueados, con su botón para bloquear uno. Va en su página y dentro del Panel de entregas. */
+export function BlockedCard() {
   const list = useApi<{ blocked: Blocked[] }>('/api/hermes/blocked');
   const [adding, setAdding] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -48,16 +49,12 @@ export function HermesBlocked() {
 
   return (
     <>
-      <PageHero
-        tone="hermes"
-        title="Clientes bloqueados"
-        subtitle="Números a los que decidiste no despacharles más. Hermes impide crearles pedidos."
-        kpis={[{ label: 'Bloqueados', value: rows.length }, { label: 'Devoluciones que acumulan', value: rows.reduce((n, b) => n + b.returned, 0) }]}
-      >
-        <button className="btn primary" onClick={() => setAdding(true)}>Bloquear un cliente</button>
-      </PageHero>
-      <ErrorNote error={error ?? list.error} />
       <div className="card">
+        <div className="card-head">
+          <div><h2>Clientes bloqueados</h2><p className="small muted" style={{ margin: 0 }}>Números a los que decidiste no despacharles más: Hermes impide crearles pedidos.{rows.length ? ` ${rows.length} bloqueado(s).` : ''}</p></div>
+          <button className="btn sm" onClick={() => setAdding(true)}>Bloquear un cliente</button>
+        </div>
+        <ErrorNote error={error ?? list.error} />
         {!list.data ? <Loading /> : rows.length ? (
           <div className="table-wrap">
             <table>
@@ -88,6 +85,16 @@ export function HermesBlocked() {
           }}
         />
       )}
+    </>
+  );
+}
+
+/** Página propia (se llega por enlace directo): el menú ahora la muestra dentro del Panel de entregas. */
+export function HermesBlocked() {
+  return (
+    <>
+      <PageHero tone="hermes" title="Clientes bloqueados" subtitle="Números a los que decidiste no despacharles más. Hermes impide crearles pedidos." />
+      <BlockedCard />
     </>
   );
 }

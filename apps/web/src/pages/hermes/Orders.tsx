@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../../auth';
 import { api, useApi } from '../../lib/api';
 import { fmtDateTime } from '../../lib/format';
@@ -43,6 +43,15 @@ function ManageOrders() {
   const [carrier, setCarrier] = useState('');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
+  const [datePreset, setDatePreset] = useState('');
+  const guidesMenu = useRef<HTMLDetailsElement>(null);
+  function pickDate(v: string) {
+    setDatePreset(v);
+    setChosen([]);
+    const range: Record<string, [number, number]> = { hoy: [0, 0], ayer: [1, 1], '7': [6, 0], '30': [29, 0] };
+    if (v === '') { setFrom(''); setTo(''); }
+    else if (range[v]) { setFrom(dayAgo(range[v][0])); setTo(dayAgo(range[v][1])); }
+  }
   const [chosen, setChosen] = useState<string[]>([]);
   const [target, setTarget] = useState('');
   const missingPhoto = useApi<{ orders: number }>('/api/hermes/guides/missing-photo', 120_000);
@@ -77,6 +86,8 @@ function ManageOrders() {
   const carrierOptions = [...(list.data?.filters?.carriers ?? [])];
   if (carrier && !carrierOptions.some((c) => c.value === carrier)) carrierOptions.push({ value: carrier, label: carrierLabel(carrier) });
   const lineOptions = [...(list.data?.filters?.stores ?? [])];
+  const filtersOn = Boolean(search.trim() || from || to || carrier || line || operator);
+  function clearFilters() { setSearch(''); pickDate(''); setCarrier(''); setLine(''); setOperator(''); }
   if (line && !lineOptions.includes(line)) lineOptions.push(line);
   const count = (...statuses: string[]) => (list.data?.counts ?? []).filter((c) => statuses.includes(c.status)).reduce((n, c) => n + c.n, 0);
   const attention = (list.data?.counts ?? []).reduce((n, c) => n + c.attention, 0);
@@ -154,51 +165,57 @@ function ManageOrders() {
           ))}
         </div>
       </div>
-      <div className="row" style={{ flexWrap: 'wrap' }}>
-        <input aria-label="Buscar pedido" placeholder="Buscar por nombre, teléfono, pedido o guía" value={search} onChange={(e) => setSearch(e.target.value)} style={{ maxWidth: 320 }} />
-        {withLabel.length > 0 && <a className="btn" href={path.replace('/api/hermes/orders?', '/api/hermes/labels?')} target="_blank" rel="noopener noreferrer" title="Abre las etiquetas de todos los pedidos con guía que cumplen los filtros de esta lista, de a 300 por hoja, para imprimirlas con Ctrl+P">Imprimir etiquetas</a>}
-        {(missingPhoto.data?.orders ?? 0) > 0 && <button className="btn" disabled={resending} onClick={() => void resendPhotos()} title="Les manda la foto de la guía a los clientes despachados que todavía no la han recibido">Reenviar foto de la guía ({missingPhoto.data!.orders.toLocaleString('es-CO')})</button>}
-        <a className="btn" href="/api/hermes/guides/failed" download title="Descarga en Excel los pedidos que quedaron sin guía por un error, con su código Hermes. Corrígelos en Excel y vuelve a importarlos en «Importar pedidos» para reintentar las guías, sin crear pedidos repetidos">Guías con error</a>
-        {operators.some((op) => op.active) && <button className="btn" onClick={() => setUploading(true)} title="Sube el PDF de etiquetas de Interrapidísimo (o el Excel de un operador): cada guía se casa con su pedido confirmado y se despacha.">Subir guías (PDF)</button>}
+      <div className="orders-toolbar" role="group" aria-label="Buscar y filtrar pedidos">
+        <input type="search" aria-label="Buscar pedido" placeholder="Buscar por nombre, teléfono, pedido o guía" value={search} onChange={(e) => setSearch(e.target.value)} className="orders-search" />
+        <select aria-label="Fecha" value={datePreset} onChange={(e) => pickDate(e.target.value)}>
+          <option value="">Todas las fechas</option>
+          <option value="hoy">Hoy</option>
+          <option value="ayer">Ayer</option>
+          <option value="7">Últimos 7 días</option>
+          <option value="30">Últimos 30 días</option>
+          <option value="rango">Escoger días…</option>
+        </select>
+        {datePreset === 'rango' && (
+          <span className="row" style={{ gap: 6 }}>
+            <input type="date" aria-label="Desde el día" value={from} max={to || undefined} onChange={(e) => { setFrom(e.target.value); setChosen([]); }} style={{ width: 'auto' }} />
+            <span className="small muted">al</span>
+            <input type="date" aria-label="Hasta el día" value={to} min={from || undefined} onChange={(e) => { setTo(e.target.value); setChosen([]); }} style={{ width: 'auto' }} />
+          </span>
+        )}
+        {carrierOptions.length > 0 && (
+          <select aria-label="Transportadora" value={carrier} onChange={(e) => { setCarrier(e.target.value); setChosen([]); }}>
+            <option value="">Todas las transportadoras</option>
+            {carrierOptions.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
+          </select>
+        )}
+        {lineOptions.length > 0 && (
+          <select aria-label="Línea" value={line} onChange={(e) => { setLine(e.target.value); setChosen([]); }}>
+            <option value="">Todas las líneas</option>
+            {lineOptions.map((l) => <option key={l} value={l}>{l}</option>)}
+          </select>
+        )}
         {operators.length > 0 && (
-          <select aria-label="Operador logístico" value={operator} onChange={(e) => setOperator(e.target.value)} style={{ width: 190 }}>
+          <select aria-label="Operador logístico" value={operator} onChange={(e) => setOperator(e.target.value)}>
             <option value="">Todos los operadores</option>
             {operators.map((op) => <option key={op.id} value={op.id}>{op.name}</option>)}
             <option value="ninguno">Sin operador</option>
           </select>
         )}
+        {filtersOn && <button type="button" className="btn sm ghost" onClick={clearFilters}>Limpiar filtros</button>}
+        <span className="spacer" />
+        <details className="menu" ref={guidesMenu}>
+          <summary className="btn">Guías{(missingPhoto.data?.orders ?? 0) > 0 ? ` · ${missingPhoto.data!.orders.toLocaleString('es-CO')} sin foto` : ''} ▾</summary>
+          <div className="menu-panel" role="menu" onClick={() => guidesMenu.current?.removeAttribute('open')}>
+            {withLabel.length > 0
+              ? <a role="menuitem" href={path.replace('/api/hermes/orders?', '/api/hermes/labels?')} target="_blank" rel="noopener noreferrer"><b>Imprimir etiquetas</b><span>Las de esta lista, de a 300 por hoja</span></a>
+              : <span className="menu-off"><b>Imprimir etiquetas</b><span>Ningún pedido de esta lista tiene guía</span></span>}
+            {operators.some((op) => op.active) && <button type="button" role="menuitem" onClick={() => setUploading(true)}><b>Subir guías</b><span>PDF de Interrapidísimo o Excel de un operador</span></button>}
+            <a role="menuitem" href="/api/hermes/guides/failed" download><b>Guías con error</b><span>Excel para corregir y volver a importar</span></a>
+            {(missingPhoto.data?.orders ?? 0) > 0 && <button type="button" role="menuitem" disabled={resending} onClick={() => void resendPhotos()}><b>Reenviar foto de la guía ({missingPhoto.data!.orders.toLocaleString('es-CO')})</b><span>A los despachados que no la recibieron</span></button>}
+          </div>
+        </details>
       </div>
-      <div className="row" style={{ flexWrap: 'wrap', gap: 8 }} role="group" aria-label="Filtrar por fecha">
-        <span className="small muted">Pedidos del</span>
-        <input type="date" aria-label="Desde el día" value={from} max={to || undefined} onChange={(e) => { setFrom(e.target.value); setChosen([]); }} style={{ width: 'auto' }} />
-        <span className="small muted">al</span>
-        <input type="date" aria-label="Hasta el día" value={to} min={from || undefined} onChange={(e) => { setTo(e.target.value); setChosen([]); }} style={{ width: 'auto' }} />
-        {([['Hoy', 0, 0], ['Ayer', 1, 1], ['7 días', 6, 0], ['30 días', 29, 0]] as [string, number, number][]).map(([label, a, b]) => (
-          <button key={label} type="button" className="btn sm ghost" aria-pressed={from === dayAgo(a) && to === dayAgo(b)} onClick={() => { setFrom(dayAgo(a)); setTo(dayAgo(b)); setChosen([]); }}>{label}</button>
-        ))}
-        <button type="button" className="btn sm ghost" aria-pressed={!from && !to} onClick={() => { setFrom(''); setTo(''); setChosen([]); }}>Todas las fechas</button>
-        {(from || to) && <span className="small muted">Las pestañas y la lista muestran solo los pedidos creados esos días.</span>}
-      </div>
-      {(carrierOptions.length > 0 || lineOptions.length > 0) && (
-        <div className="row" style={{ flexWrap: 'wrap', gap: 16 }}>
-          {carrierOptions.length > 0 && (
-            <div className="row" style={{ gap: 8 }}>
-              <span className="small muted">Transportadora</span>
-              <div className="tabs" role="tablist" aria-label="Separar por transportadora">
-                {[{ value: '', label: 'Todas' }, ...carrierOptions].map((c) => <button key={c.value || 'todas'} role="tab" aria-selected={carrier === c.value} onClick={() => { setCarrier(c.value); setChosen([]); }}>{c.label}</button>)}
-              </div>
-            </div>
-          )}
-          {lineOptions.length > 0 && (
-            <div className="row" style={{ gap: 8 }}>
-              <span className="small muted">Línea</span>
-              <div className="tabs" role="tablist" aria-label="Separar por línea" style={{ flexWrap: 'wrap' }}>
-                {['', ...lineOptions].map((l) => <button key={l || 'todas'} role="tab" aria-selected={line === l} onClick={() => { setLine(l); setChosen([]); }}>{l || 'Todas'}</button>)}
-              </div>
-            </div>
-          )}
-        </div>
-      )}
+      {(from || to) && <p className="small muted" style={{ margin: 0 }}>Las pestañas y la lista muestran solo los pedidos creados esos días.</p>}
 
       {operators.length > 0 && picked.length > 0 && (
         <div className="card card-pad row" role="group" aria-label="Asignar operador">

@@ -765,3 +765,23 @@ td .sub.show-sm { display: none; }
   .status-tab.all, .status-group { flex: none; scroll-snap-align: start; }
   .status-group-tabs { flex-wrap: nowrap; }
 }
+
+/* ── Pedidos de Hermes: búsqueda, filtros y menú de guías en una sola fila ── */
+.orders-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.orders-toolbar select { width: auto; max-width: 230px; }
+.orders-toolbar .orders-search { flex: 1 1 240px; max-width: 340px; }
+.orders-toolbar .spacer { flex: 1; }
+details.menu { position: relative; }
+details.menu > summary { list-style: none; cursor: pointer; }
+details.menu > summary::-webkit-details-marker { display: none; }
+.menu-panel { position: absolute; right: 0; top: calc(100% + 6px); z-index: 30; min-width: 280px; display: grid; padding: 6px; border: 1px solid var(--color-border); border-radius: 12px; background: var(--color-surface); box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18); }
+.menu-panel > a, .menu-panel > button, .menu-panel > .menu-off { display: grid; gap: 2px; padding: 8px 10px; border: 0; border-radius: 8px; background: none; color: inherit; font: inherit; text-align: left; text-decoration: none; cursor: pointer; }
+.menu-panel > a:hover, .menu-panel > button:hover:not(:disabled) { background: var(--color-surface-alt); }
+.menu-panel span { font-size: var(--text-sm); color: var(--color-text-muted); }
+.menu-panel > .menu-off { cursor: default; opacity: 0.6; }
+@media (max-width: 760px) {
+  .orders-toolbar .orders-search { max-width: none; flex-basis: 100%; }
+  .orders-toolbar select { flex: 1 1 150px; max-width: none; }
+  .orders-toolbar .spacer { display: none; }
+  .menu-panel { left: 0; right: auto; }
+}
