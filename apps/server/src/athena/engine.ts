@@ -179,7 +179,7 @@ export function onlyOrderReady(reason: string): boolean {
   const t = reason.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
   const ready = (/\b(pedido|venta|compra|orden)\b/.test(t) && /(complet|listo|lista|confirm|registr|crear|cread|subir|cerrad|datos|\btotal\b|\$\s?\d)/.test(t))
     // También cuando el motivo es el pedido contado sin la palabra «pedido»: «quiere 3 camisetas talla L por $69.900, entrega en oficina de…».
-    || (/\b(quiere|pide|pidio|lleva|compra|ordena)\b/.test(t) && /\$\s?\d|\b\d{2,3}[.,]\d{3}\b/.test(t) && /\b(entrega|envio|enviar|domicilio|oficina|direccion|recoge|contra ?entrega)\b/.test(t));
+    || (/\b(quiere|pide|pidio|lleva|compra|ordena)\b/.test(t) && /\$\s?\d|\b\d{2,3}[.,]\d{3}\b/.test(t) && /\b(entrega|envio|enviar|domicilio|oficina|direccion|recoge|contra ?entrega|calle|carrera|cra|kr|cl|diagonal|transversal|avenida|barrio|celular(es)?)\b/.test(t));
   const real = /(adelant|anticip|transfer|nequi|daviplata|bancolombia|consign|tarjeta|\bpse\b|link de pago|enlace de pago|program|quincena|cuando le paguen|fecha|reclam|queja|molest|garantia|devoluc|cambi|ya registrad|comprobante|bloquead|mayor|(pide|quiere|solicita|exige)\w* (hablar|una persona|un asesor|asesor|humano)|verific|disponib|no (esta|aparece|existe) en (el )?catalogo|no se pudo|error|fallo|precio distinto|descuento|lista de envios|no llega|cobertura|(pide|quiere|solicita)\w* (ver\b|(las |unas? )?(fotos?|videos?))|(fotos?|videos?) de (lo que|como|su pedido|su paquete|el paquete)|empa[cq])/.test(t);
   return ready && !real;
 }

@@ -4,6 +4,7 @@ const { onlyOrderReady, realReason, dropFiller } = await import('../../apps/serv
 let f = 0; const check = (n: string, c: boolean, x: unknown = '') => { console.log(`${c ? 'OK  ' : 'FAIL'} ${n} ${c ? '' : JSON.stringify(x).slice(0, 400)}`); if (!c) f++; };
 
 const listos = [
+  'Cliente Kewin quiere 2 polos rojos (1 talla L y 1 talla S), 89.900 total, Bogotá, barrio San Fernando, Calle 74 # 65B - 54, celulares 3101234567 y 3201234567.',
   'Pedido completo de 5 camisetas básicas (3 Puma talla S roja, negra y blanca; 1 Lacoste azul talla S; 1 Lacoste azul talla M) por $99.900 más envío de $16.900 a Girón, Santander.',
   'Pedido de 5 camisetas básicas por $99.900 más envío $16.900, total $116.800.',
   'Pedido listo para crear: los datos están en la conversación',
