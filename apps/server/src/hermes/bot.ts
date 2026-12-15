@@ -716,6 +716,19 @@ async function openIncident(o: Order): Promise<{ id: string } | null> {
 const END = '(?![a-záéíóúüñ0-9])';
 const YES = new RegExp(`^(s[ií]|si confirmo|confirmo|confirmar|confirmado|ok|okay|dale|listo|de una|correcto|claro)${END}`, 'i');
 const NO = new RegExp(`^(no|cancelar|cancela|cancelo|ya no|no lo quiero)${END}`, 'i');
+/** «No, todo está bien», «no hay nada que corregir»: empieza por «no» pero confirma. */
+const ALL_GOOD = /\b(todo (esta |ok|bien|bn|en orden|correcto|perfecto)|esta (todo )?(bien|bn|ok|perfecto|correcto|en orden)|nada (esta )?(que|q|para) corregir|no hay (nada )?(que|q) corregir|en orden|perfecto|correcto|todo bien|bien gracias|bn gracias)/;
+/** Cancelar sin dudas: el botón, «no», «cancelar», «no lo quiero»… Un «No …» con más texto lo ve una persona. */
+const CANCEL_ONLY = /^(no|cancelar|cancela|cancelo|cancelado|cancelarlo|ya no|no lo quiero|no la quiero|ya no lo quiero|no gracias|no lo necesito|cancelar pedido|cancelen|cancelenlo)$/;
+/** Lo que quiso decir el cliente al responder la confirmación escribiendo (sin botón). */
+export function confirmationIntent(typed: string): '' | 'CONFIRMAR' | 'CANCELAR' {
+  if (!typed) return '';
+  const p = typed.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (YES.test(typed)) return 'CONFIRMAR';
+  if (/^no\b/.test(p) && ALL_GOOD.test(p) && !/\bcancel/.test(p)) return 'CONFIRMAR';
+  if (CANCEL_ONLY.test(p) || /^(por favor |porfa )?cancel/.test(p)) return 'CANCELAR';
+  return '';
+}
 
 // Mensajes de cortesía: no piden nada, así que no se contestan ni se pasan a una persona.
 const COURTESY = /\b(muchisimas gracias|muchas gracias|mil gracias|gracias|muy amable|o+k+(a+y+|e+y+|i+s?)?|vale|listo|perfecto|bueno|bien|dale|dele|hagale|de una|entendido|super|genial|excelente|claro|s+i+|porfa|porfis|por favor|esperare|espero|esperando|aqui espero|senorita|senora|senor|dios (te|le|los|lo|la) (bendiga|pague)|bendiciones|amen|(quedo|quedamos|estare|estoy|estamos) (atento|atenta|atentos|pendiente|pendientes|pte|pdte|al pendiente|a la espera)|igualmente|a ti|a usted|feliz (dia|tarde|noche)|que (estes|este|esten) (muy )?bien)\b/g;
@@ -780,7 +793,7 @@ export async function handleInbound(
   }
 
   let intent = input.payload ?? '';
-  if (!intent && (o.awaiting === 'confirmacion')) intent = YES.test(typed) ? 'CONFIRMAR' : NO.test(typed) ? 'CANCELAR' : '';
+  if (!intent && (o.awaiting === 'confirmacion')) intent = confirmationIntent(typed);
 
   if (o.awaiting === 'confirmacion' && o.status === 'confirmado') {
     // Pedido que nació confirmado: el cliente aún puede responder al mensaje de datos mientras no tenga guía.

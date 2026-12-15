@@ -71,6 +71,7 @@ export const SUITES = [
   { name: 'meta-anuncios', kind: 'directo', file: 'meta-anuncios.ts', what: 'Anuncios de Meta: enlace corto, cruce con el anuncio y respuesta de la IA' },
   { name: 'catalogo', kind: 'api', file: 'products.mjs', what: 'Productos contratados por empresa', platform: true },
   { name: 'ciudades', kind: 'directo', file: 'ciudades.ts', what: 'Ciudad del cliente → opción exacta del Excel de ventas' },
+  { name: 'respuesta-confirmacion', kind: 'directo', file: 'respuesta-confirmacion.ts', what: 'Un «No, todo está bien» a la confirmación confirma; solo un «cancelar» claro cancela' },
   { name: 'formularios', kind: 'directo', file: 'gforms.ts', what: 'Formularios de Google y separación de direcciones' },
   { name: 'oficinas', kind: 'directo', file: 'oficinas.ts', what: 'Oficinas de Interrapidísimo para las ventas de oficina' },
 
