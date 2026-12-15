@@ -74,7 +74,7 @@ export function athenaRoutes(app: FastifyInstance): void {
         tone: z.string().trim().max(300),
         shippingPolicy: z.string().trim().max(2000),
         paymentPolicy: z.string().trim().max(1500),
-        extraRules: z.string().trim().max(3000),
+        extraRules: z.string().trim().max(10000),
         dataRequest: z.string().trim().max(1000).optional(),
         welcomeMessage: z.string().trim().max(1500).optional(),
         /** Límite de gasto diario de la IA, en dólares. 0 = sin límite. */

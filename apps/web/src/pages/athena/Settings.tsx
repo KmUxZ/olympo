@@ -111,7 +111,7 @@ export function AthenaSettings() {
             <div className="subsection">
               <h4>Políticas de atención</h4>
               <Field label="Reglas" hint="Lo que no debe prometer, cuándo pasar a una persona, cambios y garantías.">
-                <textarea rows={4} maxLength={3000} value={f.extraRules} onChange={(e) => set('extraRules', e.target.value)} placeholder="Ej.: No prometas resultados médicos. Si preguntan por ventas al por mayor, pasa a una persona." />
+                <textarea rows={8} maxLength={10000} value={f.extraRules} onChange={(e) => set('extraRules', e.target.value)} placeholder="Ej.: No prometas resultados médicos. Si preguntan por ventas al por mayor, pasa a una persona." />
               </Field>
             </div>
             <div className="subsection">
