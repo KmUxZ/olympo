@@ -13,7 +13,7 @@ check('una ciudad con varias: sin saber cuál, no se elige', cali.length > 1 && 
 check('con varias, se le ofrecen al cliente las de la lista', f.missingForForm({ ...base, ciudad: 'Cali' }, []).some((m) => /En su ciudad están estas/.test(m) && m.includes(cali[0].address)), f.missingForForm({ ...base, ciudad: 'Cali' }, []));
 check('se reconoce por la dirección que dio', o.pickOffice('CALI/VALLE DEL CAUCA', { oficina: 'la de la carrera 85C 14A 99' })?.barrio === 'NODO INGENIO', o.pickOffice('CALI/VALLE DEL CAUCA', { oficina: 'la de la carrera 85C 14A 99' }));
 check('si lo que dijo no coincide con ninguna, queda lo que dijo', f.officeText({ ...base, ciudad: 'Cali', barrio: 'barrio San Fernando' }) === 'OFICINA INTERRAPIDISIMO BARRIO SAN FERNANDO', f.officeText({ ...base, ciudad: 'Cali', barrio: 'barrio San Fernando' }));
-check('una ciudad sin oficina en la lista: como antes', o.pickOffice('NO EXISTE/META') === null && f.officeText({ ...base, ciudad: 'Ciudad que no existe', oficina: 'Calle 1 # 2-3' }) === 'Calle 1 # 2-3');
+check('una ciudad sin oficina en la lista: lleva «OFICINA INTERRAPIDISIMO» y lo que dijo', o.pickOffice('NO EXISTE/META') === null && f.officeText({ ...base, ciudad: 'Ciudad que no existe', oficina: 'Calle 1 # 2-3' }) === 'OFICINA INTERRAPIDISIMO CALLE 1 # 2-3');
 
 console.log(n ? `\n${n} FALLARON` : '\nTODO OK');
 process.exit(n ? 1 : 0);
