@@ -20,6 +20,9 @@ const BOGOTA: Record<string, string> = {
 };
 const DEPARTMENT_ALIAS: Record<string, string> = { VALLE: 'VALLE DEL CAUCA', 'NORTE SANTANDER': 'NORTE DE SANTANDER', GUAJIRA: 'LA GUAJIRA', 'SAN ANDRES': 'ARCHIPIELAGO DE SAN ANDRES PROVIDENCIA Y SANTA CATALINA' };
 
+/** Ciudades que el Excel del equipo tiene recortadas: el nombre completo que dice el cliente → el del Excel. */
+const CITY_ALIAS: Record<string, string> = { 'PUERTO BOYACA': 'PUERTO', 'PTO BOYACA': 'PUERTO' };
+
 interface Entry { value: string; name: string; department: string }
 let index: Map<string, Entry[]> | null = null;
 
@@ -37,7 +40,8 @@ function load(): Map<string, Entry[]> {
     const entry = { value, name, department };
     // «LAS PLATAS (SANTAFE)» también se encuentra por «LAS PLATAS».
     const short = plain(value.slice(0, cut).split('(')[0]);
-    for (const key of new Set([name, short])) if (key) (index.get(key) ?? index.set(key, []).get(key)!).push(entry);
+    // «SANTAFE DE ANTIOQUIA» también se encuentra por «Santa Fe de Antioquia»: se guarda además sin espacios.
+    for (const key of new Set([name, short, name.replace(/ /g, '')])) if (key) (index.get(key) ?? index.set(key, []).get(key)!).push(entry);
   }
   return index;
 }
@@ -58,7 +62,8 @@ export function resolveCity(rawCity: string, rawDepartment = '', opts: { office?
   const bogota = opts.office ? undefined : (BOGOTA[city] ?? (parts.length > 1 ? BOGOTA[plain(rawCity)] : undefined));
   if (bogota) return { ok: true, value: bogota, saleType: 'Bogotá' };
 
-  const found = load().get(city) ?? [];
+  // «Copey» o «Bagre» sin el artículo: en la lista están como «EL COPEY» y «EL BAGRE». Y al revés, «La Dorada» escrita sin «LA» en la lista.
+  const found = load().get(city) ?? load().get(city.replace(/ /g, '')) ?? ['EL ', 'LA ', 'LOS ', 'LAS '].map((a) => load().get(a + city)).find((x) => x?.length) ?? load().get(city.replace(/^(EL|LA|LOS|LAS) /, '')) ?? (CITY_ALIAS[city] ? (load().get(CITY_ALIAS[city]) ?? []).filter((e) => !department || e.department === department || city.endsWith(e.department)) : []);
   if (!found.length) return { ok: false, reason: 'no_encontrada' };
   // El mismo par ciudad/departamento puede venir repetido con otra escritura: basta el primero.
   const byDepartment = new Map<string, Entry>();

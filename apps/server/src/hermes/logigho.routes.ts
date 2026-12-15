@@ -10,7 +10,7 @@ import { guidePdfUrl, labelImage, labelPdf, pdfjsFile } from './guide-image.ts';
 import { CARRIER_SQL } from './routes.ts';
 
 /** Cuántas etiquetas caben en una hoja de impresión. */
-const LABELS_PER_SHEET = 100;
+const LABELS_PER_SHEET = 300;
 
 // Lo que corre en la hoja de etiquetas. Va en su propio archivo porque la página no admite scripts escritos dentro.
 // Mientras falte alguna imagen, la hoja no deja imprimir: una etiqueta a medio bajar sale con la mitad en gris.
@@ -262,7 +262,7 @@ export function logighoRoutes(app: FastifyInstance): void {
   app.get('/api/hermes/labels', guard('admin', 'supervisor'), async (req, reply) => {
     const q = parse(
       z.object({
-        ids: z.string().max(4000).optional(), status: z.string().trim().max(30).optional(), attention: z.enum(['1']).optional(), operator: z.uuid().or(z.literal('ninguno')).optional(),
+        ids: z.string().max(LABELS_PER_SHEET * 37 + 100).optional(), status: z.string().trim().max(30).optional(), attention: z.enum(['1']).optional(), operator: z.uuid().or(z.literal('ninguno')).optional(),
         store: z.string().trim().max(80).optional(), carrier: z.string().trim().max(40).optional(), q: z.string().trim().max(80).optional(), today: z.enum(['1']).optional(), day: z.string().regex(/^(\d{4}-\d{2}-\d{2}|todos)$/).optional(), page: z.coerce.number().int().min(1).max(500).default(1), after: z.uuid().optional(),
       }),
       req.query,
@@ -282,7 +282,7 @@ export function logighoRoutes(app: FastifyInstance): void {
       without = rows.filter((o) => !o.tracking_number);
       total = withGuide.length;
     } else {
-      // Los mismos filtros de la lista de pedidos: salen todos los que cumplen, de a 100 por hoja.
+      // Los mismos filtros de la lista de pedidos: salen todos los que cumplen, de a 300 por hoja.
       // Van de la más antigua a la más nueva, y cada hoja empieza justo después de la última etiqueta de la anterior
       // (`after`): así, si se despachan guías mientras se imprime, quedan al final y ninguna se repite ni se salta.
       const params: unknown[] = [req.ctx.companyId];
@@ -324,7 +324,7 @@ export function logighoRoutes(app: FastifyInstance): void {
       for (const [k, v] of Object.entries({ ...(req.query as Record<string, string>), ...change })) if (typeof v === 'string' && v) u.set(k, v);
       return `/api/hermes/labels?${u}`;
     };
-    const style = `body{font-family:system-ui,sans-serif;margin:0;color:#1c2430;background:#eef1f5}.bar{padding:16px 24px;background:#fff;border-bottom:1px solid #d9dee6}.bar h1{font-size:18px;margin:0 0 4px}.bar p{margin:2px 0;color:#5b6675;font-size:14px}.label{background:#fff;margin:16px auto;padding:8px;max-width:820px;text-align:center}.label img{max-width:100%;max-height:96vh}.label span{display:block;font-size:12px;color:#5b6675;padding:4px}.label span b{font-weight:normal}.bar button{margin:8px 0 4px;padding:8px 18px;font-size:15px;border:0;border-radius:8px;background:#1f6feb;color:#fff;cursor:pointer}.bar button:disabled{background:#b6c0cd;cursor:default}.espera{display:none}@media print{body{background:#fff}.bar{display:none}body.cargando .label,.label.fallo{display:none}body.cargando .espera{display:block;padding:40px;font-size:22px}.label{margin:0;padding:0;max-width:none;page-break-after:always;break-after:page}.label:last-child{page-break-after:auto;break-after:auto}.label{position:relative}.label img{max-height:100vh;width:auto;max-width:100%}.label span{position:absolute;left:0;top:0;padding:0;font-size:8pt;color:rgba(0,0,0,.01)}}`;
+    const style = `body{font-family:system-ui,sans-serif;margin:0;color:#1c2430;background:#eef1f5}.bar{padding:16px 24px;background:#fff;border-bottom:1px solid #d9dee6}.bar h1{font-size:18px;margin:0 0 4px}.bar p{margin:2px 0;color:#5b6675;font-size:14px}.label{background:#fff;margin:16px auto;padding:8px;max-width:820px;text-align:center}.label img{max-width:100%;max-height:96vh}.label span{display:block;font-size:12px;color:#5b6675;padding:4px}.label span b{font-weight:normal}.bar button{margin:8px 0 4px;padding:8px 18px;font-size:15px;border:0;border-radius:8px;background:#1f6feb;color:#fff;cursor:pointer}.bar button:disabled{background:#b6c0cd;cursor:default}.espera{display:none}@page{margin:0}@media print{body{background:#fff;margin:0}.bar{display:none}body.cargando .label,.label.fallo{display:none}body.cargando .espera{display:block;padding:40px;font-size:22px}.label{margin:0;padding:6mm;box-sizing:border-box;height:100vh;max-width:none;page-break-after:always;break-after:page}.label:last-child{page-break-after:auto;break-after:auto}.label{position:relative}.label img{max-height:calc(100vh - 12mm);width:auto;max-width:100%}.label span{position:absolute;left:0;top:0;padding:0;font-size:8pt;color:rgba(0,0,0,.01)}}`;
     const labels = withGuide.map((o) => `<div class="label"><img data-pdf="/api/hermes/orders/${o.id}/label.pdf" data-src="/api/hermes/orders/${o.id}/label.jpg" data-code="${esc(o.code)}" alt="Etiqueta del pedido ${esc(o.code)}: si no aparece, su PDF aún no está listo; recarga la página"><span>${esc(o.code)} · guía ${esc(o.tracking_number)}<b> · ${esc(o.customer_name)} · ${esc(o.city)}</b></span></div>`).join('');
     return send(200, `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Etiquetas (${withGuide.length})</title><style>${style}</style></head><body class="cargando"><div class="bar"><h1>${pages > 1 ? `Etiquetas ${first} a ${first + withGuide.length - 1} de ${total} · hoja ${q.page} de ${pages}` : `${withGuide.length} etiqueta(s) para imprimir`}</h1><p id="estado">Cargando etiquetas. Espera a que terminen antes de imprimir.</p><button id="imprimir" type="button" disabled>Imprimir</button><p>Sale una etiqueta por página. También sirve <strong>Ctrl+P</strong> cuando diga que están listas.</p>${pages > 1 ? `<p>Van de a ${LABELS_PER_SHEET} por hoja: imprime esta y pasa a la siguiente. ${q.page < pages ? `<a href="${esc(link({ page: String(q.page + 1), after: withGuide[withGuide.length - 1].id }))}"><strong>Hoja siguiente →</strong></a>` : 'Esta es la última.'}${q.page > 1 ? ' Para volver a la anterior usa la flecha atrás del navegador.' : ''}</p>` : ''}${q.ids === undefined ? `<p>Despachadas el día: ${[...days.map((x) => x.d === day ? `<strong>${dayLabel(x.d)} (${x.n})</strong>` : `<a href="${esc(link({ day: x.d, today: '', page: '1', after: '' }))}">${dayLabel(x.d)} (${x.n})</a>`), day === 'todos' ? '<strong>todos los días</strong>' : `<a href="${esc(link({ day: 'todos', today: '', page: '1', after: '' }))}">todos los días</a>`].join(' · ')}</p>` : ''}${without.length ? `<p>Sin guía todavía, no salen aquí: ${esc(without.map((o) => o.code).join(', '))}.</p>` : ''}</div><p class="espera">Las etiquetas todavía están cargando. Cierra esta ventana de impresión, espera a que la página diga que están listas y vuelve a imprimir.</p>${labels}<script src="/api/hermes/labels.js"></script></body></html>`);
   });

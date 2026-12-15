@@ -398,5 +398,8 @@ export async function logighoTick(): Promise<void> {
     const state = plainText(p.state);
     if (p.returnedAt || /devoluci/.test(state)) await bot.returned(o, op.name);
     else if (p.deliveredAt || /entregad|pagad/.test(state)) await bot.delivered(o, op.name);
+    // La transportadora dejó el paquete en su oficina («Reclame en oficina»): se le avisa al cliente una sola vez; los
+    // recordatorios siguen solos si no pasa por él.
+    else if (/reclam\w* en oficina|en oficina/.test(state) && !(await db.query(`SELECT 1 FROM hermes_events WHERE order_id = $1 AND type = 'en_oficina'`, [o.id])).rows.length) await bot.readyForPickup(o, op.name);
   }
 }

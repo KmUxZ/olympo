@@ -100,6 +100,7 @@ export function HermesChats() {
   const [ball, setBall] = useState('persona');
   const [search, setSearch] = useState('');
   const [stage, setStage] = useState('');
+  const [carrier, setCarrier] = useState('');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const [scanText, setScanText] = useState('');
@@ -110,12 +111,14 @@ export function HermesChats() {
     const q = new URLSearchParams();
     if (ball) q.set('ball', ball);
     if (stage) q.set('stage', stage);
+    if (carrier) q.set('carrier', carrier);
     if (search.trim()) q.set('q', search.trim());
     if (from) q.set('from', from);
     if (to) q.set('to', to);
     return `/api/hermes/chats?${q}`;
-  }, [ball, stage, search, from, to]);
-  const list = useApi<{ chats: Chat[]; counts: Record<string, number>; stages: Record<string, number> }>(path, 8000);
+  }, [ball, stage, carrier, search, from, to]);
+  const list = useApi<{ chats: Chat[]; counts: Record<string, number>; stages: Record<string, number>; carriers?: { value: string; label: string; n: number }[] }>(path, 8000);
+  const carriers = list.data?.carriers ?? [];
   const now = useNow(5000);
   const chats = list.data?.chats ?? [];
   const counts = list.data?.counts ?? {};
@@ -206,6 +209,18 @@ export function HermesChats() {
           <button type="button" className="btn sm ghost" aria-pressed={!from && !to} onClick={() => { setFrom(''); setTo(''); setSelected(null); }}>Todos</button>
           {(from || to) && <span className="small muted">Los contadores y la lista muestran solo los pedidos de esos días.</span>}
         </div>
+        {carriers.length > 0 && (
+          <div className="inbox-dates" role="group" aria-label="Transportadora">
+            <span className="inbox-group-title">Transportadora</span>
+            <button type="button" className="btn sm ghost" aria-pressed={!carrier} onClick={() => { setCarrier(''); setSelected(null); }}>Todas</button>
+            {carriers.map((c) => (
+              <button key={c.value} type="button" className="btn sm ghost" aria-pressed={carrier === c.value} onClick={() => { setCarrier(carrier === c.value ? '' : c.value); setSelected(null); }}>
+                {c.label} <span className="muted">({c.n})</span>
+              </button>
+            ))}
+            {carrier && <span className="small muted">Los contadores y la lista muestran solo los pedidos de {carriers.find((c) => c.value === carrier)?.label ?? carrier}.</span>}
+          </div>
+        )}
         <div className="inbox-groups">
           <div className="inbox-group">
             <span className="inbox-group-title">Bandejas</span>

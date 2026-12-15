@@ -7,6 +7,8 @@ import { db } from '../db/db.ts';
 import { audit, auditBy, badRequest, forbidden, guard, guardPlatform, notFound, parse, PRODUCTS } from './http.ts';
 import type { Ctx } from './http.ts';
 import { hashPassword, tempPassword } from './security.ts';
+import { adminReady, costByWorkspace, createWorkspace, hintOf, looksLikeKey, testKey } from './ai-keys.ts';
+import { encryptSecret } from './secrets.ts';
 
 const idParam = z.object({ id: z.uuid() });
 /** Productos que hoy existen y se pueden activar. */
@@ -41,7 +43,97 @@ async function getCompany(id: string) {
 /** Productos en pausa para el público: solo los usa la empresa que opera la plataforma. */
 const INTERNAL_PRODUCTS = ['zeus'];
 
+
+/** Gasto de la IA que OLYMPO midió por empresa desde una fecha (lo que costó cada respuesta, análisis y revisión). */
+async function measuredSpend(from: Date): Promise<Map<string, number>> {
+  const { rows } = await db.query<{ company_id: string; usd: string }>(
+    `SELECT company_id, sum(usd)::text AS usd FROM (
+       SELECT company_id, (meta->>'cost')::numeric AS usd FROM athena_messages WHERE created_at >= $1 AND meta ? 'cost'
+       UNION ALL SELECT company_id, cost FROM athena_lesson_runs WHERE created_at >= $1
+       UNION ALL SELECT company_id, cost FROM athena_ai_spend WHERE created_at >= $1) x GROUP BY company_id`,
+    [from],
+  );
+  return new Map(rows.map((r) => [r.company_id, Number(r.usd) || 0]));
+}
+
 export function platformRoutes(app: FastifyInstance): void {
+  // ---------- Llaves de IA por empresa: separan lo que gasta el chatbot de cada cliente ----------
+  app.get('/api/platform/ai-keys', guardPlatform(), async () => {
+    const now = new Date();
+    const month = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+    const day = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+    const [companies, today, thisMonth] = await Promise.all([
+      db.query(
+        `SELECT c.id, c.name, c.products, k.key_hint AS "keyHint", k.workspace_id AS "workspaceId", k.workspace_name AS "workspaceName",
+                k.status, k.checked_at AS "checkedAt", k.updated_at AS "updatedAt"
+           FROM core_companies c LEFT JOIN core_ai_keys k ON k.company_id = c.id
+          WHERE NOT c.is_demo ORDER BY c.created_at`,
+      ),
+      measuredSpend(day),
+      measuredSpend(month),
+    ]);
+    let anthropic: Map<string, number> | null = null;
+    let anthropicError = '';
+    if (adminReady()) {
+      try { anthropic = await costByWorkspace(month); } catch (e) { anthropicError = (e as Error).message.slice(0, 200); }
+    }
+    return {
+      adminReady: adminReady(),
+      generalKey: Boolean(process.env.ANTHROPIC_API_KEY?.startsWith('sk-ant-') || process.env.ANTHROPIC_AUTH_TOKEN),
+      anthropicError,
+      companies: companies.rows.map((c) => ({
+        ...c,
+        measuredTodayUsd: Math.round((today.get(c.id) ?? 0) * 100) / 100,
+        measuredMonthUsd: Math.round((thisMonth.get(c.id) ?? 0) * 100) / 100,
+        anthropicMonthUsd: anthropic && c.workspaceId ? Math.round((anthropic.get(c.workspaceId) ?? 0) * 100) / 100 : null,
+      })),
+    };
+  });
+
+  /** Guarda la llave de una empresa, después de comprobar con Anthropic que sirve. */
+  app.put('/api/platform/companies/:id/ai-key', guardPlatform(), async (req) => {
+    const { id } = parse(idParam, req.params);
+    const { key } = parse(z.object({ key: z.string().trim().min(20).max(300) }), req.body);
+    const company = await getCompany(id);
+    if (!looksLikeKey(key)) throw badRequest('Eso no parece una llave de Anthropic: debe empezar por «sk-ant-» (y no ser la de administrador).');
+    const problem = await testKey(key);
+    if (problem) throw badRequest(problem);
+    await db.query(
+      `INSERT INTO core_ai_keys (company_id, api_key, key_hint, status, checked_at, updated_at) VALUES ($1, $2, $3, 'ok', now(), now())
+       ON CONFLICT (company_id) DO UPDATE SET api_key = EXCLUDED.api_key, key_hint = EXCLUDED.key_hint, status = 'ok', checked_at = now(), updated_at = now()`,
+      [id, encryptSecret(key), hintOf(key)],
+    );
+    await platformAudit(req.ctx, id, 'ia.llave', `Se puso la llave de IA propia de ${company.name} (${hintOf(key)}): su chatbot gasta en su propio espacio de Anthropic.`);
+    return { ok: true, keyHint: hintOf(key) };
+  });
+
+  /** Quita la llave propia: la empresa vuelve a usar la llave general. */
+  app.delete('/api/platform/companies/:id/ai-key', guardPlatform(), async (req) => {
+    const { id } = parse(idParam, req.params);
+    const company = await getCompany(id);
+    await db.query(`UPDATE core_ai_keys SET api_key = '', key_hint = '', status = '', updated_at = now() WHERE company_id = $1`, [id]);
+    await platformAudit(req.ctx, id, 'ia.llave_quitada', `Se quitó la llave de IA propia de ${company.name}: vuelve a usar la llave general de OLYMPO.`);
+    return { ok: true };
+  });
+
+  /** Crea el espacio de Anthropic de la empresa en la cuenta de OLYMPO (para separar y ver su gasto). */
+  app.post('/api/platform/companies/:id/ai-workspace', guardPlatform(), async (req) => {
+    const { id } = parse(idParam, req.params);
+    const company = await getCompany(id);
+    if (!adminReady()) throw badRequest('Falta la llave de administrador de Anthropic en el servidor (ANTHROPIC_ADMIN_KEY).');
+    const prev = (await db.query<{ workspace_id: string }>(`SELECT workspace_id FROM core_ai_keys WHERE company_id = $1`, [id])).rows[0];
+    if (prev?.workspace_id) throw badRequest('Esta empresa ya tiene su espacio en Anthropic.');
+    let w: { id: string; name: string };
+    try { w = await createWorkspace(`OLYMPO · ${company.name}`); } catch (e) { throw badRequest((e as Error).message); }
+    await db.query(
+      `INSERT INTO core_ai_keys (company_id, workspace_id, workspace_name) VALUES ($1, $2, $3)
+       ON CONFLICT (company_id) DO UPDATE SET workspace_id = EXCLUDED.workspace_id, workspace_name = EXCLUDED.workspace_name`,
+      [id, w.id, w.name],
+    );
+    await platformAudit(req.ctx, id, 'ia.espacio', `Se creó el espacio de Anthropic de ${company.name} (${w.name}).`);
+    return { ok: true, workspaceId: w.id, workspaceName: w.name };
+  });
+
   app.get('/api/platform/companies', guardPlatform(), async () => {
     const [companies, admins] = await Promise.all([
       db.query(

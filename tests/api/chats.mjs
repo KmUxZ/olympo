@@ -71,4 +71,13 @@ await call('POST', `/api/hermes/orders/${e}/review`, sup, { tag: 'nuevo_intento'
 const cleared = await call('POST', '/api/hermes/review/clear', sup, { tag: 'nuevo_intento' });
 check('vaciar la bandeja', cleared.json.cleared === 1 && !(await chats()).counts.nuevo_intento, cleared.json);
 check('vendedora no aparta ni vacía', (await call('POST', `/api/hermes/orders/${e}/review`, v1, { tag: 'modificacion' })).status === 403 && (await call('POST', '/api/hermes/review/clear', v1, { tag: 'modificacion' })).status === 403);
+// ── Chats por transportadora ──
+const ed = await call('PUT', `/api/hermes/orders/${a}`, sup, { customerName: 'Ana Uno', phone: '3000000001', address: 'Calle 10 # 5-20', city: 'Cali', items, carrier: 'ENVIA' });
+let byCarrier = await chats();
+const envia = byCarrier.carriers?.find((x) => x.value === 'ENVIA');
+check('la bandeja dice cuántos chats hay por transportadora', ed.status === 200 && envia?.label === 'Envía' && envia.n === 1 && byCarrier.carriers.some((x) => x.value === 'SIN'), [ed.status, byCarrier.carriers]);
+const onlyEnvia = await chats('?carrier=ENVIA');
+check('al elegir una transportadora, la lista y los contadores muestran solo esa', onlyEnvia.chats.length === 1 && onlyEnvia.chats[0].id === a && Object.values(onlyEnvia.counts).every((n) => n <= 1) && onlyEnvia.carriers.length === byCarrier.carriers.length, [onlyEnvia.chats.map((x) => x.customerName), onlyEnvia.counts]);
+check('una transportadora sin pedidos no muestra ninguno', (await chats('?carrier=HOKO')).chats.length === 0);
+
 console.log(f ? `\n${f} FALLOS` : '\nTODO OK'); process.exit(f ? 1 : 0);

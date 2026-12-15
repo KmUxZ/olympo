@@ -562,6 +562,16 @@ function inOrder(messages: pancake.RemoteMessage[]): pancake.RemoteMessage[] {
   return dated;
 }
 
+/** El motivo con el que Athena pasó este chat a una persona en los últimos días, si fue un reclamo o una novedad de un pedido. */
+async function recentCase(conversationId: string, days: number): Promise<string> {
+  const passed = (await db.query<{ body: string }>(
+    `SELECT body FROM athena_messages WHERE conversation_id = $1 AND role = 'sistema' AND body LIKE 'Athena pasó la conversación a una persona:%' AND created_at > now() - make_interval(days => $2) ORDER BY created_at DESC, id DESC LIMIT 1`,
+    [conversationId, days],
+  )).rows[0];
+  const reason = passed?.body.slice(passed.body.indexOf(':') + 1).trim() ?? '';
+  return reason && engine.isCaseReason(reason) ? reason : '';
+}
+
 /** La conversación de ahora: si hubo un silencio de más de un día, empieza después de él. */
 function currentSession(dated: pancake.RemoteMessage[]): pancake.RemoteMessage[] {
   for (let i = dated.length - 1; i > 0; i--) {
@@ -673,7 +683,19 @@ async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string, ado
     // Solo si Athena no ha atendido todavía esta conversación de ahora: si ya le respondió (por ejemplo, la retomó porque
     // estaba esperando y le registró la venta), no es un regreso y no se borra lo hecho. Así no se registra la venta dos veces.
     const attended = first ? (await db.query(`SELECT 1 FROM athena_messages WHERE conversation_id = $1 AND role = 'athena' AND created_at >= $2 LIMIT 1`, [conv.id, first])).rows.length > 0 : false;
-    if (!quiet && picked && !adopting && returning && live && untouched && first && !attended && (!conv.live_from || first.getTime() - 1000 > new Date(conv.live_from).getTime())) {
+    // Si Athena pasó este chat por un reclamo o una novedad de un pedido en esta semana, lo que el cliente escriba ahora es de
+    // ese mismo caso, aunque el equipo lo haya cerrado en Pancake: no lo atiende como cliente nuevo. Lo saluda una sola vez,
+    // le dice que ya lo pasó a una persona y el chat queda con el equipo; si sigue escribiendo, no le repite nada.
+    const openCase = returning && live && first && !quiet ? await recentCase(conv.id, 7) : '';
+    let greetCase = false;
+    if (openCase) {
+      const moved = await db.query(`UPDATE athena_conversations SET status = 'humano', attention = true, handoff_reason = $2 WHERE id = $1 AND status <> 'humano' RETURNING id`, [conv.id, openCase.slice(0, 300)]);
+      // El saludo sale una sola vez por caso: si ya se lo dijo después de pasarlo (aunque el chat haya vuelto a Athena
+      // o lo hayan cerrado y reabierto), no se repite.
+      const greeted = (await db.query(`SELECT 1 FROM athena_messages WHERE conversation_id = $1 AND role = 'athena' AND meta ? 'caseGreeting' AND created_at > now() - interval '7 days' LIMIT 1`, [conv.id])).rows.length > 0;
+      if (moved.rows.length) { conv.status = 'humano'; greetCase = !greeted; }
+    }
+    if (!openCase && !quiet && picked && !adopting && returning && live && untouched && first && !attended && (!conv.live_from || first.getTime() - 1000 > new Date(conv.live_from).getTime())) {
       conv = (await db.query<engine.Conversation>(
         `UPDATE athena_conversations SET status = 'bot', attention = false, handoff_reason = '', taken_by = '', draft = '{}'::jsonb, order_code = '', order_id = NULL, live_from = $2 WHERE id = $1 RETURNING *`,
         [conv.id, new Date(first.getTime() - 1000)],
@@ -691,6 +713,10 @@ async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string, ado
     await notePriorSale(conv, dated, from);
     const made = await ingestLive(s, conv, dated.filter((m) => m.at!.getTime() >= from), adopting, Boolean(quiet) || dropped);
     if (quiet) await applyQuiet(s, conv, quiet);
+    if (greetCase) {
+      await engine.addMessage(conv, 'sistema', `El cliente volvió a escribir sobre el mismo caso (${openCase.slice(0, 160)}): Athena lo saluda, le dice que ya lo pasó a una persona y no le responde más.`);
+      await engine.caseGreeting(conv);
+    }
     return made;
   }
 
@@ -884,6 +910,13 @@ export function lastSweepSlot(times: string[], timezone: string, now = new Date(
 }
 
 type SweepOutcome = 'tomado' | 'persona' | 'limite' | 'nada';
+/** ¿El mensaje es solo un «ok», «gracias», «listo» o un emoji de visto bueno? */
+const ACK_WORDS = new Set(['a', 'ah', 'ahh', 'ok', 'okey', 'okay', 'oki', 'okis', 'vale', 'listo', 'bueno', 'dale', 'perfecto', 'gracias', 'muchas', 'mil', 'bien', 'de', 'acuerdo', 'entendido', 'si', 'super', 'genial', 'igualmente', 'bendiciones', 'amen', 'con', 'gusto']);
+export function onlyAck(text: string): boolean {
+  const words = text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-zñ\s]/g, ' ').split(/\s+/).filter(Boolean);
+  if (!words.length) return /\p{Extended_Pictographic}/u.test(text);
+  return words.length <= 6 && words.every((w) => ACK_WORDS.has(w));
+}
 const hhmmOf = (tz: string, at: Date) => { const p = localParts(tz || 'America/Bogota', at); return `${String(p.hour).padStart(2, '0')}:${String(p.minute).padStart(2, '0')}`; };
 const waitedText = (ms: number) => (ms >= 90 * 60_000 ? `${Math.round(ms / 3_600_000)} h` : `${Math.max(1, Math.round(ms / 60_000))} min`);
 
@@ -903,6 +936,9 @@ async function sweepChat(s: ShadowRow, ch: pancake.Channel, externalId: string, 
   }
   // Un vendedor ya le cerró la venta en estos días («Confirmación de tu pedido»…): el «ok, gracias» del cliente no es un chat sin atender.
   if (dated.some((m) => m.sender === 'equipo' && m.human && m.at && Date.now() - m.at.getTime() < SELLER_CLOSED_DAYS * 86_400_000 && engine.SELLER_CLOSED.test(m.text ?? ''))) return 'nada';
+  // Una persona del equipo le escribió y el cliente solo respondió «ok, gracias»: no está esperando nada. El barrido no se mete.
+  const lastTeam = [...dated].reverse().find((m) => m.sender === 'equipo');
+  if (lastTeam?.human && onlyAck(last.text ?? '')) return 'nada';
   const conv = (await db.query<engine.Conversation & { reply_lock: Date | null; handoff_reason: string }>(`SELECT * FROM athena_conversations WHERE company_id = $1 AND external_id = $2`, [s.company_id, externalId])).rows[0];
   if (conv?.quiet_at) return 'nada';
   // Athena ya lo está respondiendo ahora mismo.
@@ -912,9 +948,8 @@ async function sweepChat(s: ShadowRow, ch: pancake.Channel, externalId: string, 
   // Athena ya pasó este chat por una queja o una novedad de un pedido en estos días: aunque después lo hayan cerrado o
   // devuelto, lo que el cliente escriba ahora es de ese mismo caso. No lo retoma ni le repite que ya le confirman.
   if (conv && !conv.is_shadow && conv.status !== 'bot') {
-    const passed = (await db.query<{ body: string }>(`SELECT body FROM athena_messages WHERE conversation_id = $1 AND role = 'sistema' AND body LIKE 'Athena pasó la conversación a una persona:%' AND created_at > now() - interval '3 days' ORDER BY created_at DESC, id DESC LIMIT 1`, [conv.id])).rows[0];
-    const reason = passed?.body.slice(passed.body.indexOf(':') + 1).trim() ?? '';
-    if (reason && engine.isCaseReason(reason)) {
+    const reason = await recentCase(conv.id, 3);
+    if (reason) {
       await db.query(`UPDATE athena_conversations SET status = 'humano', attention = true, handoff_reason = $2 WHERE id = $1 AND status <> 'humano'`, [conv.id, reason.slice(0, 300)]);
       return 'persona';
     }

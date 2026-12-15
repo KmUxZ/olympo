@@ -152,11 +152,11 @@ export function ImportModal({ onClose, onImported }: { onClose: () => void; onIm
                   <strong>Guías de LogiGho:</strong> {busy ? progress || 'Generando…' : `${Object.values(guides).filter((g) => g.ok).length} pedida(s)${Object.values(guides).some((g) => !g.ok) ? `, ${Object.values(guides).filter((g) => !g.ok).length} sin crear` : ''}.`}
                   {!busy && failedCodes.length > 0 && <> Las que no se crearon: <a href={`/api/hermes/guides/failed?codes=${encodeURIComponent(failedCodes.join(','))}`} download><strong>descárgalas en Excel ({failedCodes.length.toLocaleString('es-CO')})</strong></a>, corrige lo que dice la columna «Error de la guía» y vuelve a importar ese mismo archivo para reintentarlas.</>}
                   {!busy && (() => {
-                    // De a 100 por hoja: un lote grande trae varios enlaces, uno por cada tanda.
+                    // De a 300 por hoja: un lote grande trae varios enlaces, uno por cada tanda.
                     const ready = result.created.filter((c) => c.id && guides[c.code]?.ok);
-                    const sheets = Array.from({ length: Math.ceil(ready.length / 100) }, (_, n) => ready.slice(n * 100, n * 100 + 100));
+                    const sheets = Array.from({ length: Math.ceil(ready.length / 300) }, (_, n) => ready.slice(n * 300, n * 300 + 300));
                     return sheets.map((sheet, n) => (
-                      <span key={n}> <a href={`/api/hermes/labels?ids=${sheet.map((c) => c.id).join(',')}`} target="_blank" rel="noopener noreferrer"><strong>{sheets.length === 1 ? 'Imprimir las etiquetas de este lote' : `Imprimir etiquetas ${n * 100 + 1} a ${n * 100 + sheet.length}`}</strong></a>{n < sheets.length - 1 && ' ·'}</span>
+                      <span key={n}> <a href={`/api/hermes/labels?ids=${sheet.map((c) => c.id).join(',')}`} target="_blank" rel="noopener noreferrer"><strong>{sheets.length === 1 ? 'Imprimir las etiquetas de este lote' : `Imprimir etiquetas ${n * 300 + 1} a ${n * 300 + sheet.length}`}</strong></a>{n < sheets.length - 1 && ' ·'}</span>
                     ));
                   })()}
                 </div>

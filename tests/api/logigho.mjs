@@ -137,6 +137,7 @@ if (link) {
   check('la hoja de etiquetas trae la del pedido con guía y avisa del que no tiene', res.status === 200 && sheet.includes(`/api/hermes/orders/${o1.id}/label.jpg`) && !sheet.includes(`/api/hermes/orders/${noGuide.id}/label.jpg`) && sheet.includes(noGuide.code) && /Ctrl\+P/.test(sheet), sheet.slice(0, 600));
   res = await open('/api/hermes/labels.js', adm);
   const script = await res.text();
+  check('al imprimir no sale el encabezado ni el pie del navegador (la dirección de la página)', sheet.includes('@page{margin:0}'));
   check('la hoja no deja imprimir hasta que carguen todas las etiquetas', /<body class="cargando">/.test(sheet) && sheet.includes('<script src="/api/hermes/labels.js"></script>') && /id="imprimir"[^>]*disabled/.test(sheet) && res.status === 200 && /javascript/.test(res.headers.get('content-type') ?? '') && script.includes("classList.remove('cargando')"), [res.status, sheet.slice(0, 300)]);
   // Con los filtros de la lista salen todas las que cumplen, no solo las que se ven en pantalla.
   const byFilter = await (await open('/api/hermes/labels?status=despachado', adm)).text();
@@ -159,6 +160,10 @@ if (link) {
   const next = await open('/api/hermes/labels?status=despachado&page=2&after=' + inOrder[0], adm);
   const nextIds = next.status === 200 ? idsIn(await next.text()) : [];
   check('cada hoja sigue donde quedó la anterior', inOrder.length >= 1 && (inOrder.length === 1 ? next.status === 404 : next.status === 200) && nextIds.join() === inOrder.slice(1).join(), [next.status, inOrder.length, nextIds.length]);
+  // Un lote de 300 etiquetas va en una sola dirección: el servidor tiene que aceptarla completa.
+  const many = Array.from({ length: 300 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`).join(',');
+  const big = await open(`/api/hermes/labels?ids=${o1.id},${many}`, adm);
+  check('una hoja de 300 etiquetas por lote se abre (la dirección no es demasiado larga)', big.status === 200 && (await big.text()).includes(`/api/hermes/orders/${o1.id}/label.jpg`), big.status);
   check('una hoja que no existe o un filtro sin pedidos no falla', (await open('/api/hermes/labels?status=despachado&page=9', adm)).status === 404 && (await open('/api/hermes/labels?q=nadie-se-llama-asi', adm)).status === 404 && (await open('/api/hermes/labels?status=confirmado', adm)).status === 404);
   res = await open(`/api/hermes/orders/${o1.id}/label.jpg`, adm);
   const jpg = Buffer.from(await res.arrayBuffer());
@@ -256,6 +261,12 @@ platform.set(g4, { Numeropreenvio: g4, Estado: 'Devolucion Completada', 'Fecha D
 check('entregado en LogiGho → entregado en Hermes', await until(async () => (await get(o1.id)).order.status === 'entregado'), (await get(o1.id)).order.status);
 check('devuelto en LogiGho → devuelto en Hermes', await until(async () => (await get(o4.id)).order.status === 'devuelto'), (await get(o4.id)).order.status);
 check('un pedido sin novedades en LogiGho sigue despachado', (await get(o5.id)).order.status === 'despachado');
+const g5 = (await get(o5.id)).order.trackingNumber;
+platform.set(g5, { Numeropreenvio: g5, Estado: 'Reclame en oficina', 'Fecha Despacho': '2026-12-01', 'Fecha Entrega': '', 'Fecha Devolucion': '' });
+check('«Reclame en oficina» en LogiGho → queda en oficina y se le avisa al cliente', await until(async () => (await get(o5.id)).events.some((e) => e.type === 'en_oficina')), (await get(o5.id)).events.map((e) => e.type));
+await sleep(2500);
+check('el aviso de oficina sale una sola vez aunque LogiGho lo siga diciendo', (await get(o5.id)).events.filter((e) => e.type === 'en_oficina').length === 1 && (await get(o5.id)).order.status === 'despachado');
+
 
 // ───────── Importar con cédula y operador ─────────
 const fila = (name, phone, extra) => ({ customerName: name, phone, address: 'Carrera 7 # 12-34', neighborhood: 'Centro', city: 'Pereira', products: '1 camiseta', total: 60000, ...extra });

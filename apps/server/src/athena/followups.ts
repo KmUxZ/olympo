@@ -40,7 +40,7 @@ export async function statsFor(companyId: string): Promise<{ sent: number; answe
   return rows[0] ?? { sent: 0, answered: 0 };
 }
 
-interface Candidate { id: string; sent: number; customer_at: Date; followup_at: Date | null }
+interface Candidate { id: string; sent: number; customer_at: Date; reply_at: Date | null; followup_at: Date | null }
 
 /** Envía las retomas que ya tocan en una empresa. Devuelve cuántas salieron. */
 export async function sweepCompany(companyId: string, cfg: FollowConfig, timezone: string): Promise<number> {
@@ -49,10 +49,11 @@ export async function sweepCompany(companyId: string, cfg: FollowConfig, timezon
   const unit = unitMs();
   // Chats en vivo que lleva Athena, sin pedido, donde ella fue la última en escribir y el cliente sigue dentro de las 24 horas.
   const { rows } = await db.query<Candidate>(
-    `SELECT c.id, c.followups_sent AS sent, lc.at AS customer_at, c.followup_at
+    `SELECT c.id, c.followups_sent AS sent, lc.at AS customer_at, la.at AS reply_at, c.followup_at
        FROM athena_conversations c
        JOIN athena_lines l ON l.id = c.line_id AND l.live_enabled AND l.shadow_enabled
        CROSS JOIN LATERAL (SELECT max(m.created_at) AS at FROM athena_messages m WHERE m.conversation_id = c.id AND m.role = 'cliente') lc
+       CROSS JOIN LATERAL (SELECT max(m.created_at) AS at FROM athena_messages m WHERE m.conversation_id = c.id AND m.role = 'athena' AND NOT (m.meta ? 'followup')) la
       WHERE c.company_id = $1 AND c.is_live AND NOT c.is_test AND c.status = 'bot' AND c.external_id IS NOT NULL
         AND c.order_id IS NULL AND coalesce(c.order_code, '') = '' AND c.quiet_at IS NULL AND c.hold_until IS NULL
         AND c.followups_sent < $2 AND lc.at > $3 AND lc.at > $4
@@ -63,7 +64,10 @@ export async function sweepCompany(companyId: string, cfg: FollowConfig, timezon
   let sent = 0;
   for (const c of rows) {
     const step = steps[c.sent];
-    let due = new Date(c.customer_at).getTime() + step.minutes * unit;
+    // El tiempo cuenta desde la última respuesta de Athena: si ella contestó tarde (el barrido, un chat retomado),
+    // la retoma no sale enseguida detrás de su respuesta.
+    const base = Math.max(new Date(c.customer_at).getTime(), c.reply_at ? new Date(c.reply_at).getTime() : 0);
+    let due = base + step.minutes * unit;
     // La segunda guarda su distancia con la primera, aunque las dos hubieran quedado esperando a que abriera el horario.
     if (c.sent > 0 && c.followup_at) due = Math.max(due, new Date(c.followup_at).getTime() + Math.max(1, step.minutes - steps[c.sent - 1].minutes) * unit);
     if (Date.now() < due) continue;

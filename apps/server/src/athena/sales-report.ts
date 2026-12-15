@@ -4,12 +4,15 @@
 // Las hojas se leen como las ve cualquiera con el enlace. Nada privado va en el código: el token del bot, el grupo y las
 // hojas llegan por variables del servidor (TELEGRAM_TOKEN, TELEGRAM_CHAT, HOJAS_VENTAS). Si falta alguna, esto queda apagado.
 // El reporte solo lleva cantidades: ni nombres, ni celulares, ni direcciones de clientes.
+// Si la empresa tiene Meta conectado (solo lectura), suma lo gastado hoy en anuncios por página y saca el costo por venta.
+// La empresa es la de REPORTE_EMPRESA o, si no se dice, la única que tenga Meta conectado. Sin Meta, el reporte sale igual.
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { db } from '../db/db.ts';
 import { localParts, startOfLocalDay } from '../core/time.ts';
 import { docsBase } from './gforms.ts';
 import { parseCsv, phoneKey } from './sheet-check.ts';
+import { spendByPage, type PageSpend } from './meta-ads.ts';
 
 const TZ = 'America/Bogota';
 /** Horas (locales) en que sale solo, y el minuto desde el que sale: a las y cinco ya entraron las ventas de la hora. */
@@ -43,6 +46,53 @@ export interface SalesReport {
   /** Lo que reportaron los vendedores en el grupo. Vacío si hoy no han pegado nada. */
   reported: Tally;
   reportedAt: string;
+  /** Gasto de hoy en Meta por página del reporte. Nulo si no hay Meta conectado; con `error` si Meta no respondió. */
+  spend: { byPage: Tally; total: number; currency: string; error: string } | null;
+}
+
+const fold = (t: string) => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+/**
+ * Pasa el gasto de cada página de Facebook a la página del reporte con el mismo nombre (sin importar tildes, mayúsculas
+ * ni espacios; también si un nombre contiene al otro). Una página sin parecido queda con su propio nombre, para que se vea.
+ */
+export function spendOnPages(spend: PageSpend[], known: string[]): Tally {
+  const out: Tally = new Map();
+  for (const p of spend) {
+    const fb = fold(pageName(p.name));
+    const same = known.find((k) => fold(k) === fb)
+      ?? known.find((k) => fold(k).length >= 5 && fb.length >= 5 && (fb.includes(fold(k)) || fold(k).includes(fb)));
+    add(out, same ?? (p.name ? pageName(p.name) : 'Página sin nombre'), p.spend);
+  }
+  return out;
+}
+
+/** «$1.234.567» (pesos, sin decimales). */
+export function money(n: number, currency = 'COP'): string {
+  const v = String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  return currency && currency !== 'COP' ? `${v} ${currency}` : `$${v}`;
+}
+
+/** La empresa cuyo Meta se lee: REPORTE_EMPRESA, o la única con Meta conectado. */
+async function spendCompany(): Promise<string | null> {
+  const set = (process.env.REPORTE_EMPRESA ?? '').trim();
+  if (set) return set;
+  const r = await db.query<{ company_id: string }>(`SELECT company_id FROM athena_meta WHERE failing_since IS NULL LIMIT 2`);
+  return r.rows.length === 1 ? r.rows[0].company_id : null;
+}
+
+async function spendToday(day: string, known: string[]): Promise<SalesReport['spend']> {
+  const company = await spendCompany().catch(() => null);
+  if (!company) return null;
+  try {
+    const got = await spendByPage(company, day);
+    if (!got) return null;
+    const byPage = spendOnPages(got.pages, known);
+    return { byPage, total: sum(byPage), currency: got.currency, error: '' };
+  } catch (err) {
+    // Meta caído o el permiso vencido no frena el reporte: sale sin el costo y con el aviso.
+    return { byPage: new Map(), total: 0, currency: '', error: (err as Error).message.slice(0, 120) };
+  }
 }
 
 interface Settings { token: string; chat: string; sheets: { name: string; id: string; gid: string }[] }
@@ -146,28 +196,38 @@ export async function buildReport(s: Settings, now = new Date()): Promise<SalesR
     `SELECT sent_at, body FROM athena_sales_report_notes WHERE chat_id = $1 AND sent_at >= $2 ORDER BY sent_at`, [s.chat, startOfLocalDay(TZ, now)],
   )).rows.map((r) => ({ at: new Date(r.sent_at), body: r.body }));
   const { reported, at } = lastBatch(notes);
+  const spend = await spendToday(iso(p.year, p.month, p.day), [...new Set([...tallies.athena.keys(), ...tallies.sellers.keys()])]);
   return {
     day: { year: p.year, month: p.month, day: p.day }, cut: clock(now), athena: tallies.athena, sellers: tallies.sellers, bySheet,
-    repeated: [...tallies.phones.values()].filter((n) => n > 1).length, lastRow, reported, reportedAt: at ? clock(at) : '',
+    repeated: [...tallies.phones.values()].filter((n) => n > 1).length, lastRow, reported, reportedAt: at ? clock(at) : '', spend,
   };
 }
 
 export function caption(r: SalesReport): string {
   // Todo sale del formulario: Athena y vendedores por lo que está en la hoja, para que cuadre con ella.
   const a = sum(r.athena), v = sum(r.sellers);
-  return `Ventas ${r.day.day}/${r.day.month} · corte ${r.cut}\nAthena ${a} · Vendedores ${v} · Total ${a + v}`;
+  const sp = r.spend && !r.spend.error ? `\nGasto Meta ${money(r.spend.total, r.spend.currency)} · Costo por venta ${a + v ? money(r.spend.total / (a + v), r.spend.currency) : '—'}` : '';
+  return `Ventas ${r.day.day}/${r.day.month} · corte ${r.cut}\nAthena ${a} · Vendedores ${v} · Total ${a + v}${sp}`;
+}
+
+/** Costo por venta de una página: «$12.345», «sin ventas» si gastó sin vender, o vacío si no gastó. */
+export function costOf(r: SalesReport, k: string): string {
+  const g = r.spend?.byPage.get(k) ?? 0, n = (r.athena.get(k) ?? 0) + (r.sellers.get(k) ?? 0);
+  if (!r.spend || r.spend.error || !g) return '';
+  return n ? money(g / n, r.spend.currency) : 'sin ventas';
 }
 
 /** El reporte en texto, por si la imagen no se puede dibujar. */
 export function asText(r: SalesReport): string {
   const pages = pagesOf(r);
-  return `${caption(r)}\n\nPágina: Athena / Vendedores / Total\n${pages.map((k) => `${k}: ${r.athena.get(k) ?? 0} / ${r.sellers.get(k) ?? 0} / ${(r.athena.get(k) ?? 0) + (r.sellers.get(k) ?? 0)}`).join('\n')}`;
+  const cost = r.spend && !r.spend.error;
+  return `${caption(r)}\n\nPágina: Athena / Vendedores / Total${cost ? ' / Costo por venta' : ''}\n${pages.map((k) => `${k}: ${r.athena.get(k) ?? 0} / ${r.sellers.get(k) ?? 0} / ${(r.athena.get(k) ?? 0) + (r.sellers.get(k) ?? 0)}${cost ? ` / ${costOf(r, k) || '·'}` : ''}`).join('\n')}`;
 }
 
 /** Páginas del reporte, de la que más vende a la que menos. */
 function pagesOf(r: SalesReport): string[] {
   const total = (k: string) => (r.athena.get(k) ?? 0) + (r.sellers.get(k) ?? 0);
-  return [...new Set([...r.athena.keys(), ...r.sellers.keys()])].sort((a, b) => total(b) - total(a) || a.localeCompare(b));
+  return [...new Set([...r.athena.keys(), ...r.sellers.keys(), ...(r.spend?.byPage.keys() ?? [])])].sort((a, b) => total(b) - total(a) || a.localeCompare(b));
 }
 
 // ── Imagen ────────────────────────────────────────────────────────────────────────────────────────
@@ -202,6 +262,9 @@ export async function drawReport(r: SalesReport): Promise<Buffer> {
     `Vendedores en la hoja — ${r.bySheet.map((s) => `${s.name}: ${s.sellers}`).join('   ·   ')}`,
     `Celulares repetidos: ${r.repeated}${r.lastRow ? `   ·   Última fila: ${r.lastRow}` : ''}`,
   ];
+  const cost = !!r.spend && !r.spend.error;
+  if (cost) footer.unshift(`Gasto en Meta hoy: ${money(r.spend!.total, r.spend!.currency)}   ·   Costo por venta del día: ${a + v ? money(r.spend!.total / (a + v), r.spend!.currency) : '—'}`);
+  else if (r.spend?.error) footer.unshift(`Sin costo por venta: ${r.spend.error}`);
   const tableTop = 236, H = tableTop + 44 + ROW * pages.length + 58 + 22 + 23 * footer.length + 26;
   const canvas = createCanvas(W * SCALE, H * SCALE);
   const ctx = canvas.getContext('2d');
@@ -234,9 +297,11 @@ export async function drawReport(r: SalesReport): Promise<Buffer> {
   });
 
   // Tabla: la página a la izquierda y las cifras a la derecha.
-  const numW = 110;
-  const heads = ['ATHENA', 'VENDEDORES', 'TOTAL'];
-  const right = (i: number) => W - PAD - (heads.length - 1 - i) * numW;
+  // Con Meta conectado se suma una columna: el costo por venta de la página (gasto de hoy ÷ ventas de hoy).
+  const heads = cost ? ['ATHENA', 'VENDEDORES', 'TOTAL', 'COSTO/VENTA'] : ['ATHENA', 'VENDEDORES', 'TOTAL'];
+  const widths = cost ? [80, 104, 70, 122] : [110, 110, 110];
+  const right = (i: number) => W - PAD - widths.slice(i + 1).reduce((x, y) => x + y, 0);
+  const numW = widths.reduce((x, y) => x + y, 0) / heads.length;
   const pageW = W - 2 * PAD - heads.length * numW - 10;
   font(12, true); text('PÁGINA', PAD, tableTop + 28, DIM);
   heads.forEach((h, i) => text(h, right(i), tableTop + 28, DIM, 'right'));
@@ -255,12 +320,14 @@ export async function drawReport(r: SalesReport): Promise<Buffer> {
     ctx.fillStyle = bar; ctx.fillRect(PAD, y + 37, Math.max(3, pageW * (pa + pv) / top), 3);
     font(17); text(dot(pa), right(0), y + 28, SOFT, 'right'); text(dot(pv), right(1), y + 28, SOFT, 'right');
     font(17, true); text(String(pa + pv), right(2), y + 28, '#ffffff', 'right');
+    if (cost) { const c = costOf(r, k); font(16, c !== 'sin ventas'); text(c || '·', right(3), y + 28, c === 'sin ventas' ? '#f5b94a' : c ? BOLT : SOFT, 'right'); }
     line(y + ROW - 1, 'rgba(255,255,255,0.07)');
   });
   const ty = tableTop + 44 + pages.length * ROW;
   line(ty, 'rgba(111,211,255,0.45)');
   font(19, true); text('Total', PAD, ty + 37, '#ffffff'); text(String(a), right(0), ty + 37, '#ffffff', 'right'); text(String(v), right(1), ty + 37, '#ffffff', 'right');
   text(String(a + v), right(2), ty + 37, BOLT, 'right');
+  if (cost) text(a + v ? money(r.spend!.total / (a + v), r.spend!.currency) : '—', right(3), ty + 37, BOLT, 'right');
   font(13.5); footer.forEach((f, i) => text(f, PAD, ty + 58 + 22 + 23 * i, DIM));
   return canvas.toBuffer('image/png');
 }

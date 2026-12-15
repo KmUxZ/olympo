@@ -5,6 +5,7 @@
 //   3. La IA compara el texto y la página con el catálogo. Si está segura, lo asigna; si duda, lo deja sugerido;
 //      si es algo que no está en el catálogo, crea un borrador apagado para que alguien lo revise.
 // Nunca se publica ni se cambia nada en Meta.
+import { aiFor } from '../core/ai-keys.ts';
 import { db } from '../db/db.ts';
 import { audit } from '../core/http.ts';
 import { decryptSecret, encryptSecret } from '../core/secrets.ts';
@@ -466,7 +467,7 @@ async function decide(companyId: string, link: string, ad: Found, autoAssign: bo
     `SELECT id, name, price, offers, description, form_page, extra_pages, active, origin FROM athena_products WHERE company_id = $1 AND (active OR origin = 'anuncio') ORDER BY active DESC, created_at`,
     [companyId],
   )).rows;
-  const m = await matchAdToProduct(BASE_MODEL, { pageName: ad.pageName, text: ad.body }, products.map((p) => ({ name: p.name, price: p.price, offers: p.offers, description: p.description, pages: pagesOf(p), draft: !p.active })));
+  const m = await matchAdToProduct(await aiFor(companyId), BASE_MODEL, { pageName: ad.pageName, text: ad.body }, products.map((p) => ({ name: p.name, price: p.price, offers: p.offers, description: p.description, pages: pagesOf(p), draft: !p.active })));
   const cost = costUsd(BASE_MODEL, m.usage);
   await recordSpend(companyId, 'anuncio', BASE_MODEL, m.usage);
   const product = m.product ? products[m.product - 1] : undefined;
@@ -635,4 +636,64 @@ export async function tick(): Promise<void> {
       // queda anotado en el estado de la conexión
     }
   }
+}
+
+// ───────── Gasto del día (para el costo por venta del reporte) ─────────
+
+/** Página de Facebook de cada anuncio. No cambia, así que se guarda mientras el servidor esté arriba. */
+const adPage = new Map<string, string>();
+
+export interface PageSpend { pageId: string; name: string; spend: number }
+
+/**
+ * Lo gastado en un día (fecha local «2026-12-13») en cada página de Facebook, sumando todas las cuentas publicitarias
+ * que alcanza el permiso. Solo lee. Nulo si la empresa no tiene Meta conectado.
+ */
+export async function spendByPage(companyId: string, day: string): Promise<{ pages: PageSpend[]; currency: string } | null> {
+  const token = await tokenOf(companyId);
+  if (!token) return null;
+  const accounts = await every<{ account_id?: string; id?: string; currency?: string }>(token, '/me/adaccounts', { fields: 'account_id,currency', limit: '200' }, 5);
+  const currencies = new Set(accounts.map((a) => a.currency ?? '').filter(Boolean));
+  const byAd = new Map<string, number>();
+  for (const a of accounts) {
+    const id = String(a.account_id ?? a.id ?? '').replace(/^act_/, '');
+    if (!id) continue;
+    const rows = await every<{ ad_id?: string; spend?: string }>(token, `/act_${id}/insights`, {
+      level: 'ad', fields: 'ad_id,spend', time_range: JSON.stringify({ since: day, until: day }), limit: '500',
+    }, 20);
+    for (const r of rows) {
+      const n = Number(r.spend);
+      if (r.ad_id && n > 0) byAd.set(r.ad_id, (byAd.get(r.ad_id) ?? 0) + n);
+    }
+  }
+  // La página de los anuncios que todavía no se conocen, de a 50 por consulta.
+  const unknown = [...byAd.keys()].filter((id) => !adPage.has(id));
+  for (let i = 0; i < unknown.length; i += 50) {
+    const ids = unknown.slice(i, i + 50);
+    const got = await graph<Record<string, { creative?: { effective_object_story_id?: string; object_story_id?: string; object_story_spec?: { page_id?: string } } }>>(
+      token, '/', { ids: ids.join(','), fields: 'creative{effective_object_story_id,object_story_id,object_story_spec}' },
+    );
+    for (const id of ids) {
+      const c = got[id]?.creative;
+      const story = c?.effective_object_story_id || c?.object_story_id || '';
+      adPage.set(id, (story.includes('_') ? story.slice(0, story.indexOf('_')) : '') || c?.object_story_spec?.page_id || '');
+    }
+  }
+  const spend = new Map<string, number>();
+  for (const [ad, n] of byAd) spend.set(adPage.get(ad) ?? '', (spend.get(adPage.get(ad) ?? '') ?? 0) + n);
+  // El nombre de cada página: el guardado al leer los anuncios o, si no está, se le pregunta a Meta.
+  const ids = [...spend.keys()].filter(Boolean);
+  const names = new Map((await db.query<{ page_id: string; name: string }>(
+    `SELECT page_id, name FROM athena_meta_pages WHERE company_id = $1 AND page_id = ANY($2) AND name <> ''`, [companyId, ids],
+  )).rows.map((r) => [r.page_id, r.name]));
+  for (const id of ids.filter((x) => !names.has(x))) {
+    const p = await graph<{ name?: string }>(token, `/${id}`, { fields: 'name' }).catch(() => ({ name: '' }));
+    if (!p.name) continue;
+    names.set(id, p.name);
+    await db.query(`INSERT INTO athena_meta_pages (company_id, page_id, name) VALUES ($1, $2, $3) ON CONFLICT (company_id, page_id) DO UPDATE SET name = $3`, [companyId, id, p.name.slice(0, 120)]);
+  }
+  return {
+    pages: [...spend].map(([pageId, n]) => ({ pageId, name: names.get(pageId) ?? '', spend: Math.round(n * 100) / 100 })),
+    currency: currencies.size === 1 ? [...currencies][0] : currencies.size ? 'varias' : '',
+  };
 }

@@ -137,6 +137,8 @@ export function Platform() {
           }}
         />
       )}
+      <AiKeysCard />
+
       {secret && (
         <Modal title={secret.title} onClose={() => setSecret(null)} footer={<button className="btn primary" onClick={() => setSecret(null)}>Entendido</button>}>
           <div className="modal-body">
@@ -242,6 +244,89 @@ function ManageModal({ company, onClose, onSaved, onResetAdmin }: { company: Com
           </div>
         )) : <span className="small muted">Sin administradores activos.</span>}
       </fieldset>
+    </FormModal>
+  );
+}
+
+interface AiKeyRow {
+  id: string; name: string; products: string[]; keyHint: string | null; workspaceId: string | null; workspaceName: string | null;
+  status: string | null; checkedAt: string | null; measuredTodayUsd: number; measuredMonthUsd: number; anthropicMonthUsd: number | null;
+}
+const usd = (n: number | null) => (n === null ? '—' : `US$ ${n.toLocaleString('es-CO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
+
+/** Llaves de IA por empresa: cada cliente gasta en su propio espacio de Anthropic, y aquí se ve cuánto. */
+function AiKeysCard() {
+  const list = useApi<{ adminReady: boolean; generalKey: boolean; anthropicError: string; companies: AiKeyRow[] }>('/api/platform/ai-keys', 120_000);
+  const [editing, setEditing] = useState<AiKeyRow | null>(null);
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+  async function run(id: string, fn: () => Promise<unknown>) {
+    setBusy(id); setError('');
+    try { await fn(); await list.reload(); } catch (e) { setError((e as Error).message); } finally { setBusy(''); }
+  }
+  const rows = list.data?.companies ?? [];
+  return (
+    <div className="card" style={{ marginTop: 'var(--space-5)' }}>
+      <div className="card-pad stack" style={{ gap: 6 }}>
+        <h2 style={{ margin: 0 }}>Llaves de IA por empresa</h2>
+        <p className="small muted" style={{ margin: 0 }}>
+          Cada empresa con llave propia gasta en su espacio de Anthropic, separado de las demás. Sin llave propia usa la llave general de OLYMPO.
+          Si la llave propia falla o se queda sin créditos, su chatbot pasa los chats a una persona: nunca usa la general.
+        </p>
+        {list.data && !list.data.adminReady && <p className="small" style={{ margin: 0 }}>Para crear espacios y ver el gasto real desde Anthropic falta la llave de administrador en el servidor (variable <span className="mono">ANTHROPIC_ADMIN_KEY</span> en Render).</p>}
+        {list.data?.anthropicError && <ErrorNote error={`No se pudo leer el gasto en Anthropic: ${list.data.anthropicError}`} />}
+        {error && <ErrorNote error={error} />}
+      </div>
+      {!list.data ? (list.error ? <ErrorNote error={list.error} /> : <Loading />) : rows.length ? (
+        <div className="table-wrap">
+          <table>
+            <thead><tr><th>Empresa</th><th>Llave</th><th>Espacio en Anthropic</th><th>Gasto hoy</th><th>Gasto del mes</th><th></th></tr></thead>
+            <tbody>
+              {rows.map((c) => {
+                const bad = Boolean(c.keyHint) && c.status && c.status !== 'ok';
+                return (
+                  <tr key={c.id}>
+                    <td><strong>{c.name}</strong>{!c.products.includes('athena') && <span className="sub muted">Sin Athena</span>}</td>
+                    <td>
+                      {c.keyHint ? <span className="mono">{c.keyHint}</span> : <span className="muted">Usa la general</span>}
+                      <span className="sub">{c.keyHint ? <Badge tone={bad ? 'danger' : 'ok'}>{bad ? c.status : 'Funciona'}</Badge> : null}</span>
+                    </td>
+                    <td>
+                      {c.workspaceId ? <><span>{c.workspaceName}</span><span className="sub"><a href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener noreferrer">Abrir para crear la llave</a></span></>
+                        : list.data!.adminReady ? <button className="btn sm" disabled={busy === c.id} onClick={() => void run(c.id, () => api('POST', `/api/platform/companies/${c.id}/ai-workspace`))}>Crear espacio</button>
+                        : <span className="muted">—</span>}
+                    </td>
+                    <td className="nowrap">{usd(c.measuredTodayUsd)}</td>
+                    <td className="nowrap">
+                      {usd(c.measuredMonthUsd)}<span className="sub muted">medido por OLYMPO</span>
+                      {c.anthropicMonthUsd !== null && <span className="sub">{usd(c.anthropicMonthUsd)} según Anthropic</span>}
+                    </td>
+                    <td className="nowrap">
+                      <button className="btn sm primary" onClick={() => setEditing(c)}>{c.keyHint ? 'Cambiar llave' : 'Poner llave'}</button>{' '}
+                      {c.keyHint && <button className="btn sm" disabled={busy === c.id} onClick={() => { if (confirm(`¿Quitar la llave propia de ${c.name}? Su chatbot volverá a gastar con la llave general.`)) void run(c.id, () => api('DELETE', `/api/platform/companies/${c.id}/ai-key`)); }}>Quitar</button>}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      ) : <Empty>No hay empresas.</Empty>}
+      {editing && <AiKeyModal company={editing} onClose={() => setEditing(null)} onSaved={async () => { setEditing(null); await list.reload(); }} />}
+    </div>
+  );
+}
+
+function AiKeyModal({ company, onClose, onSaved }: { company: AiKeyRow; onClose: () => void; onSaved: () => Promise<void> }) {
+  const [key, setKey] = useState('');
+  async function save() {
+    await api('PUT', `/api/platform/companies/${company.id}/ai-key`, { key });
+    await onSaved();
+  }
+  return (
+    <FormModal title={`Llave de IA · ${company.name}`} submitLabel="Probar y guardar" onClose={onClose} onSubmit={save}>
+      <p className="small muted">Créala en el espacio de esta empresa en Anthropic (API Keys → Create Key) y pégala aquí. Se prueba con Anthropic antes de guardarla y queda cifrada: después solo se ve el final.</p>
+      <Field label="Llave de Anthropic"><input required type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} placeholder="sk-ant-…" className="mono" /></Field>
     </FormModal>
   );
 }

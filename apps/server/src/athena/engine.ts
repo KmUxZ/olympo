@@ -1,5 +1,6 @@
 // Athena · motor de conversación: recibe el mensaje del cliente, consulta al cerebro y ejecuta lo que pida
 // (guardar datos, crear el pedido en Hermes, pasar a una persona). Todo queda escrito en la conversación.
+import { aiFor, noteKeyStatus } from '../core/ai-keys.ts';
 import { db } from '../db/db.ts';
 import { decryptSecret } from '../core/secrets.ts';
 import * as pancake from '../hermes/pancake.ts';
@@ -242,14 +243,19 @@ async function adState(c: Conversation): Promise<string> {
  * La consulta a la IA de un turno. Lo que cuesta queda en el mensaje de Athena cuando hay respuesta; cuando no la hay
  * (Athena no escribió nada, o la consulta falló a medias) se anota aparte, para que el gasto del día esté completo.
  */
-async function askAI(companyId: string, ...args: Parameters<typeof replyWithAI>): Promise<Awaited<ReturnType<typeof replyWithAI>>> {
+type AfterClient<T extends unknown[]> = T extends [unknown, ...infer R] ? R : never;
+async function askAI(companyId: string, ...args: AfterClient<Parameters<typeof replyWithAI>>): Promise<Awaited<ReturnType<typeof replyWithAI>>> {
   try {
-    const out = await replyWithAI(...args);
+    const out = await replyWithAI(await aiFor(companyId), ...args);
+    void noteKeyStatus(companyId, 'ok');
     if (!out.reply) await recordSpend(companyId, 'sin_respuesta', args[1], out.usage);
     noteAI(true);
     return out;
   } catch (err) {
     noteAI(false, err);
+    const status = (err as { status?: number } | null)?.status;
+    if (status === 401 || status === 403) void noteKeyStatus(companyId, 'Anthropic rechazó la llave de esta empresa.');
+    else if (/credit|saldo|billing/i.test(String((err as Error | null)?.message ?? ''))) void noteKeyStatus(companyId, 'La cuenta de Anthropic de esta empresa se quedó sin créditos.');
     await recordSpend(companyId, 'fallida', args[1], (err as { usage?: { input: number; output: number; cached: number; write: number } } | null)?.usage);
     throw err;
   }
@@ -319,7 +325,7 @@ export async function complaintCheck(companyId: string, turns: { who: 'cliente' 
   if (!aiReady() || (await spendOf(companyId)).overBudget) return byWords();
   try {
     const { model } = await settingsOf(companyId);
-    const r = await looksLikeComplaint(model, turns);
+    const r = await looksLikeComplaint(await aiFor(companyId), model, turns);
     return { complaint: r.complaint, reason: r.reason, meta: usageMeta(r.usage, model) };
   } catch {
     return byWords();
@@ -952,6 +958,12 @@ export function liveReply(companyId: string, conversationId: string, at: Date): 
         return false;
       }
       const { k, model, boost, hermes, form } = await knowledgeOf(companyId, c.line_id);
+      if (!k.products.length) {
+        // Sin productos que ofrecer en esta línea, Athena terminaría diciendo que no tiene catálogo: no responde y el chat queda para una persona.
+        await addMessage(c, 'sistema', 'Athena no respondió: esta línea no tiene productos del catálogo para ofrecer. Revisa en el Catálogo que haya productos activos y que sus páginas estén marcadas en la línea.', '', { turn });
+        await handoff(c, 'La línea no tiene productos del catálogo para ofrecer: Athena no le respondió', 'El sistema');
+        return false;
+      }
       const tools = toolsFor(c, hermes, k.canCreateOrders, priceFloor(k.products), form, k.categories, k.shippingCost, k.assistantName, k.shippingCostBogota ?? null, saleRules(k));
       const history = (await db.query(`SELECT role, body, meta->'photos' AS photos FROM athena_messages WHERE conversation_id = $1 AND role <> 'sistema' AND created_at >= coalesce($2::timestamptz, '-infinity'::timestamptz) ORDER BY created_at, id`, [c.id, c.live_from])).rows as Turn[];
       // Si el cliente lleva un rato esperando (el barrido por turnos, un chat que se le pasó a Athena), que lo note y se disculpe.
@@ -1051,6 +1063,19 @@ async function deliver(c: Conversation, since: Date): Promise<void> {
   }
 }
 
+/** Lo único que Athena le escribe a un cliente que vuelve por un reclamo que ya pasó a una persona: un saludo y que ya lo atienden. */
+export const CASE_GREETING = '¡Hola de nuevo! 😊 Ya le pasé tu caso a una persona del equipo para que te ayude. En un momento te escribe.';
+export async function caseGreeting(c: Conversation): Promise<boolean> {
+  const ch = await athenaChannel(c);
+  const res: pancake.SendResult = ch && c.external_id ? await pancake.replyText(ch, c.external_id, CASE_GREETING) : { ok: false, error: 'La página de Pancake no está conectada' };
+  if (!res.ok) {
+    await addMessage(c, 'sistema', `No se pudo enviar el saludo por WhatsApp (${res.error ?? 'error'}).`);
+    return false;
+  }
+  await addMessage(c, 'athena', CASE_GREETING, '', { sent: true, caseGreeting: true });
+  return true;
+}
+
 /**
  * Retoma: un mensaje fijo para el cliente que dejó de responder. Solo sale si el chat sigue como estaba: lo lleva Athena,
  * no hay pedido y ella fue la última en escribir. `step` es cuántas retomas llevaba.
@@ -1064,6 +1089,10 @@ export function followUp(companyId: string, conversationId: string, step: number
       [c.id],
     )).rows[0];
     if (!now || now.n !== step || now.role !== 'athena') return false;
+    // Se reclama en la base antes de enviar: al publicar hay un momento con dos servidores encendidos, y sin esto los dos
+    // mandaban la misma retoma (el cliente recibía el mismo mensaje dos o tres veces).
+    const claimed = await db.query(`UPDATE athena_conversations SET followups_sent = $2, followup_at = now() WHERE id = $1 AND followups_sent = $3 RETURNING id`, [c.id, step + 1, step]);
+    if (!claimed.rows.length) return false;
     const ch = await athenaChannel(c);
     const res: pancake.SendResult = ch ? await pancake.replyText(ch, c.external_id, text) : { ok: false, error: 'La página de Pancake no está conectada' };
     if (!res.ok) {
@@ -1073,7 +1102,6 @@ export function followUp(companyId: string, conversationId: string, step: number
       return false;
     }
     await addMessage(c, 'athena', text, '', { sent: true, followup: step + 1 });
-    await db.query(`UPDATE athena_conversations SET followups_sent = $2, followup_at = now() WHERE id = $1`, [c.id, step + 1]);
     return true;
   });
 }

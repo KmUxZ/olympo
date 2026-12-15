@@ -149,6 +149,17 @@ check('si la foto no se puede sacar sale la plantilla con el enlace', await unti
 d = await get(g.id);
 check('queda anotada como la plantilla del enlace y sin pedir atención', !to('3005550005').some((x) => x.template_id === 'tpl_guia_foto') && d.messages.some((m) => m.template === 'hermes_guia_pdf' && m.status === 'enviado' && m.body.includes('Ábrela aquí')) && d.order.attention === false, d.messages.map((m) => [m.kind, m.template, m.status]));
 
+// ── Reenviar la foto solo a los que no la recibieron ──
+check('la vendedora no puede reenviar fotos', (await call('POST', '/api/hermes/guides/resend-photo', await login('vendedora1'))).status === 403);
+const missing = (await call('GET', '/api/hermes/guides/missing-photo', sup)).json.orders;
+check('cuenta los despachados sin foto (el que ya la tiene no)', missing >= 1, missing);
+const fotosE = to('3005550004').filter((x) => x.template_id === 'tpl_guia_foto').length;
+const resent = (await call('POST', '/api/hermes/guides/resend-photo', sup)).json;
+check('reenvía la foto a los que faltan', resent.queued + resent.skipped === missing, resent);
+await sleep(1500);
+check('al que ya tenía la foto no se la repite', to('3005550004').filter((x) => x.template_id === 'tpl_guia_foto').length === fotosE);
+check('el reenvío no repite el número de guía (sin plantilla de texto de respaldo)', !to('3005550005').some((x) => x.template_id === 'tpl_guia_pdf' && to('3005550005').filter((y) => y.template_id === 'tpl_guia_pdf').length > 1));
+
 hoko.close(); pancake.close();
 console.log(f ? `\n${f} FALLARON` : '\nTODO OK');
 process.exit(f ? 1 : 0);

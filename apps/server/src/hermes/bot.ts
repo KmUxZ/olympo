@@ -628,6 +628,31 @@ export async function replaceGuide(o: Order, data: { carrier: string; trackingNu
   await sendGuide(o);
 }
 
+/** Pedidos despachados a los que nunca les llegó la foto de la guía (ni en el chat ni en la plantilla con foto). */
+export const MISSING_GUIDE_PHOTO = `o.status = 'despachado' AND o.tracking_number <> ''
+  AND NOT EXISTS (SELECT 1 FROM hermes_messages f WHERE f.order_id = o.id AND f.direction = 'out' AND (f.kind = 'foto' OR f.template = 'hermes_guia_foto') AND f.status <> 'fallido')`;
+
+/**
+ * Le manda solo la foto de la guía a un pedido que ya recibió su número: en el chat si el cliente escribió hace poco,
+ * si no con la plantilla que la lleva arriba. Sin respaldo de texto: el número ya lo tiene. Devuelve si quedó en cola.
+ */
+export async function sendGuidePhoto(o: Order): Promise<boolean> {
+  const link = await guideLink(o);
+  const ch = await channelOf(o.company_id);
+  if (!link || ch.driver !== 'pancake' || !ch.channel) return false;
+  if (!isWindowOpen(o)) {
+    if (!ch.templates.hermes_guia_foto) return false;
+    return (await send(o, { ...MESSAGES.guia(o), template: 'hermes_guia_foto', params: {}, image: `${link}/foto.jpg` })).ok;
+  }
+  await db.query(
+    `INSERT INTO hermes_messages (company_id, order_id, phone, direction, kind, template, body, buttons, status, sender, delivery)
+     VALUES ($1, $2, $3, 'out', 'foto', '', '📄 Foto de la guía', '[]'::jsonb, 'en_cola', 'Hermes', $4::jsonb)`,
+    [o.company_id, o.id, o.phone, JSON.stringify({ mode: 'guia_foto', link })],
+  );
+  setImmediate(() => void deliverQueued().catch(() => {}));
+  return true;
+}
+
 /** Le manda al cliente su número de guía: como foto si escribió hace poco, si no con la plantilla de la guía. */
 async function sendGuide(o: Order): Promise<void> {
   const link = await guideLink(o);
