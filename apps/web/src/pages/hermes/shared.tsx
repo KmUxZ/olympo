@@ -198,6 +198,13 @@ export function OrderDetailModal({ orderId, onClose, onChanged }: { orderId: str
 
           {/* Gestión */}
           <div className="stack">
+            {canManage && is('cancelado') && !o.trackingNumber && (
+              <div className="card card-pad stack">
+                <h3>¿Se canceló por error?</h3>
+                <p className="small muted">Vuelve a quedar confirmado, sin escribirle al cliente. Después puedes sacarle la guía.</p>
+                <div className="actions"><button className="btn sm primary" disabled={busy} onClick={() => window.confirm(`¿Reabrir el pedido ${o.code}? Vuelve a confirmado.`) && void act({ action: 'reabrir' })}>Reabrir pedido</button></div>
+              </div>
+            )}
             {canManage && !is('entregado', 'devuelto', 'cancelado') && (
               <div className="card card-pad stack">
                 <h3>Qué sigue</h3>

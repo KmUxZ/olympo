@@ -479,6 +479,7 @@ export function hermesRoutes(app: FastifyInstance): void {
         z.object({ action: z.literal('entregado') }),
         z.object({ action: z.literal('devuelto') }),
         z.object({ action: z.literal('atendido') }),
+        z.object({ action: z.literal('reabrir') }),
       ]),
       req.body,
     );
@@ -509,6 +510,14 @@ export function hermesRoutes(app: FastifyInstance): void {
       case 'novedad': need(['despachado', 'en_reparto']); await bot.reportIncident(o, b.type, b.description, ctx.name); break;
       case 'entregado': need(['despachado', 'en_reparto', 'novedad']); await bot.delivered(o, ctx.name); break;
       case 'devuelto': need(['despachado', 'en_reparto', 'novedad']); await bot.returned(o, ctx.name); break;
+      case 'reabrir':
+        // Un pedido cancelado por error vuelve a confirmado, sin escribirle al cliente. Solo si nunca tuvo guía.
+        need(['cancelado']);
+        if (o.tracking_number) throw badRequest(`El pedido ya tuvo la guía ${o.tracking_number}: créalo de nuevo en vez de reabrirlo.`, 'con_guia');
+        await db.query(`UPDATE hermes_orders SET status = 'confirmado', awaiting = NULL, cancelled_at = NULL, cancel_reason = '', attention = false, attention_reason = '', guide_state = '', guide_error = '', updated_at = now() WHERE id = $1 AND company_id = $2 AND status = 'cancelado'`, [id, ctx.companyId]);
+        await bot.logEvent(o, 'reabierto', 'Pedido reabierto: vuelve a confirmado (sin aviso al cliente)', ctx.name);
+        await auditBy(ctx, { action: 'hermes.pedido_reabierto', entityType: 'pedido', entityId: id, summary: `Reabrió el pedido ${o.code}` });
+        break;
       case 'atendido':
         await db.query(`UPDATE hermes_orders SET attention = false, attention_reason = '', updated_at = now() WHERE id = $1`, [id]);
         await bot.logEvent(o, 'atendido', 'Marcado como atendido', ctx.name);

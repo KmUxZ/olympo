@@ -161,5 +161,19 @@ check('avisos del menú cuentan pedidos por atender', (await call('GET', '/api/a
   check('repetidos: solo el administrador los cancela', denied.status === 403, denied.status);
   check('repetidos: se cancela la copia y queda el original', done.cancelled >= 1 && (o1.order ?? o1).status !== 'cancelado' && (o2.order ?? o2).status === 'cancelado', [done, (o1.order ?? o1).status, (o2.order ?? o2).status]);
 }
+{
+  // Reabrir un pedido cancelado por error: vuelve a confirmado y no se le escribe al cliente.
+  const made = (await call('POST', '/api/hermes/orders', admin, { ...base, phone: '3105554433', customerName: 'Marta Reabierta' })).json;
+  const id = made.order?.id ?? made.id;
+  await call('POST', `/api/hermes/orders/${id}/action`, admin, { action: 'confirmar' });
+  await call('POST', `/api/hermes/orders/${id}/action`, admin, { action: 'cancelar', reason: 'prueba' });
+  const before = (await call('GET', `/api/hermes/orders/${id}`, admin)).json;
+  const r = await call('POST', `/api/hermes/orders/${id}/action`, admin, { action: 'reabrir' });
+  const after = (await call('GET', `/api/hermes/orders/${id}`, admin)).json;
+  const again = await call('POST', `/api/hermes/orders/${id}/action`, admin, { action: 'reabrir' });
+  check('reabrir: vuelve a confirmado', r.status === 200 && after.order.status === 'confirmado' && before.order.status === 'cancelado', [r.status, before.order.status, after.order.status]);
+  check('reabrir: no se le escribe al cliente', after.messages.filter((m) => m.direction === 'out').length === before.messages.filter((m) => m.direction === 'out').length);
+  check('reabrir: solo un pedido cancelado', again.status === 400, again.status);
+}
 console.log(failures ? `\n${failures} FALLOS` : '\nTODO OK');
 process.exit(failures ? 1 : 0);
