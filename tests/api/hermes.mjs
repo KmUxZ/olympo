@@ -147,5 +147,19 @@ check('avisos del menú cuentan pedidos por atender', (await call('GET', '/api/a
   check('filtro de fechas: sin pedidos en esas fechas, lista y contadores vacíos', future.orders?.length === 0 && future.counts.every((c) => c.n === 0), future);
   check('filtro de fechas: una fecha mal escrita se rechaza', bad.status === 400, bad.status);
 }
+{
+  // Repetidos por subir la misma hoja dos veces: se cancela la copia, sin mensaje, y queda el original.
+  const body = { ...base, phone: '3109998877', customerName: 'Rosa Prueba' };
+  const a1 = await call('POST', '/api/hermes/orders', admin, body);
+  const a2 = await call('POST', '/api/hermes/orders', admin, body);
+  const before = (await call('GET', '/api/hermes/duplicates', sup)).json;
+  const denied = await call('POST', '/api/hermes/duplicates/cancel', sup, {});
+  const done = (await call('POST', '/api/hermes/duplicates/cancel', admin, {})).json;
+  const o1 = (await call('GET', `/api/hermes/orders/${a1.json.order?.id ?? a1.json.id}`, admin)).json;
+  const o2 = (await call('GET', `/api/hermes/orders/${a2.json.order?.id ?? a2.json.id}`, admin)).json;
+  check('repetidos: se ven antes de cancelar', before.extra >= 1, [before, a1.status, a2.status, a2.json]);
+  check('repetidos: solo el administrador los cancela', denied.status === 403, denied.status);
+  check('repetidos: se cancela la copia y queda el original', done.cancelled >= 1 && (o1.order ?? o1).status !== 'cancelado' && (o2.order ?? o2).status === 'cancelado', [done, (o1.order ?? o1).status, (o2.order ?? o2).status]);
+}
 console.log(failures ? `\n${failures} FALLOS` : '\nTODO OK');
 process.exit(failures ? 1 : 0);

@@ -670,6 +670,44 @@ export function hermesRoutes(app: FastifyInstance): void {
     const { rows } = await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM hermes_orders o WHERE o.company_id = $1 AND o.dispatched_at >= now() - interval '7 days' AND ${bot.MISSING_GUIDE_PHOTO}`, [req.ctx.companyId]);
     return { orders: rows[0]?.n ?? 0 };
   });
+  // ───────── Pedidos repetidos por subir la misma hoja varias veces ─────────
+  // Copias idénticas (mismo celular, mismo valor y mismos productos) creadas en las últimas horas, sin guía ni guía en curso.
+  // Se deja la más antigua de cada cliente y las demás se cancelan sin escribirle al cliente.
+  const DUP_SQL = `
+    WITH t AS (
+      SELECT o.id, o.code, o.phone, o.total, o.items::text AS it, o.created_at, o.tracking_number, coalesce(o.guide_state, '') AS gs
+        FROM hermes_orders o
+       WHERE o.company_id = $1 AND o.created_at > now() - ($2::int * interval '1 hour') AND o.status NOT IN ('cancelado', 'devuelto', 'entregado')
+    ), g AS (
+      SELECT phone FROM t GROUP BY phone
+      HAVING count(*) > 1 AND count(DISTINCT (total, it)) = 1 AND bool_and(tracking_number = '' AND gs NOT IN ('creando', 'incierta', 'creada'))
+    )
+    SELECT t.id, t.code, row_number() OVER (PARTITION BY t.phone ORDER BY t.created_at, t.id) AS n FROM t JOIN g USING (phone)`;
+  const dupHours = z.object({ hours: z.coerce.number().int().min(1).max(48).default(24) });
+  app.get('/api/hermes/duplicates', guard('admin', 'supervisor'), async (req) => {
+    const { hours } = parse(dupHours, req.query);
+    const { rows } = await db.query<{ id: string; code: string; n: string }>(DUP_SQL, [req.ctx.companyId, hours]);
+    return { customers: rows.filter((r) => Number(r.n) === 1).length, extra: rows.filter((r) => Number(r.n) > 1).length };
+  });
+  app.post('/api/hermes/duplicates/cancel', guard('admin'), async (req) => {
+    const { hours } = parse(dupHours, req.body ?? {});
+    const { rows } = await db.query<{ id: string; code: string; n: string }>(DUP_SQL, [req.ctx.companyId, hours]);
+    const extra = rows.filter((r) => Number(r.n) > 1);
+    let cancelled = 0;
+    for (const r of extra) {
+      const u = await db.query(
+        `UPDATE hermes_orders SET status = 'cancelado', awaiting = NULL, attention = false, attention_reason = '', cancelled_at = now(), cancel_reason = 'Pedido repetido: la misma hoja se subió más de una vez', updated_at = now()
+          WHERE id = $1 AND company_id = $2 AND status NOT IN ('cancelado', 'devuelto', 'entregado') AND tracking_number = '' AND coalesce(guide_state, '') NOT IN ('creando', 'incierta', 'creada') RETURNING *`,
+        [r.id, req.ctx.companyId],
+      );
+      if (!u.rows[0]) continue;
+      // Sin mensaje al cliente: es una copia del mismo pedido, que sigue en pie.
+      await bot.logEvent(u.rows[0], 'cancelado', 'Pedido repetido: la misma hoja se subió más de una vez (sin aviso al cliente)', req.ctx.name);
+      cancelled++;
+    }
+    await auditBy(req.ctx, { action: 'hermes.repetidos_cancelados', entityType: 'empresa', entityId: req.ctx.companyId, summary: `Canceló ${cancelled} pedidos repetidos sin avisar al cliente`, metadata: { cancelled } });
+    return { cancelled, customers: rows.filter((r) => Number(r.n) === 1).length };
+  });
   app.post('/api/hermes/guides/resend-photo', guard('admin', 'supervisor'), async (req) => {
     const { rows } = await db.query<{ id: string }>(`SELECT o.id FROM hermes_orders o WHERE o.company_id = $1 AND o.dispatched_at >= now() - interval '7 days' AND ${bot.MISSING_GUIDE_PHOTO} ORDER BY o.dispatched_at LIMIT 2000`, [req.ctx.companyId]);
     let queued = 0, skipped = 0;
