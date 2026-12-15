@@ -913,7 +913,7 @@ async function toHuman(o: Order, reason: string): Promise<void> {
 }
 
 /** Días en oficina a los que se le recuerda al cliente, y cuántos días después del último se pasa a una persona. */
-const OFFICE_REMINDER_DAYS = [2, 4];
+const OFFICE_REMINDER_DAYS = [1, 2];
 const OFFICE_ESCALATE_DAYS = 2;
 
 /** Paquetes que siguen esperando en una oficina: se le insiste al cliente y, si no reacciona, lo ve una persona. */
