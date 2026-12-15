@@ -294,6 +294,64 @@ export function cleanReply(text: string): string {
 /** Si la IA no responde en este tiempo, la llamada se da por perdida (por defecto la librería espera 10 minutos y reintenta dos veces). */
 const AI_TIMEOUT_MS = 120_000;
 
+/*
+ * Respaldo por si Anthropic se cae: el mismo Claude, servido por Amazon Bedrock. Se activa solo si están
+ * AWS_BEARER_TOKEN_BEDROCK (la clave de Bedrock) y BEDROCK_REGION (o AWS_REGION). Sin ellas, todo sigue como antes.
+ * Aplica solo a las empresas que usan la llave general del servidor, no a las que tienen llave propia.
+ * Cuando Anthropic no responde (caída, sobrecarga, límite de uso o sin conexión), la misma consulta va a Bedrock;
+ * durante unos minutos se sigue usando Bedrock directo para no esperar a que Anthropic falle otra vez en cada mensaje.
+ */
+const BACKUP_MINUTES = 3;
+let backup: Anthropic | null | undefined;
+let primaryDownUntil = 0;
+let backupUses = 0;
+
+function backupClient(): Anthropic | null {
+  if (backup !== undefined) return backup;
+  const token = process.env.AWS_BEARER_TOKEN_BEDROCK?.trim();
+  const region = (process.env.BEDROCK_REGION || process.env.AWS_REGION || '').trim();
+  // authToken: null para que la clave de Anthropic nunca se le envíe a Amazon.
+  backup = token && /^[a-z]{2}(-[a-z]+)+-\d$/.test(region)
+    ? new Anthropic({ apiKey: token, authToken: null, baseURL: `https://bedrock-mantle.${region}.api.aws/anthropic`, timeout: AI_TIMEOUT_MS, maxRetries: 1 })
+    : null;
+  return backup;
+}
+
+/** Estado del respaldo, para el panel de salud. */
+export function backupStatus(): { ready: boolean; active: boolean; uses: number } {
+  return { ready: Boolean(backupClient()), active: Date.now() < primaryDownUntil, uses: backupUses };
+}
+
+/** Fallas de Anthropic que no son culpa de la consulta: vale la pena intentarla por el respaldo. */
+const isOutage = (err: unknown): boolean =>
+  err instanceof Anthropic.APIConnectionError || (err instanceof Anthropic.APIError && (err.status === undefined || err.status === 429 || err.status >= 500));
+
+/** Bedrock no tiene el respaldo automático del servidor (`fallbacks`) ni sus betas: se quitan, y el modelo lleva el prefijo «anthropic.». */
+export function forBackup(params: Anthropic.Beta.Messages.MessageCreateParamsNonStreaming): Anthropic.MessageCreateParamsNonStreaming {
+  const { betas: _betas, fallbacks: _fallbacks, ...rest } = params as Anthropic.Beta.Messages.MessageCreateParamsNonStreaming & { fallbacks?: unknown };
+  return { ...(rest as unknown as Anthropic.MessageCreateParamsNonStreaming), model: `anthropic.${params.model}` };
+}
+
+async function viaBackup(alt: Anthropic, params: Anthropic.Beta.Messages.MessageCreateParamsNonStreaming): Promise<Anthropic.Beta.BetaMessage> {
+  backupUses++;
+  return (await alt.messages.create(forBackup(params))) as unknown as Anthropic.Beta.BetaMessage;
+}
+
+/** Toda consulta a la IA pasa por aquí: va a Anthropic y, si Anthropic no responde y hay respaldo, a Bedrock. */
+async function createMessage(client: Anthropic, params: Anthropic.Beta.Messages.MessageCreateParamsNonStreaming): Promise<Anthropic.Beta.BetaMessage> {
+  // Solo para quien usa la llave general del servidor: una empresa con llave propia no pasa su gasto a la cuenta de Amazon.
+  const alt = client.apiKey && client.apiKey === process.env.ANTHROPIC_API_KEY ? backupClient() : null;
+  if (alt && Date.now() < primaryDownUntil) return viaBackup(alt, params);
+  try {
+    return await client.beta.messages.create(params);
+  } catch (err) {
+    if (!alt || !isOutage(err)) throw err;
+    primaryDownUntil = Date.now() + BACKUP_MINUTES * 60_000;
+    console.warn(`[athena] Anthropic no respondió (${(err as Error).message.slice(0, 120)}): se usa el respaldo de Bedrock por ${BACKUP_MINUTES} minutos`);
+    return viaBackup(alt, params);
+  }
+}
+
 const COMPLAINT_PROMPT = `Eres un filtro del equipo de servicio al cliente de una tienda en línea. Vas a leer el chat de un cliente que YA compró. No le respondes a nadie: solo decides si lo último que escribió el cliente es un reclamo o un problema con su pedido que una persona del equipo debe atender.
 
 SÍ es reclamo: dice que el pedido no le ha llegado y ya debería, o que lleva muchos días esperando; llegó dañado, incompleto, usado o equivocado (otra talla, otro color, otro producto); pide cambio, devolución, garantía o que le devuelvan la plata; le cobraron de más o dos veces; quiere cancelar el pedido; está molesto, se siente engañado, o amenaza con quejarse o denunciar.
@@ -349,7 +407,7 @@ export function parseLessons(said: string): Lesson[] {
 
 /** Lee chats ya terminados y propone lecciones de cómo vende el vendedor. No le responde a nadie. Lanza si la API falla. */
 export async function extractLessons(client: Anthropic, model: string, chats: string[], known: string[]): Promise<{ lessons: Lesson[]; usage: { input: number; output: number; cached: number; write: number } }> {
-  const response = await client.beta.messages.create({
+  const response = await createMessage(client, {
     model,
     max_tokens: 4000,
     betas: ['server-side-fallback-2026-07-01'],
@@ -364,7 +422,7 @@ export async function extractLessons(client: Anthropic, model: string, chats: st
 /** ¿Lo último que escribió el cliente es un reclamo? Lee el chat y no le responde a nadie. Lanza si la API falla. */
 export async function looksLikeComplaint(client: Anthropic, model: string, turns: { who: 'cliente' | 'equipo'; text: string }[]): Promise<{ complaint: boolean; reason: string; usage: { input: number; output: number; cached: number; write: number } }> {
   const chat = turns.slice(-30).map((t) => `${t.who === 'cliente' ? 'Cliente' : 'Tienda'}: ${t.text.slice(0, 600)}`).join('\n');
-  const response = await client.beta.messages.create({
+  const response = await createMessage(client, {
     model,
     max_tokens: 1500,
     output_config: { effort: 'low' },
@@ -420,7 +478,7 @@ export async function matchAdToProduct(
   products: { name: string; price: number; offers: string; description: string; pages: string[]; draft: boolean }[],
 ): Promise<AdMatch & { usage: { input: number; output: number; cached: number; write: number } }> {
   const list = products.map((p, i) => `${i + 1}. ${p.name}${p.draft ? ' (borrador, aún no se vende)' : ''} — ${money(p.price)}${p.offers ? ` · Ofertas: ${p.offers.replace(/\s+/g, ' ').slice(0, 300)}` : ''}${p.pages.length ? ` · Páginas: ${p.pages.join(', ')}` : ''}${p.description ? ` · ${p.description.replace(/\s+/g, ' ').slice(0, 200)}` : ''}`).join('\n');
-  const response = await client.beta.messages.create({
+  const response = await createMessage(client, {
     model,
     max_tokens: 1500,
     output_config: { effort: 'low' },
@@ -491,7 +549,7 @@ export async function replyWithAI(client: Anthropic, k: Knowledge, model: string
   let stepMark: Anthropic.Beta.BetaToolResultBlockParam | null = null;
   try {
   for (let step = 0; step < 6; step++) {
-    const ask = () => client!.beta.messages.create({
+    const ask = () => createMessage(client, {
       model,
       max_tokens: 4000,
       // Chat de ventas: respuestas rápidas. El razonamiento del modelo no se puede apagar; se regula con el esfuerzo.

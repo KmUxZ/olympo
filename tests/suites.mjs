@@ -41,6 +41,8 @@ export const SUITES = [
   { name: 'cortesias', kind: 'directo', file: 'courtesy.ts', what: 'Mensajes de cortesía que no se contestan' },
   { name: 'direcciones', kind: 'directo', file: 'address.ts', what: 'Validador de direcciones' },
   { name: 'direcciones-pegadas', kind: 'directo', file: 'addr-glue.ts', what: 'Direcciones con la vía pegada al número' },
+  { name: 'respaldo-ia', kind: 'directo', file: 'respaldo-ia.ts', what: 'Si Anthropic no responde, Athena usa Claude por Amazon Bedrock' },
+  { name: 'respaldo-ia-error', kind: 'directo', file: 'respaldo-ia-error.ts', what: 'Un error de la consulta no se manda al respaldo' },
   { name: 'codigos-dane', kind: 'directo', file: 'dane.ts', what: 'Código DANE de municipios y corregimientos para las guías' },
 
   // ── Athena ──

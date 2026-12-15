@@ -38,6 +38,7 @@ const nodes = {
   '/61500000000001_pfbid0CodigoBoxer': { id: 'P1_122150809407477746' },
 };
 const metaAsked = [];
+const tooBig = [];
 createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
   const reply = (status, json) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(json)); };
@@ -51,6 +52,8 @@ createServer((req, res) => {
   const m = /^\/act_(\d+)\/(adcreatives|promote_pages)$/.exec(path);
   if (!m) { metaAsked.push(path); return reply(404, { error: { message: 'no existe', code: 803 } }); }
   if (m[2] === 'promote_pages') return pagesOf[m[1]] ? reply(200, { data: pagesOf[m[1]] }) : reply(400, { error: { message: 'sin permiso para las páginas', code: 100 } });
+  // Como Meta con anuncios pesados: una página de más de 50 se rechaza y hay que pedirla más chica.
+  if (m[2] === 'adcreatives' && Number(url.searchParams.get('limit') || 25) > 50) { tooBig.push(url.searchParams.get('limit')); return reply(500, { error: { message: "Please reduce the amount of data you're asking for, then retry your request", code: 1 } }); }
   // De a dos por página, para que se lea más de una.
   const all = creatives[m[1]] ?? [];
   const from = Number(url.searchParams.get('after') || 0);
@@ -176,6 +179,7 @@ check('un permiso que Meta no acepta no se guarda', r.status === 400 && r.json.e
 r = await call('PUT', '/api/athena/meta', adm, { token: GOOD });
 check('con un permiso bueno queda conectado, con sus cuentas y la fecha en que vence, sin devolver el permiso', r.status === 200 && r.json.meta.connected && r.json.meta.accounts === 2 && r.json.meta.userName === 'Dueño Prueba' && r.json.meta.expiresAt && !JSON.stringify(r.json).includes(GOOD), r.json);
 check('al conectar, revisa de una vez los anuncios que estaban sin producto', await until(async () => { const x = await meta(); return !x.reviewing && /Revisados/.test(x.status); }), await meta());
+check('si Meta pide menos datos por página, la lectura sigue con páginas más chicas', tooBig.length > 0 && /Anuncios leídos|Revisados/.test((await meta()).status), [tooBig, (await meta()).status]);
 m = await meta();
 check('lee los anuncios de todas las cuentas, pasando de página', m.ads === 7, m);
 check('el permiso va en la cabecera, nunca en la dirección', leaked.length === 0, leaked);
