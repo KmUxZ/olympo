@@ -54,8 +54,21 @@ async function graph<T>(token: string, path: string, params: Record<string, stri
 async function every<T>(token: string, path: string, params: Record<string, string>, max: number, stop?: (batch: T[]) => boolean): Promise<T[]> {
   const out: T[] = [];
   let after = '';
+  let limit = params.limit;
   for (let i = 0; i < max; i++) {
-    const page = await graph<Page<T>>(token, path, { ...params, ...(after ? { after } : {}) });
+    let page: Page<T>;
+    try {
+      page = await graph<Page<T>>(token, path, { ...params, ...(limit ? { limit } : {}), ...(after ? { after } : {}) });
+    } catch (err) {
+      // Meta rechaza una página que pesa demasiado («reduce the amount of data»): se pide la misma con menos elementos.
+      const n = Number(limit);
+      if (!(err instanceof MetaError) || err.kind !== 'meta' || !/reduce the amount of data/i.test(err.message) || !(n > 5)) throw err;
+      // Con páginas más chicas se leen más páginas, para cubrir los mismos anuncios.
+      limit = String(Math.max(5, Math.floor(n / 2)));
+      max = Math.ceil(max * n / Number(limit));
+      i--;
+      continue;
+    }
     const batch = page.data ?? [];
     out.push(...batch);
     after = page.paging?.cursors?.after ?? '';
