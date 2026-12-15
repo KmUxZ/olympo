@@ -173,7 +173,7 @@ await call('PUT', `/api/athena/lines/${LA}`, adm, { liveEnabled: true, overStaff
 const T = { hermes_confirmacion: 'tpl_conf', hermes_recordatorio: 'tpl_rec', hermes_guia: 'tpl_guia', hermes_novedad: 'tpl_nov' };
 await call('PUT', '/api/hermes/channel', adm, { pageId: A, token: TOKENS[A], templates: T });
 await call('POST', '/api/hermes/channel/activate', adm, { active: true });
-await call('POST', '/api/hermes/orders', adm, { customerName: 'Laura Gómez', phone: '3004445566', address: 'Calle 10 # 5-20', neighborhood: 'Centro', city: 'Cali', items: [{ free: true, name: '12 bóxers', qty: 1, price: 99900 }] });
+const laura = await call('POST', '/api/hermes/orders', adm, { customerName: 'Laura Gómez', phone: '3004445566', address: 'Calle 10 # 5-20', neighborhood: 'Centro', city: 'Cali', items: [{ free: true, name: '12 bóxers', qty: 1, price: 99900 }] });
 const CH = `${A}_573004445566`;
 for (let i = 0; i < 40 && !sent.some((s) => s.conv === CH); i++) await wait(300);
 check('Hermes le escribe a su cliente por esa línea', sent.some((s) => s.conv === CH && s.template_id === 'tpl_conf'), sent.filter((s) => s.conv === CH));
@@ -201,7 +201,19 @@ write(HB, 'hola?');
 await poll();
 // Si la lectura automática iba andando con el ajuste anterior, la respuesta sale en la siguiente.
 for (let i = 0; i < 10 && athenaTo(HB).length === 0; i++) { await wait(500); await poll(); }
-check('sin esa marca, en una línea de ventas sí lo atiende', athenaTo(HB).length === 1, athenaTo(HB));
+check('sin esa marca, en una línea de ventas sí lo atiende', athenaTo(HB).length === 1, athenaTo(HB));
+// Hermes le escribe (guía, confirmación…) y el cliente solo responde «gracias»: Athena no le contesta.
+const nSent = sent.filter((x) => x.conv === CH).length;
+await call('POST', `/api/hermes/orders/${laura.json.order?.id ?? laura.json.id}/resend-confirmation`, adm, {});
+for (let i = 0; i < 40 && sent.filter((x) => x.conv === CH).length === nSent; i++) await wait(300);
+await wait(1100);
+write(HB, 'Gracias');
+await poll(); await poll();
+check('si el cliente solo agradece un mensaje de Hermes, Athena no le responde', sent.filter((x) => x.conv === CH).length > nSent && athenaTo(HB).length === 1, [athenaTo(HB), sent.filter((x) => x.conv === CH).length, nSent]);
+write(HB, 'y cuánto vale el envío?');
+await poll();
+for (let i = 0; i < 10 && athenaTo(HB).length === 1; i++) { await wait(500); await poll(); }
+check('pero si después pregunta algo, sí le responde', athenaTo(HB).length === 2, athenaTo(HB));
 
 // ── Límite de gasto de la IA ──
 const SETTINGS = { enabled: false, assistantName: 'Camila', businessAbout: 'Tienda.', tone: '', shippingPolicy: 'Todo el país.', paymentPolicy: 'Contraentrega.', extraRules: '', model: 'claude-haiku-5-5', createOrders: true };

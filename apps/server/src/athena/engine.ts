@@ -795,6 +795,39 @@ async function onlyThanksAgain(c: Conversation): Promise<boolean> {
   return FAREWELL.test(last.body) && last.body.length <= 200;
 }
 
+/**
+ * El cliente solo agradece («gracias», «ok», un emoji) justo después de un mensaje de Hermes (la guía, la confirmación del
+ * despacho…): ese mensaje ya cerró la conversación, no hace falta que Athena le conteste.
+ */
+async function thanksAfterHermes(c: Conversation): Promise<boolean> {
+  const digits = (c.phone ?? '').replace(/\D/g, '');
+  if (digits.length < 7) return false;
+  const rows = (await db.query<{ role: string; body: string; at: Date; photos: boolean }>(
+    `SELECT role, body, created_at AS at, (meta ? 'photos' OR meta ? 'photoIds' OR meta ? 'images' OR meta ? 'videos') AS photos FROM athena_messages
+      WHERE conversation_id = $1 AND role <> 'sistema' ORDER BY created_at DESC, id DESC LIMIT 8`,
+    [c.id],
+  )).rows;
+  let i = 0;
+  while (i < rows.length && rows[i].role === 'cliente') {
+    if (rows[i].photos || !isAck(rows[i].body)) return false;
+    i++;
+  }
+  if (i === 0) return false;
+  const firstAck = rows[i - 1].at;
+  const before = rows[i]?.at ?? new Date(0);
+  try {
+    // Hermes le escribió después de lo último que dijo Athena y antes de este «gracias».
+    const { rows: sent } = await db.query(
+      `SELECT 1 FROM hermes_messages WHERE company_id = $1 AND direction = 'out' AND right(regexp_replace(phone, '\\D', '', 'g'), 10) = right($2, 10)
+         AND created_at > $3 AND created_at <= $4 AND created_at > now() - interval '3 days' LIMIT 1`,
+      [c.company_id, digits, before, firstAck],
+    );
+    return sent.length > 0;
+  } catch {
+    return false; // la empresa no usa Hermes
+  }
+}
+
 export function handleInbound(companyId: string, conversationId: string, text: string, photoIds: string[] = []): Promise<{ answered: boolean; mode: string }> {
   return inOrder(conversationId, async () => {
     const c = await getConversation(companyId, conversationId);
@@ -809,6 +842,10 @@ export function handleInbound(companyId: string, conversationId: string, text: s
     }
     if (await onlyThanksAgain(c)) {
       await addMessage(c, 'sistema', 'El cliente solo volvió a agradecer y Athena ya se había despedido: no repite la despedida.');
+      return { answered: false, mode: 'cierre' };
+    }
+    if (await thanksAfterHermes(c)) {
+      await addMessage(c, 'sistema', 'El cliente solo agradeció el mensaje de Hermes (guía o despacho): Athena no responde.');
       return { answered: false, mode: 'cierre' };
     }
     const { k, model, hermes, form } = await knowledgeOf(companyId, c.line_id);
@@ -949,6 +986,10 @@ export function liveReply(companyId: string, conversationId: string, at: Date): 
     try {
       if (await onlyThanksAgain(c)) {
         await addMessage(c, 'sistema', 'El cliente solo volvió a agradecer y Athena ya se había despedido: no repite la despedida.', '', { turn });
+        return false;
+      }
+      if (await thanksAfterHermes(c)) {
+        await addMessage(c, 'sistema', 'El cliente solo agradeció el mensaje de Hermes (guía o despacho): Athena no responde.', '', { turn });
         return false;
       }
       if ((await spendOf(companyId)).overBudget) {
