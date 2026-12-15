@@ -55,7 +55,10 @@ export async function sweepCompany(companyId: string, cfg: FollowConfig, timezon
        CROSS JOIN LATERAL (SELECT max(m.created_at) AS at FROM athena_messages m WHERE m.conversation_id = c.id AND m.role = 'cliente') lc
        CROSS JOIN LATERAL (SELECT max(m.created_at) AS at FROM athena_messages m WHERE m.conversation_id = c.id AND m.role = 'athena' AND NOT (m.meta ? 'followup')) la
       WHERE c.company_id = $1 AND c.is_live AND NOT c.is_test AND c.status = 'bot' AND c.external_id IS NOT NULL
-        AND c.order_id IS NULL AND coalesce(c.order_code, '') = '' AND c.quiet_at IS NULL AND c.hold_until IS NULL
+        AND c.order_id IS NULL AND coalesce(c.order_code, '') = '' AND c.quiet_at IS NULL AND c.hold_until IS NULL
+        -- Ya compró (tiene un pedido en Hermes, con guía o en camino): no se le ofrece la promoción otra vez.
+        AND (length(regexp_replace(coalesce(c.phone, ''), '\\D', '', 'g')) < 7 OR NOT EXISTS (SELECT 1 FROM hermes_orders ho WHERE ho.company_id = c.company_id AND ho.status <> 'cancelado'
+              AND ho.created_at > now() - interval '30 days' AND right(regexp_replace(ho.phone, '\\D', '', 'g'), 10) = right(regexp_replace(c.phone, '\\D', '', 'g'), 10)))
         AND c.followups_sent < $2 AND lc.at > $3 AND lc.at > $4
         AND (SELECT m.role FROM athena_messages m WHERE m.conversation_id = c.id AND m.role <> 'sistema' ORDER BY m.created_at DESC, m.id DESC LIMIT 1) = 'athena'
       ORDER BY lc.at LIMIT 200`,
