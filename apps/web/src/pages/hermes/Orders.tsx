@@ -8,6 +8,9 @@ import type { Validation } from './shared';
 import { ImportModal } from './Import';
 import { carrierLabel } from './sheet';
 import { MyOrders } from './MyOrders';
+
+/** Un día en formato AAAA-MM-DD, contado hacia atrás desde hoy (hora del navegador). */
+const dayAgo = (n: number) => { const d = new Date(Date.now() - n * 86400_000); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 import { GuidesModal, LogighoGuidesModal } from './Operators';
 import type { OperatorList } from './Operators';
 
@@ -38,6 +41,8 @@ function ManageOrders() {
   const [operator, setOperator] = useState('');
   const [line, setLine] = useState('');
   const [carrier, setCarrier] = useState('');
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
   const [chosen, setChosen] = useState<string[]>([]);
   const [target, setTarget] = useState('');
   const missingPhoto = useApi<{ orders: number }>('/api/hermes/guides/missing-photo', 120_000);
@@ -63,8 +68,10 @@ function ManageOrders() {
     if (operator) q.set('operator', operator);
     if (line) q.set('store', line);
     if (carrier) q.set('carrier', carrier);
+    if (from) q.set('from', from);
+    if (to) q.set('to', to);
     return `/api/hermes/orders?${q}`;
-  }, [tab, search, operator, line, carrier]);
+  }, [tab, search, operator, line, carrier, from, to]);
   const list = useApi<{ orders: Order[]; counts: { status: string; n: number; attention: number }[]; filters?: { stores: string[]; carriers: { value: string; label: string }[] } }>(path, 15_000);
   // Opciones de los botones: las que hay en pedidos sin despachar, y la elegida aunque ya no quede ninguno.
   const carrierOptions = [...(list.data?.filters?.carriers ?? [])];
@@ -160,6 +167,17 @@ function ManageOrders() {
             <option value="ninguno">Sin operador</option>
           </select>
         )}
+      </div>
+      <div className="row" style={{ flexWrap: 'wrap', gap: 8 }} role="group" aria-label="Filtrar por fecha">
+        <span className="small muted">Pedidos del</span>
+        <input type="date" aria-label="Desde el día" value={from} max={to || undefined} onChange={(e) => { setFrom(e.target.value); setChosen([]); }} style={{ width: 'auto' }} />
+        <span className="small muted">al</span>
+        <input type="date" aria-label="Hasta el día" value={to} min={from || undefined} onChange={(e) => { setTo(e.target.value); setChosen([]); }} style={{ width: 'auto' }} />
+        {([['Hoy', 0, 0], ['Ayer', 1, 1], ['7 días', 6, 0], ['30 días', 29, 0]] as [string, number, number][]).map(([label, a, b]) => (
+          <button key={label} type="button" className="btn sm ghost" aria-pressed={from === dayAgo(a) && to === dayAgo(b)} onClick={() => { setFrom(dayAgo(a)); setTo(dayAgo(b)); setChosen([]); }}>{label}</button>
+        ))}
+        <button type="button" className="btn sm ghost" aria-pressed={!from && !to} onClick={() => { setFrom(''); setTo(''); setChosen([]); }}>Todas las fechas</button>
+        {(from || to) && <span className="small muted">Las pestañas y la lista muestran solo los pedidos creados esos días.</span>}
       </div>
       {(carrierOptions.length > 0 || lineOptions.length > 0) && (
         <div className="row" style={{ flexWrap: 'wrap', gap: 16 }}>

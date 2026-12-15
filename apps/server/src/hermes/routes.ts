@@ -336,7 +336,7 @@ export function hermesRoutes(app: FastifyInstance): void {
   // ───────── Pedidos ─────────
   app.get('/api/hermes/orders', guard(), async (req) => {
     const q = parse(
-      z.object({ status: z.enum(STATUSES).optional(), attention: z.enum(['1']).optional(), operator: z.uuid().or(z.literal('ninguno')).optional(), store: z.string().trim().max(80).optional(), carrier: z.string().trim().max(40).optional(), q: z.string().trim().max(80).optional(), limit: z.coerce.number().int().min(1).max(300).default(150) }),
+      z.object({ status: z.enum(STATUSES).optional(), attention: z.enum(['1']).optional(), operator: z.uuid().or(z.literal('ninguno')).optional(), store: z.string().trim().max(80).optional(), carrier: z.string().trim().max(40).optional(), from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(), q: z.string().trim().max(80).optional(), limit: z.coerce.number().int().min(1).max(300).default(150) }),
       req.query,
     );
     if (req.ctx.role === 'seller') {
@@ -356,6 +356,10 @@ export function hermesRoutes(app: FastifyInstance): void {
     }
     const params: unknown[] = [req.ctx.companyId];
     let where = sellerScope(req.ctx, params);
+    // Fechas (hora local de la empresa): filtran la lista y los contadores de las pestañas.
+    const dayStartAt = (d: string, plus = 0) => { const [y, m, dd] = d.split('-').map(Number); return localToUtc(req.ctx.company.timezone, y, m, dd + plus).toISOString(); };
+    const dateSql = (ps: unknown[]) => { let w = ''; if (q.from) { ps.push(dayStartAt(q.from)); w += ` AND o.created_at >= $${ps.length}::timestamptz`; } if (q.to) { ps.push(dayStartAt(q.to, 1)); w += ` AND o.created_at < $${ps.length}::timestamptz`; } return w; };
+    where += dateSql(params);
     if (q.status) {
       params.push(q.status);
       where += ` AND o.status = $${params.length}`;
@@ -387,9 +391,11 @@ export function hermesRoutes(app: FastifyInstance): void {
     );
     const countParams: unknown[] = [req.ctx.companyId];
     const scope = sellerScope(req.ctx, countParams);
+    const datedParams = [...countParams];
+    const scopeDated = scope + dateSql(datedParams);
     const counts = await db.query(
-      `SELECT o.status, count(*)::int AS n, (count(*) FILTER (WHERE o.attention))::int AS attention FROM hermes_orders o WHERE o.company_id = $1 ${scope} GROUP BY o.status`,
-      countParams,
+      `SELECT o.status, count(*)::int AS n, (count(*) FILTER (WHERE o.attention))::int AS attention FROM hermes_orders o WHERE o.company_id = $1 ${scopeDated} GROUP BY o.status`,
+      datedParams,
     );
     // Líneas y transportadoras que hay en los pedidos sin despachar: son las opciones de los filtros.
     // Las transportadoras salen de los pedidos de los últimos dos meses, despachados o no: la de la guía si ya salió y, si no, la que se pidió.

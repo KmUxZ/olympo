@@ -137,5 +137,15 @@ check('avisos del menú cuentan pedidos por atender', (await call('GET', '/api/a
   check('con guía ya no se puede editar', r.status === 400 && ['con_guia', 'estado_no_valido'].includes(r.json.error?.code), r.json);
 }
 
+{
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota' }).format(new Date());
+  const all = (await call('GET', '/api/hermes/orders', sup)).json;
+  const inRange = (await call('GET', `/api/hermes/orders?from=${today}&to=${today}`, sup)).json;
+  const future = (await call('GET', '/api/hermes/orders?from=2099-01-01', sup)).json;
+  const bad = await call('GET', '/api/hermes/orders?from=ayer', sup);
+  check('filtro de fechas: los pedidos de hoy salen', inRange.orders?.length > 0 && inRange.orders.length === all.orders.length, [inRange.orders?.length, all.orders?.length]);
+  check('filtro de fechas: sin pedidos en esas fechas, lista y contadores vacíos', future.orders?.length === 0 && future.counts.every((c) => c.n === 0), future);
+  check('filtro de fechas: una fecha mal escrita se rechaza', bad.status === 400, bad.status);
+}
 console.log(failures ? `\n${failures} FALLOS` : '\nTODO OK');
 process.exit(failures ? 1 : 0);
