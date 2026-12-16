@@ -353,6 +353,22 @@ const plainText = (s: string) => s.toLowerCase().normalize('NFD').replace(/\p{Di
  * (2) pedidos despachados por LogiGho, para marcar la entrega o la devolución cuando su plataforma la muestre.
  * LogiGho no informa reparto, oficina ni novedades: eso no se puede traer de aquí.
  */
+/** Horario en que se les escribe a los clientes: de 7 de la mañana a 9 de la noche, hora de Colombia. */
+export function clientHours(now = new Date()): boolean {
+  const h = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'America/Bogota', hour: 'numeric', hourCycle: 'h23' }).format(now));
+  const [from, to] = (process.env.HERMES_CLIENT_HOURS || '7-21').split('-').map(Number);
+  return h >= from && h < to;
+}
+
+/** Qué novedad es un estado de LogiGho, o '' si no es una novedad. */
+export function incidentOf(state: string): string {
+  const s = plainText(state);
+  if (/telemercadeo/.test(s)) return 'telefono';
+  if (/intento de entrega/.test(s)) return 'ausente';
+  if (/novedad/.test(s)) return 'otro';
+  return '';
+}
+
 export async function logighoTick(): Promise<void> {
   const pending = await db.query<{ id: string; operator_id: string; operator_ref: string }>(
     `SELECT o.id, o.operator_id, o.operator_ref FROM hermes_orders o JOIN hermes_operators op ON op.id = o.operator_id AND op.driver = 'logigho'
@@ -373,12 +389,18 @@ export async function logighoTick(): Promise<void> {
   // Un «creando» sin número de pedido es una llamada que se quedó a medias (el servidor se reinició): se suelta para poder repetirla.
   await db.query(`UPDATE hermes_orders SET guide_state = '' WHERE guide_state = 'creando' AND operator_ref = '' AND guide_checked_at < now() - interval '3 minutes'`);
 
+  // A los clientes solo se les escribe de día (hora de Colombia): de noche no se revisa, y lo que cambió se avisa en la mañana.
+  if (!clientHours()) return;
   const hours = Math.max(0.001, Number(process.env.LOGIGHO_TRACK_HOURS) || 6);
+  // Se siguen las guías que creó Hermes y también las de Interrapidísimo o Envía que se subieron a mano (PDF o Excel):
+  // todas salen por LogiGho, y se consultan con la conexión de LogiGho de la empresa.
   const moving = await db.query<{ id: string; company_id: string; operator_id: string; tracking_number: string; dispatched_at: Date | null; guide_platform: string }>(
-    `SELECT o.id, o.company_id, o.operator_id, o.tracking_number, o.dispatched_at, o.guide_platform FROM hermes_orders o JOIN hermes_operators op ON op.id = o.operator_id AND op.driver = 'logigho' AND op.api_key IS NOT NULL
-      WHERE o.guide_state = 'creada' AND o.tracking_number <> '' AND o.status IN ('despachado', 'en_reparto', 'novedad')
-        AND o.guide_checked_at < now() - make_interval(secs => CASE WHEN o.office_at IS NULL AND (o.address ILIKE 'oficina%' OR o.address ILIKE 'reclama%') THEN $2::float8 ELSE $1::float8 END)
-      ORDER BY o.guide_checked_at LIMIT 20`,
+    `SELECT o.id, o.company_id, op.id AS operator_id, o.tracking_number, o.dispatched_at, o.guide_platform FROM hermes_orders o
+      JOIN LATERAL (SELECT x.id FROM hermes_operators x WHERE x.company_id = o.company_id AND x.driver = 'logigho' AND x.api_key IS NOT NULL ORDER BY (x.id = o.operator_id) DESC, x.created_at LIMIT 1) op ON true
+      WHERE o.tracking_number <> '' AND o.status IN ('despachado', 'en_reparto', 'novedad')
+        AND (o.guide_state = 'creada' OR o.carrier ILIKE 'inter%' OR o.carrier ILIKE 'env%')
+        AND coalesce(o.guide_checked_at, 'epoch') < now() - make_interval(secs => CASE WHEN o.office_at IS NULL AND (o.address ILIKE 'oficina%' OR o.address ILIKE 'reclama%') THEN $2::float8 ELSE $1::float8 END)
+      ORDER BY o.guide_checked_at NULLS FIRST LIMIT 20`,
     // Los que van a recoger en oficina se miran cada hora: el aviso de «ya llegó» tiene que salir pronto.
     [hours * 3600, Math.min(hours, Math.max(0.001, Number(process.env.LOGIGHO_OFFICE_TRACK_HOURS) || 1)) * 3600],
   );
@@ -403,5 +425,12 @@ export async function logighoTick(): Promise<void> {
     // La transportadora dejó el paquete en su oficina («Reclame en oficina»): se le avisa al cliente una sola vez; los
     // recordatorios siguen solos si no pasa por él.
     else if (/reclam\w* en oficina|en oficina/.test(state) && !(await db.query(`SELECT 1 FROM hermes_events WHERE order_id = $1 AND type = 'en_oficina'`, [o.id])).rows.length) await bot.readyForPickup(o, op.name);
+    // Salió a reparto: se le avisa una vez para que tenga listo el pago.
+    else if (/reparto/.test(state) && o.status === 'despachado' && !(o as { office_at?: unknown }).office_at) await bot.outForDelivery(o, op.name);
+    // La transportadora no pudo entregar: queda como novedad para el equipo y se le avisa al cliente.
+    else if (o.status !== 'novedad' && !(o as { office_at?: unknown }).office_at) {
+      const type = incidentOf(state);
+      if (type) await bot.reportIncident(o, type, p.state.slice(0, 120), op.name);
+    }
   }
 }
