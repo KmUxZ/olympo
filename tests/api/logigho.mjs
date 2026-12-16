@@ -267,6 +267,19 @@ check('«Reclame en oficina» en LogiGho → queda en oficina y se le avisa al c
 await sleep(2500);
 check('el aviso de oficina sale una sola vez aunque LogiGho lo siga diciendo', (await get(o5.id)).events.filter((e) => e.type === 'en_oficina').length === 1 && (await get(o5.id)).order.status === 'despachado');
 
+// Reparto y novedad, y guías de Interrapidísimo subidas a mano: también se siguen por LogiGho.
+const g6 = (await get(o6.id)).order.trackingNumber;
+platform.set(g6, { Numeropreenvio: g6, Estado: 'Reparto', 'Fecha Despacho': '2026-12-01', 'Fecha Entrega': '', 'Fecha Devolucion': '' });
+check('«Reparto» en LogiGho → en reparto y se le avisa una vez al cliente', await until(async () => (await get(o6.id)).order.status === 'en_reparto') && (await get(o6.id)).events.filter((e) => e.type === 'en_reparto').length === 1, (await get(o6.id)).order.status);
+const g2b = (await get(o2.id)).order.trackingNumber;
+platform.set(g2b, { Numeropreenvio: g2b, Estado: 'Intento de entrega', 'Fecha Despacho': '2026-12-01', 'Fecha Entrega': '', 'Fecha Devolucion': '' });
+check('«Intento de entrega» en LogiGho → novedad para el equipo y aviso al cliente', await until(async () => (await get(o2.id)).order.status === 'novedad') && (await get(o2.id)).events.some((e) => e.type === 'novedad'), (await get(o2.id)).order.status);
+const oMan = await order('Mara Mano', '3005552088');
+await confirm(oMan.id);
+await call('POST', `/api/hermes/orders/${oMan.id}/action`, sup, { action: 'despachar', carrier: 'Interrapidísimo', trackingNumber: '240099990008', trackingUrl: 'https://interrapidisimo.com/' });
+platform.set('240099990008', { Numeropreenvio: '240099990008', Estado: 'Reclame en oficina', 'Fecha Despacho': '2026-12-01', 'Fecha Entrega': '', 'Fecha Devolucion': '' });
+check('guía de Interrapidísimo subida a mano: también se sigue y avisa que llegó a oficina', await until(async () => (await get(oMan.id)).events.some((e) => e.type === 'en_oficina')), (await get(oMan.id)).events.map((e) => e.type));
+
 
 // ───────── Importar con cédula y operador ─────────
 const fila = (name, phone, extra) => ({ customerName: name, phone, address: 'Carrera 7 # 12-34', neighborhood: 'Centro', city: 'Pereira', products: '1 camiseta', total: 60000, ...extra });
