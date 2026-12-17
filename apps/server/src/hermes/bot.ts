@@ -912,26 +912,39 @@ async function toHuman(o: Order, reason: string): Promise<void> {
   if (first) await send(o, MESSAGES.humano());
 }
 
-/** Días en oficina a los que se le recuerda al cliente, y cuántos días después del último se pasa a una persona. */
-const OFFICE_REMINDER_DAYS = [1, 2];
-const OFFICE_ESCALATE_DAYS = 2;
+/** Recordatorios de oficina: uno en la mañana y otro en la noche (hora de Colombia), cada OFFICE_STEP_HOURS desde que llegó,
+ *  hasta OFFICE_REMINDERS; medio día después del último, lo ve una persona. */
+const OFFICE_REMINDERS = 4;
+const OFFICE_STEP_HOURS = 12;
+/** Franjas en que salen (hora de Colombia), p. ej. "8-10,18-20". HERMES_OFFICE_WINDOWS las cambia (las pruebas usan "0-24"). */
+function officeWindows(): [number, number][] {
+  const raw = process.env.HERMES_OFFICE_WINDOWS || '8-10,18-20';
+  return raw.split(',').map((p) => p.split('-').map(Number) as [number, number]).filter(([a, b]) => b > a);
+}
 
-/** Paquetes que siguen esperando en una oficina: se le insiste al cliente y, si no reacciona, lo ve una persona. */
+export function officeWindow(now = new Date()): boolean {
+  const h = Number(new Intl.DateTimeFormat('en-US', { timeZone: 'America/Bogota', hour: 'numeric', hourCycle: 'h23' }).format(now));
+  return officeWindows().some(([from, to]) => h >= from && h < to);
+}
+
+/** Paquetes que siguen esperando en una oficina: se le insiste al cliente mañana y noche y, si no reacciona, lo ve una persona. */
 async function officeReminders(): Promise<void> {
+  if (!officeWindow()) return;
   const { rows } = await db.query(`SELECT * FROM hermes_orders WHERE status IN ('despachado', 'en_reparto') AND office_at IS NOT NULL AND NOT attention AND NOT bot_paused`);
   for (const o of rows as (Order & { office_at: Date; office_reminders: number })[]) {
-    const days = (Date.now() - new Date(o.office_at).getTime()) / 86_400_000;
+    const hours = (Date.now() - new Date(o.office_at).getTime()) / 3_600_000;
+    const days = Math.max(1, Math.floor(hours / 24));
     const sent = o.office_reminders;
-    if (sent < OFFICE_REMINDER_DAYS.length) {
-      if (days < OFFICE_REMINDER_DAYS[sent]) continue;
+    if (hours < (sent + 1) * OFFICE_STEP_HOURS) continue;
+    if (sent < OFFICE_REMINDERS) {
       await patch(o, { office_reminders: sent + 1, awaiting: 'oficina' });
-      await logEvent(o, 'oficina_recordatorio', `Lleva ${Math.floor(days)} días en la oficina: recordatorio ${sent + 1} de ${OFFICE_REMINDER_DAYS.length}`);
-      const res = await send(o, MESSAGES.oficina_recordatorio(o, Math.floor(days)));
+      await logEvent(o, 'oficina_recordatorio', `Sigue en la oficina: recordatorio ${sent + 1} de ${OFFICE_REMINDERS}`);
+      const res = await send(o, MESSAGES.oficina_recordatorio(o, days));
       // Sin plantilla aprobada el recordatorio no sale: que lo llame una persona.
-      if (!res.ok) await setAttention(o, `El paquete lleva ${Math.floor(days)} días en la oficina de la transportadora y no se le pudo recordar al cliente`);
-    } else if (sent === OFFICE_REMINDER_DAYS.length && days >= OFFICE_REMINDER_DAYS[sent - 1] + OFFICE_ESCALATE_DAYS) {
+      if (!res.ok) await setAttention(o, `El paquete lleva ${days} días en la oficina de la transportadora y no se le pudo recordar al cliente`);
+    } else if (sent === OFFICE_REMINDERS) {
       await patch(o, { office_reminders: sent + 1 });
-      await setAttention(o, `El paquete lleva ${Math.floor(days)} días en la oficina de la transportadora y el cliente no responde: llamarlo antes de que lo devuelvan`);
+      await setAttention(o, `El paquete lleva ${days} días en la oficina de la transportadora y el cliente no responde: llamarlo antes de que lo devuelvan`);
     }
   }
 }
