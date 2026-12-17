@@ -433,6 +433,14 @@ export async function deliverQueued(): Promise<void> {
   if (delivering) return;
   delivering = true;
   try {
+    // Un recordatorio de oficina repetido (mismo pedido, ya hay otro enviado o en cola en las últimas 10 horas) no sale.
+    await db.query(
+      `UPDATE hermes_messages m SET status = 'fallido', error = 'Repetido: ya había otro recordatorio igual para este pedido'
+        WHERE m.status = 'en_cola' AND m.template = 'hermes_oficina_recordatorio' AND m.order_id IS NOT NULL
+          AND EXISTS (SELECT 1 FROM hermes_messages x WHERE x.order_id = m.order_id AND x.template = m.template AND x.id <> m.id
+                        AND x.status IN ('enviado', 'en_cola') AND x.created_at > m.created_at - interval '10 hours'
+                        AND (x.created_at, x.id) < (m.created_at, m.id))`,
+    );
     for (;;) {
       const { rows } = await db.query(
         `SELECT id, company_id, order_id, phone, body, delivery, attempts FROM hermes_messages
@@ -936,6 +944,9 @@ async function officeReminders(): Promise<void> {
     const days = Math.max(1, Math.floor(hours / 24));
     const sent = o.office_reminders;
     if (hours < (sent + 1) * OFFICE_STEP_HOURS) continue;
+    // Se reclama el turno en la base: si otro proceso ya lo tomó (el contador cambió), no se repite.
+    const claimed = await db.query(`UPDATE hermes_orders SET office_reminders = $2 WHERE id = $1 AND office_reminders = $3 RETURNING id`, [o.id, sent + 1, sent]);
+    if (!claimed.rows.length) continue;
     if (sent < OFFICE_REMINDERS) {
       await patch(o, { office_reminders: sent + 1, awaiting: 'oficina' });
       await logEvent(o, 'oficina_recordatorio', `Sigue en la oficina: recordatorio ${sent + 1} de ${OFFICE_REMINDERS}`);
@@ -950,7 +961,19 @@ async function officeReminders(): Promise<void> {
 }
 
 // ───────── Tarea periódica: recordatorios y casos sin respuesta ─────────
+let reminding = false;
 export async function runReminders(): Promise<void> {
+  // Si la pasada anterior sigue (muchos envíos o la base lenta), esta no arranca: dos a la vez mandaban el mismo recordatorio.
+  if (reminding) return;
+  reminding = true;
+  try {
+    await remindersPass();
+  } finally {
+    reminding = false;
+  }
+}
+
+async function remindersPass(): Promise<void> {
   await officeReminders();
   const { rows } = await db.query(`SELECT * FROM hermes_orders WHERE status = 'por_confirmar' AND awaiting = 'confirmacion' AND NOT attention AND NOT bot_paused`);
   for (const o of rows as Order[]) {
