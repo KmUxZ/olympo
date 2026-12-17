@@ -45,5 +45,11 @@ m = parseAdMatch('{"producto": 0, "seguridad": "segurísima"}');
 check('un número que no está en la lista o una seguridad rara quedan como «baja» y sin producto', m.product === null && m.confidence === 'baja', m);
 check('si no hay JSON, no se decide nada', parseAdMatch('no sé').product === null && parseAdMatch('no sé').reason !== '');
 
+// ── Límite de consultas de Meta: pasajero, no es un permiso vencido ──
+const { isRateLimit } = await import('../../apps/server/src/athena/meta-ads.ts');
+check('«demasiadas consultas a la cuenta» (80004, viene como OAuthException) es pasajero', isRateLimit({ code: 80004, message: 'There have been too many calls to this ad-account. Wait a bit and try again.' }));
+check('los otros límites de Meta también', [4, 17, 32, 613, 80000, 80014].every((code) => isRateLimit({ code })) && isRateLimit({ code: 1, error_subcode: 2446079 }));
+check('un permiso vencido o sin ads_read no es límite', !isRateLimit({ code: 190, message: 'Error validating access token' }) && !isRateLimit({ code: 10 }) && !isRateLimit({ code: 200 }));
+
 console.log(f ? `\n${f} FALLARON` : '\nTODO OK');
 process.exit(f ? 1 : 0);

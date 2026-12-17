@@ -40,17 +40,27 @@ async function graph<T>(token: string, path: string, params: Record<string, stri
       await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
     }
   }
-  const json = (await res.json().catch(() => ({}))) as T & { error?: { message?: string; code?: number; type?: string } };
+  const json = (await res.json().catch(() => ({}))) as T & { error?: { message?: string; code?: number; type?: string; error_subcode?: number } };
   if (json.error || !res.ok) {
     const e = json.error ?? {};
     // 190: el permiso venció o lo quitaron. 102/10/200: no tiene permiso.
     const said = e.message ? ` (Meta dice: ${e.message.slice(0, 160)})` : '';
     // 10/200/294: el permiso sirve, pero le falta ads_read o el acceso a las cuentas.
+    // Límite de consultas (4, 17, 32, 613, 80000-80014): el permiso está bien, Meta solo pide esperar. Viene marcado
+    // como OAuthException, pero no es un permiso vencido: no se desconecta, se reintenta en la próxima vuelta.
+    if (isRateLimit(e)) throw new MetaError(`Meta pidió esperar un poco por exceso de consultas; se reintenta solo${said}.`, 'red');
     if (e.code === 10 || e.code === 200 || e.code === 294) throw new MetaError(`Al permiso le falta «ads_read» o el acceso a tus cuentas publicitarias: vuelve a generarlo marcando ads_read y todas las cuentas${said}.`, 'permiso');
     if (e.code === 190 || e.code === 102 || e.type === 'OAuthException' || res.status === 401) throw new MetaError(`Meta no aceptó el permiso: puede que haya vencido o que lo quitaran. Vuelve a conectarlo${said}.`, 'permiso');
     throw new MetaError(`Meta respondió con un error${e.message ? `: ${e.message.slice(0, 160)}` : ''}.`, 'meta');
   }
   return json;
+}
+
+/** ¿Es el límite de consultas de Meta (pasajero) y no un problema del permiso? */
+export function isRateLimit(e: { code?: number; error_subcode?: number; message?: string }): boolean {
+  const c = Number(e.code);
+  return c === 4 || c === 17 || c === 32 || c === 613 || (c >= 80000 && c <= 80014) || e.error_subcode === 2446079
+    || /too many calls|request limit|rate limit/i.test(e.message ?? '');
 }
 
 /** Todas las páginas de una lista de Meta, hasta `max` páginas. `stop` corta antes si ya no hace falta seguir. */
