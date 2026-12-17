@@ -73,25 +73,37 @@ export function money(n: number, currency = 'COP'): string {
   return currency && currency !== 'COP' ? `${v} ${currency}` : `$${v}`;
 }
 
-/** La empresa cuyo Meta se lee: REPORTE_EMPRESA, o la única con Meta conectado. */
-async function spendCompany(): Promise<string | null> {
+/**
+ * La empresa cuyo Meta se lee: REPORTE_EMPRESA, o la única con Meta funcionando. Si no hay ninguna utilizable pero sí
+ * Meta conectado, devuelve el motivo para avisarlo en el reporte en vez de quitar el costo sin decir nada.
+ */
+export async function spendCompany(): Promise<{ company: string | null; error: string }> {
   const set = (process.env.REPORTE_EMPRESA ?? '').trim();
-  if (set) return set;
-  const r = await db.query<{ company_id: string }>(`SELECT company_id FROM athena_meta WHERE failing_since IS NULL LIMIT 2`);
-  return r.rows.length === 1 ? r.rows[0].company_id : null;
+  if (set) return { company: set, error: '' };
+  const r = await db.query<{ company_id: string; failing: boolean; status: string; name: string }>(
+    `SELECT m.company_id, m.failing_since IS NOT NULL AS failing, coalesce(m.status, '') AS status, coalesce(c.name, '') AS name
+       FROM athena_meta m LEFT JOIN core_companies c ON c.id = m.company_id`,
+  );
+  const ok = r.rows.filter((x) => !x.failing);
+  if (ok.length === 1) return { company: ok[0].company_id, error: '' };
+  if (ok.length > 1) return { company: null, error: 'hay varias empresas con Meta conectado; falta elegir cuál va en el reporte (REPORTE_EMPRESA)' };
+  if (!r.rows.length) return { company: null, error: '' };
+  const why = r.rows.map((x) => `${x.name || 'empresa'}: ${x.status || 'sin conexión'}`).join(' · ');
+  return { company: null, error: `Meta está desconectado (vuelve a conectarlo en Athena → Anuncios). ${why}`.slice(0, 300) };
 }
 
 async function spendToday(day: string, known: string[]): Promise<SalesReport['spend']> {
-  const company = await spendCompany().catch(() => null);
-  if (!company) return null;
+  const pick = await spendCompany().catch(() => ({ company: null, error: '' }));
+  const failed = (error: string): SalesReport['spend'] => ({ byPage: new Map(), total: 0, currency: '', error });
+  if (!pick.company) return pick.error ? failed(pick.error) : null;
   try {
-    const got = await spendByPage(company, day);
-    if (!got) return null;
+    const got = await spendByPage(pick.company, day);
+    if (!got) return failed('Meta no está conectado en la empresa del reporte');
     const byPage = spendOnPages(got.pages, known);
     return { byPage, total: sum(byPage), currency: got.currency, error: '' };
   } catch (err) {
     // Meta caído o el permiso vencido no frena el reporte: sale sin el costo y con el aviso.
-    return { byPage: new Map(), total: 0, currency: '', error: (err as Error).message.slice(0, 120) };
+    return failed((err as Error).message.slice(0, 120));
   }
 }
 
@@ -206,7 +218,7 @@ export async function buildReport(s: Settings, now = new Date()): Promise<SalesR
 export function caption(r: SalesReport): string {
   // Todo sale del formulario: Athena y vendedores por lo que está en la hoja, para que cuadre con ella.
   const a = sum(r.athena), v = sum(r.sellers);
-  const sp = r.spend && !r.spend.error ? `\nGasto Meta ${money(r.spend.total, r.spend.currency)} · Costo por venta ${a + v ? money(r.spend.total / (a + v), r.spend.currency) : '—'}` : '';
+  const sp = r.spend && !r.spend.error ? `\nGasto Meta ${money(r.spend.total, r.spend.currency)} · Costo por venta ${a + v ? money(r.spend.total / (a + v), r.spend.currency) : '—'}` : r.spend?.error ? `\nSin costo por venta: ${r.spend.error}` : '';
   return `Ventas ${r.day.day}/${r.day.month} · corte ${r.cut}\nAthena ${a} · Vendedores ${v} · Total ${a + v}${sp}`;
 }
 

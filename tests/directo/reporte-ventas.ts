@@ -148,7 +148,11 @@ try {
   check('la página de cada anuncio se pregunta una sola vez', leidos === 1 && graphCalls.filter((c) => c.startsWith('/graph/?')).length === 1, graphCalls);
   META['/act_111/insights'] = { error: { message: 'Error validating access token', code: 190 } };
   const caido = await R.buildReport(s, ahora);
-  check('si Meta falla el reporte sale igual, sin costo y con el aviso', !!caido.spend?.error && R.caption(caido) === 'Ventas 9/12 · corte 5:41 p. m.\nAthena 3 · Vendedores 3 · Total 6' && (await R.drawReport(caido)).subarray(1, 4).toString() === 'PNG', caido.spend);
+  check('si Meta falla el reporte sale igual, sin costo y con el aviso', !!caido.spend?.error && R.caption(caido).startsWith('Ventas 9/12 · corte 5:41 p. m.\nAthena 3 · Vendedores 3 · Total 6\nSin costo por venta: ') && (await R.drawReport(caido)).subarray(1, 4).toString() === 'PNG', caido.spend);
+  delete process.env.REPORTE_EMPRESA;
+  await db.query(`UPDATE athena_meta SET failing_since = now(), status = 'Meta no aceptó el permiso' WHERE company_id = $1`, [companyId]);
+  const desconectado = await R.buildReport(s, ahora);
+  check('con Meta conectado pero caído, el reporte dice por qué no hay costo', /Meta está desconectado/.test(desconectado.spend?.error ?? '') && R.caption(desconectado).includes('Sin costo por venta: Meta está desconectado'), desconectado.spend);
 } finally {
   await db.query(`DELETE FROM athena_meta WHERE company_id = $1`, [companyId]);
   await db.query(`DELETE FROM athena_meta_pages WHERE company_id = $1 AND page_id IN ('p1', 'p2', 'p3')`, [companyId]);
