@@ -735,6 +735,9 @@ export function confirmationIntent(typed: string): '' | 'CONFIRMAR' | 'CANCELAR'
   if (YES.test(typed)) return 'CONFIRMAR';
   if (/^no\b/.test(p) && ALL_GOOD.test(p) && !/\bcancel/.test(p)) return 'CONFIRMAR';
   if (CANCEL_ONLY.test(p) || /^(por favor |porfa )?cancel/.test(p)) return 'CANCELAR';
+  // «No, ya no lo quiero», «no gracias, no lo necesito»: un «no» delante de una cancelación clara sigue siendo cancelar.
+  const rest = p.replace(/^no (gracias )?/, '');
+  if (rest !== p && CANCEL_ONLY.test(rest)) return 'CANCELAR';
   return '';
 }
 
