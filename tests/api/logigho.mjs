@@ -280,6 +280,14 @@ await call('POST', `/api/hermes/orders/${oMan.id}/action`, sup, { action: 'despa
 platform.set('240099990008', { Numeropreenvio: '240099990008', Estado: 'Reclame en oficina', 'Fecha Despacho': '2026-12-01', 'Fecha Entrega': '', 'Fecha Devolucion': '' });
 check('guía de Interrapidísimo subida a mano: también se sigue y avisa que llegó a oficina', await until(async () => (await get(oMan.id)).events.some((e) => e.type === 'en_oficina')), (await get(oMan.id)).events.map((e) => e.type));
 
+// Guía quieta: si lleva días en el mismo estado (aquí, segundos), el pedido pasa a la bandeja una sola vez.
+const oQuieta = await order('Quique Quieto', '3005552077');
+await confirm(oQuieta.id);
+await call('POST', `/api/hermes/orders/${oQuieta.id}/action`, sup, { action: 'despachar', carrier: 'Interrapidísimo', trackingNumber: '240099990077', trackingUrl: 'https://interrapidisimo.com/' });
+platform.set('240099990077', { Numeropreenvio: '240099990077', Estado: 'Centro acopio', 'Fecha Despacho': '2026-12-01', 'Fecha Entrega': '', 'Fecha Devolucion': '' });
+check('guía quieta en el mismo estado → pasa a la bandeja para llamar', await until(async () => /sin moverse/.test((await get(oQuieta.id)).order.attentionReason ?? '')), (await get(oQuieta.id)).order);
+check('el aviso de guía quieta queda una sola vez', (await get(oQuieta.id)).events.filter((e) => e.type === 'guia_quieta').length === 1);
+
 
 // ───────── Importar con cédula y operador ─────────
 const fila = (name, phone, extra) => ({ customerName: name, phone, address: 'Carrera 7 # 12-34', neighborhood: 'Centro', city: 'Pereira', products: '1 camiseta', total: 60000, ...extra });

@@ -369,6 +369,28 @@ export function incidentOf(state: string): string {
   return '';
 }
 
+/** Días que una guía puede quedarse en el mismo estado antes de avisarle al equipo. */
+const STUCK_DAYS = Math.max(0.0001, Number(process.env.HERMES_GUIA_QUIETA_DIAS) || 3);
+
+/**
+ * La guía lleva días en el mismo estado (en tránsito, en centro de acopio, sin recoger…): el pedido pasa a la bandeja
+ * para que alguien llame a la transportadora o al cliente. Una sola vez por estado.
+ */
+async function stuckGuide(o: bot.Order, state: string): Promise<void> {
+  if (o.attention || !state) return;
+  const r = await db.query<{ since: Date | null }>(`SELECT guide_platform_at AS since FROM hermes_orders WHERE id = $1`, [o.id]);
+  const since = r.rows[0]?.since;
+  if (!since) return;
+  const days = (Date.now() - new Date(since).getTime()) / 86_400_000;
+  if (days < STUCK_DAYS) return;
+  const label = state.slice(0, 60);
+  const seen = await db.query(`SELECT 1 FROM hermes_events WHERE order_id = $1 AND type = 'guia_quieta' AND detail LIKE $2`, [o.id, `%«${label}»%`]);
+  if (seen.rows.length) return;
+  const n = Math.floor(days);
+  await bot.logEvent(o, 'guia_quieta', `La guía lleva ${n} días en «${label}» sin moverse`);
+  await bot.setAttention(o, `La guía lleva ${n} días en «${label}» sin moverse: llamar a ${o.carrier || 'la transportadora'} o al cliente`);
+}
+
 export async function logighoTick(): Promise<void> {
   const pending = await db.query<{ id: string; operator_id: string; operator_ref: string }>(
     `SELECT o.id, o.operator_id, o.operator_ref FROM hermes_orders o JOIN hermes_operators op ON op.id = o.operator_id AND op.driver = 'logigho'
@@ -416,7 +438,7 @@ export async function logighoTick(): Promise<void> {
       continue;
     }
     if (!p) continue;
-    if (p.state !== row.guide_platform) await db.query(`UPDATE hermes_orders SET guide_platform = $2 WHERE id = $1`, [row.id, p.state.slice(0, 80)]);
+    if (p.state !== row.guide_platform) await db.query(`UPDATE hermes_orders SET guide_platform = $2, guide_platform_at = now() WHERE id = $1`, [row.id, p.state.slice(0, 80)]);
     const o = await bot.getOrder(row.company_id, row.id);
     if (!o || !['despachado', 'en_reparto', 'novedad'].includes(o.status)) continue;
     const state = plainText(p.state);
@@ -431,6 +453,7 @@ export async function logighoTick(): Promise<void> {
     else if (o.status !== 'novedad' && !(o as { office_at?: unknown }).office_at) {
       const type = incidentOf(state);
       if (type) await bot.reportIncident(o, type, p.state.slice(0, 120), op.name);
+      else await stuckGuide(o, p.state);
     }
   }
 }
