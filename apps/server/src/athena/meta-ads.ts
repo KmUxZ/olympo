@@ -672,33 +672,70 @@ const adPage = new Map<string, string>();
 export interface PageSpend { pageId: string; name: string; spend: number }
 
 /**
+ * Último gasto leído de cada cuenta (por empresa y día). Si Meta pide esperar en una cuenta, se usa lo último que se leyó
+ * de ella hoy en vez de quedarse sin costo: el número queda un poco atrás, pero el reporte sale completo.
+ */
+const lastSpend = new Map<string, { day: string; accounts: { id: string; currency?: string }[]; byAccount: Map<string, { ads: Map<string, number>; at: Date }> }>();
+
+/**
  * Lo gastado en un día (fecha local «2026-12-13») en cada página de Facebook, sumando todas las cuentas publicitarias
  * que alcanza el permiso. Solo lee. Nulo si la empresa no tiene Meta conectado.
  */
-export async function spendByPage(companyId: string, day: string): Promise<{ pages: PageSpend[]; currency: string } | null> {
+export async function spendByPage(companyId: string, day: string): Promise<{ pages: PageSpend[]; currency: string; behind: { accounts: number; since: Date | null }; missing: number } | null> {
   const token = await tokenOf(companyId);
   if (!token) return null;
-  const accounts = await every<{ account_id?: string; id?: string; currency?: string }>(token, '/me/adaccounts', { fields: 'account_id,currency', limit: '200' }, 5);
+  let memo = lastSpend.get(companyId);
+  if (memo && memo.day !== day) memo = undefined;
+  // La lista de cuentas casi no cambia: si Meta pide esperar justo ahí, sirve la de la vuelta anterior.
+  let accounts: { id: string; currency?: string }[];
+  try {
+    accounts = (await every<{ account_id?: string; id?: string; currency?: string }>(token, '/me/adaccounts', { fields: 'account_id,currency', limit: '200' }, 5))
+      .map((a) => ({ id: String(a.account_id ?? a.id ?? '').replace(/^act_/, ''), currency: a.currency })).filter((a) => a.id);
+  } catch (err) {
+    if (!(err instanceof MetaError) || err.kind !== 'red' || !memo) throw err;
+    accounts = memo.accounts;
+  }
+  if (!memo) memo = { day, accounts, byAccount: new Map() };
+  memo.accounts = accounts;
+  lastSpend.set(companyId, memo);
   const currencies = new Set(accounts.map((a) => a.currency ?? '').filter(Boolean));
   const byAd = new Map<string, number>();
-  for (const a of accounts) {
-    const id = String(a.account_id ?? a.id ?? '').replace(/^act_/, '');
-    if (!id) continue;
-    const rows = await every<{ ad_id?: string; spend?: string }>(token, `/act_${id}/insights`, {
-      level: 'ad', fields: 'ad_id,spend', time_range: JSON.stringify({ since: day, until: day }), limit: '500',
-    }, 20);
-    for (const r of rows) {
-      const n = Number(r.spend);
-      if (r.ad_id && n > 0) byAd.set(r.ad_id, (byAd.get(r.ad_id) ?? 0) + n);
+  let behind = 0, since: Date | null = null, missing = 0, firstErr: unknown = null;
+  for (const { id } of accounts) {
+    let ads: Map<string, number>;
+    try {
+      const rows = await every<{ ad_id?: string; spend?: string }>(token, `/act_${id}/insights`, {
+        level: 'ad', fields: 'ad_id,spend', time_range: JSON.stringify({ since: day, until: day }), limit: '500',
+      }, 20);
+      ads = new Map();
+      for (const r of rows) {
+        const n = Number(r.spend);
+        if (r.ad_id && n > 0) ads.set(r.ad_id, (ads.get(r.ad_id) ?? 0) + n);
+      }
+      memo.byAccount.set(id, { ads, at: new Date() });
+    } catch (err) {
+      // Una cuenta que pide esperar no tumba el resto: se usa lo último que se leyó de ella hoy, si hay.
+      if (!(err instanceof MetaError) || err.kind === 'permiso') throw err;
+      firstErr ??= err;
+      const old = memo.byAccount.get(id);
+      if (!old) { missing++; continue; }
+      ads = old.ads;
+      behind++;
+      if (!since || old.at < since) since = old.at;
     }
+    for (const [ad, n] of ads) byAd.set(ad, (byAd.get(ad) ?? 0) + n);
   }
+  // Si no se pudo leer ninguna cuenta, ni ahora ni antes, no hay costo que mostrar: se dice por qué.
+  if (firstErr && missing === accounts.length) throw firstErr;
   // La página de los anuncios que todavía no se conocen, de a 50 por consulta.
   const unknown = [...byAd.keys()].filter((id) => !adPage.has(id));
   for (let i = 0; i < unknown.length; i += 50) {
     const ids = unknown.slice(i, i + 50);
+    // Si Meta pide esperar aquí, esos anuncios quedan sin página por ahora y se preguntan en la próxima vuelta.
     const got = await graph<Record<string, { creative?: { effective_object_story_id?: string; object_story_id?: string; object_story_spec?: { page_id?: string } } }>>(
       token, '/', { ids: ids.join(','), fields: 'creative{effective_object_story_id,object_story_id,object_story_spec}' },
-    );
+    ).catch((err) => { if (err instanceof MetaError && err.kind === 'red') return null; throw err; });
+    if (!got) break;
     for (const id of ids) {
       const c = got[id]?.creative;
       const story = c?.effective_object_story_id || c?.object_story_id || '';
@@ -721,5 +758,6 @@ export async function spendByPage(companyId: string, day: string): Promise<{ pag
   return {
     pages: [...spend].map(([pageId, n]) => ({ pageId, name: names.get(pageId) ?? '', spend: Math.round(n * 100) / 100 })),
     currency: currencies.size === 1 ? [...currencies][0] : currencies.size ? 'varias' : '',
+    behind: { accounts: behind, since }, missing,
   };
 }

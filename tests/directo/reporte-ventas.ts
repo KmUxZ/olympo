@@ -146,6 +146,21 @@ try {
   const leidos = graphCalls.filter((c) => c.startsWith('/graph/?')).length;
   await R.buildReport(s, ahora);
   check('la página de cada anuncio se pregunta una sola vez', leidos === 1 && graphCalls.filter((c) => c.startsWith('/graph/?')).length === 1, graphCalls);
+
+  // Meta pide esperar en una cuenta ya leída hoy y en otra que todavía no se había podido leer.
+  const bien = META['/act_111/insights'];
+  META['/me/adaccounts'] = { data: [{ account_id: '111', currency: 'COP' }, { account_id: '222', currency: 'COP' }] };
+  META['/act_111/insights'] = { error: { message: 'There have been too many calls to this ad-account. Wait a bit and try again.', code: 80004, type: 'OAuthException' } };
+  META['/act_222/insights'] = { error: { message: 'User request limit reached', code: 17 } };
+  const espera = await R.buildReport(s, ahora);
+  check('si Meta pide esperar, usa el último gasto leído de esa cuenta y no quita el costo', espera.spend?.error === '' && espera.spend?.total === 165000.4 && R.costOf(espera, 'The Basic') === '$45.000', espera.spend && { ...espera.spend, byPage: obj(espera.spend.byPage) });
+  check('…y lo avisa al pie: qué cuenta va con el gasto de antes y cuál quedó sin leer', /^1 cuenta\(s\) con el gasto de las \d+:\d\d [ap]\. m\. y 1 cuenta\(s\) sin leer: Meta pidió esperar$/.test(espera.spend?.note ?? '') && (await R.drawReport(espera)).subarray(1, 4).toString() === 'PNG', espera.spend?.note);
+  META['/act_111/insights'] = bien;
+  delete META['/act_222/insights'];
+  META['/me/adaccounts'] = { data: [{ account_id: '111', currency: 'COP' }] };
+  const otraVez = await R.buildReport(s, ahora);
+  check('cuando Meta vuelve a responder, el gasto sale al día y sin aviso', otraVez.spend?.note === '' && otraVez.spend?.total === 165000.4, otraVez.spend?.note);
+
   META['/act_111/insights'] = { error: { message: 'Error validating access token', code: 190 } };
   const caido = await R.buildReport(s, ahora);
   check('si Meta falla el reporte sale igual, sin costo y con el aviso', !!caido.spend?.error && R.caption(caido) === 'Ventas 9/12 · corte 5:41 p. m.\nAthena 3 · Vendedores 3 · Total 6' && (await R.drawReport(caido)).subarray(1, 4).toString() === 'PNG', caido.spend);
