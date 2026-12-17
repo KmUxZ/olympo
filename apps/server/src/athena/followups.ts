@@ -40,7 +40,7 @@ export async function statsFor(companyId: string): Promise<{ sent: number; answe
   return rows[0] ?? { sent: 0, answered: 0 };
 }
 
-interface Candidate { id: string; sent: number; customer_at: Date; reply_at: Date | null; followup_at: Date | null }
+interface Candidate { id: string; sent: number; customer_at: Date; reply_at: Date | null; followup_at: Date | null; phone: string | null }
 
 /** Envía las retomas que ya tocan en una empresa. Devuelve cuántas salieron. */
 export async function sweepCompany(companyId: string, cfg: FollowConfig, timezone: string): Promise<number> {
@@ -49,23 +49,31 @@ export async function sweepCompany(companyId: string, cfg: FollowConfig, timezon
   const unit = unitMs();
   // Chats en vivo que lleva Athena, sin pedido, donde ella fue la última en escribir y el cliente sigue dentro de las 24 horas.
   const { rows } = await db.query<Candidate>(
-    `SELECT c.id, c.followups_sent AS sent, lc.at AS customer_at, la.at AS reply_at, c.followup_at
+    `SELECT c.id, c.followups_sent AS sent, lc.at AS customer_at, la.at AS reply_at, c.followup_at, c.phone
        FROM athena_conversations c
        JOIN athena_lines l ON l.id = c.line_id AND l.live_enabled AND l.shadow_enabled
        CROSS JOIN LATERAL (SELECT max(m.created_at) AS at FROM athena_messages m WHERE m.conversation_id = c.id AND m.role = 'cliente') lc
        CROSS JOIN LATERAL (SELECT max(m.created_at) AS at FROM athena_messages m WHERE m.conversation_id = c.id AND m.role = 'athena' AND NOT (m.meta ? 'followup')) la
       WHERE c.company_id = $1 AND c.is_live AND NOT c.is_test AND c.status = 'bot' AND c.external_id IS NOT NULL
         AND c.order_id IS NULL AND coalesce(c.order_code, '') = '' AND c.quiet_at IS NULL AND c.hold_until IS NULL
-        -- Ya compró (tiene un pedido en Hermes, con guía o en camino): no se le ofrece la promoción otra vez.
-        AND (length(regexp_replace(coalesce(c.phone, ''), '\\D', '', 'g')) < 7 OR NOT EXISTS (SELECT 1 FROM hermes_orders ho WHERE ho.company_id = c.company_id AND ho.status <> 'cancelado'
-              AND ho.created_at > now() - interval '30 days' AND right(regexp_replace(ho.phone, '\\D', '', 'g'), 10) = right(regexp_replace(c.phone, '\\D', '', 'g'), 10)))
         AND c.followups_sent < $2 AND lc.at > $3 AND lc.at > $4
         AND (SELECT m.role FROM athena_messages m WHERE m.conversation_id = c.id AND m.role <> 'sistema' ORDER BY m.created_at DESC, m.id DESC LIMIT 1) = 'athena'
       ORDER BY lc.at LIMIT 200`,
     [companyId, steps.length, new Date(cfg.since), new Date(Date.now() - WINDOW_MINUTES * unit)],
   );
+  // Ya compró (tiene un pedido en Hermes en los últimos 30 días): no se le ofrece la promoción otra vez. Se mira aparte,
+  // con una sola consulta de los teléfonos con pedido: dentro de la consulta de arriba se volvía lentísima y trababa la base.
+  const tail = (p: string | null) => (p ?? '').replace(/\D/g, '').slice(-10);
+  const bought = new Set<string>();
+  if (rows.some((c) => tail(c.phone).length >= 7)) {
+    const r = await db.query<{ phone: string }>(
+      `SELECT phone FROM hermes_orders WHERE company_id = $1 AND status <> 'cancelado' AND created_at > now() - interval '30 days'`, [companyId],
+    );
+    for (const o of r.rows) bought.add(tail(o.phone));
+  }
   let sent = 0;
   for (const c of rows) {
+    if (tail(c.phone).length >= 7 && bought.has(tail(c.phone))) continue;
     const step = steps[c.sent];
     // El tiempo cuenta desde la última respuesta de Athena: si ella contestó tarde (el barrido, un chat retomado),
     // la retoma no sale enseguida detrás de su respuesta.
@@ -80,7 +88,19 @@ export async function sweepCompany(companyId: string, cfg: FollowConfig, timezon
 }
 
 /** Tarea periódica: una pasada por cada empresa con las retomas encendidas. */
+let sweeping = false;
 export async function sweep(): Promise<void> {
+  // Si la pasada anterior sigue corriendo, esta no arranca: amontonarlas llenaba las conexiones a la base y frenaba todo.
+  if (sweeping) return;
+  sweeping = true;
+  try {
+    await sweepAll();
+  } finally {
+    sweeping = false;
+  }
+}
+
+async function sweepAll(): Promise<void> {
   const { rows } = await db.query<{ company_id: string; followups: unknown; timezone: string }>(
     `SELECT s.company_id, s.followups, c.timezone FROM athena_settings s JOIN core_companies c ON c.id = s.company_id
       WHERE s.followups->>'enabled' = 'true' AND c.status = 'active' AND c.products ? 'athena'`,
