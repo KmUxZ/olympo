@@ -47,7 +47,7 @@ export interface SalesReport {
   reported: Tally;
   reportedAt: string;
   /** Gasto de hoy en Meta por página del reporte. Nulo si no hay Meta conectado; con `error` si Meta no respondió. */
-  spend: { byPage: Tally; total: number; currency: string; error: string } | null;
+  spend: { byPage: Tally; total: number; currency: string; error: string; note?: string } | null;
 }
 
 const fold = (t: string) => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -100,7 +100,12 @@ async function spendToday(day: string, known: string[]): Promise<SalesReport['sp
     const got = await spendByPage(pick.company, day);
     if (!got) return failed('Meta no está conectado en la empresa del reporte');
     const byPage = spendOnPages(got.pages, known);
-    return { byPage, total: sum(byPage), currency: got.currency, error: '' };
+    // Cuentas que pidieron esperar: van con lo último leído hoy (o sin leer, si aún no se había podido).
+    const note = [
+      got.behind.accounts ? `${got.behind.accounts} cuenta(s) con el gasto de las ${clock(got.behind.since!)}` : '',
+      got.missing ? `${got.missing} cuenta(s) sin leer` : '',
+    ].filter(Boolean).join(' y ');
+    return { byPage, total: sum(byPage), currency: got.currency, error: '', note: note ? `${note}: Meta pidió esperar` : '' };
   } catch (err) {
     // Meta caído o el permiso vencido no frena el reporte: sale sin el costo y con el aviso.
     return failed((err as Error).message.slice(0, 120));
@@ -277,6 +282,7 @@ export async function drawReport(r: SalesReport): Promise<Buffer> {
   const cost = !!r.spend && !r.spend.error;
   if (cost) footer.unshift(`Gasto en Meta hoy: ${money(r.spend!.total, r.spend!.currency)}   ·   Costo por venta del día: ${a + v ? money(r.spend!.total / (a + v), r.spend!.currency) : '—'}`);
   else if (r.spend?.error) footer.unshift(`Sin costo por venta: ${r.spend.error}`);
+  if (cost && r.spend!.note) footer.splice(1, 0, `Gasto parcial — ${r.spend!.note}`);
   const tableTop = 236, H = tableTop + 44 + ROW * pages.length + 58 + 22 + 23 * footer.length + 26;
   const canvas = createCanvas(W * SCALE, H * SCALE);
   const ctx = canvas.getContext('2d');
