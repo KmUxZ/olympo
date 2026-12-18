@@ -6,6 +6,7 @@ import { Badge, Empty, ErrorNote, Field, FormModal, Freshness, Loading, PageHero
 import { itemsLabel, money, OrderDetailModal, ORDER_STATUS, ValidationBox } from './shared';
 import type { Validation } from './shared';
 import { ImportModal } from './Import';
+import { NoticesModal } from './Notices';
 import { carrierLabel } from './sheet';
 import { MyOrders } from './MyOrders';
 
@@ -37,6 +38,7 @@ function ManageOrders() {
   const [open, setOpen] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [noticing, setNoticing] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [operator, setOperator] = useState('');
   const [line, setLine] = useState('');
@@ -135,6 +137,7 @@ function ManageOrders() {
       >
         <button className="btn primary" onClick={() => setCreating(true)}>Nuevo pedido</button>
         {me!.user.role !== 'seller' && <button className="btn" onClick={() => setImporting(true)}>Importar en lote</button>}
+        {me!.user.role !== 'seller' && <button className="btn" onClick={() => setNoticing(true)}>Avisos desde Excel</button>}
         <Freshness updatedAt={list.updatedAt} error={list.error} />
       </PageHero>
       {notice && <div className="alert ok" role="status">{notice}</div>}
@@ -278,6 +281,7 @@ function ManageOrders() {
         />
       )}
       {uploading && <GuidesModal operators={operators} onClose={() => setUploading(false)} onDone={() => { void list.reload(); void ops.reload(); }} />}
+      {noticing && <NoticesModal onClose={() => setNoticing(false)} />}
       {importing && <ImportModal onClose={() => setImporting(false)} onImported={() => void list.reload()} />}
       {guiding && <LogighoGuidesModal orders={guiding} operators={guiding.length === 1 && guiding[0].operatorId ? logighoOps.filter((op) => op.id === guiding[0].operatorId) : logighoOps} onClose={() => setGuiding(null)} onDone={() => { setChosen([]); void Promise.all([list.reload(), ops.reload()]); }} />}
       {open && <OrderDetailModal orderId={open} onClose={() => setOpen(null)} onChanged={() => void list.reload()} />}

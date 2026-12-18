@@ -36,6 +36,7 @@ export const SUITES = [
   { name: 'pancake', kind: 'api', file: 'pancake2.mjs', what: 'WhatsApp por Pancake: cola, plantillas, lectura de respuestas' },
   { name: 'sin-pancake', kind: 'api', file: 'nopancake.mjs', what: 'Comportamiento sin canal conectado' },
   { name: 'oficina-avisos', kind: 'directo', file: 'office.ts', what: 'Recordatorios de paquetes en oficina', env: { HERMES_OFFICE_WINDOWS: '0-24' } },
+  { name: 'avisos-excel', kind: 'directo', file: 'avisos-excel.ts', what: 'Avisos de oficina, novedad y reparto desde el Excel de LogiGho' },
   { name: 'sin-respuesta', kind: 'directo', file: 'silence.ts', what: 'Qué pasa cuando el cliente no responde' },
   { name: 'guias-pendientes', kind: 'directo', file: 'backfill.ts', what: 'Puesta al día y recuperación de guías' },
   { name: 'cortesias', kind: 'directo', file: 'courtesy.ts', what: 'Mensajes de cortesía que no se contestan' },
