@@ -495,7 +495,8 @@ check('si después escribe un reclamo, ahí sí queda para una persona', Boolean
   check('mientras lo tiene, Athena no le escribe', sentTo(M1).slice(before).every((x) => ['Hola, ya reviso tu pedido'].includes(x.message)), sentTo(M1).slice(before));
   write(M1, 'gracias, quedo atento', null);
   await poll();
-  b1 = await inboxOf(ven1);
+  // Si otra lectura tenía el chat en curso, el mensaje se lee un instante después: se espera hasta 5 s.
+  for (let t = 0; t < 25 && !(b1 = await inboxOf(ven1)).chats.some((c) => c.id === qid && c.attention); t++) await wait(200);
   check('si el cliente vuelve a escribir, se le avisa solo a quien lo tomó', b1.chats.some((c) => c.id === qid && c.mine && c.attention) && !(await inboxOf(ven2)).chats.some((c) => c.id === qid), b1.chats.find((c) => c.id === qid));
   r = await call('POST', `/api/athena/inbox/${q1id}/done`, ven1, {});
   check('no puede cerrar un chat que no ha tomado', r.status === 409, r.status);
