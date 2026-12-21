@@ -6,7 +6,7 @@ import { Badge, ErrorNote, Modal } from '../../components/ui';
 import { parseSheet, type Row } from './sheet';
 export { parseColumns, parseSheet } from './sheet';
 
-interface PreviewRow { index: number; ok: boolean; errors: string[]; warnings: string[]; customerName: string; phone: string; city: string; address: string; operatorName?: string; storeName?: string; carrierName?: string; guide?: boolean; retryCode?: string }
+interface PreviewRow { index: number; ok: boolean; errors: string[]; warnings: string[]; customerName: string; phone: string; city: string; address: string; operatorName?: string; storeName?: string; carrierName?: string; guide?: boolean; retryCode?: string; free?: boolean }
 interface ImportResult { created: { index: number; code: string; id?: string; guide?: boolean; guideNote?: string; retried?: boolean }[]; skipped: { index: number; customerName: string; errors: string[] }[] }
 
 // El servidor recibe hasta 300 filas por llamada; los archivos grandes se mandan por partes.
@@ -35,6 +35,8 @@ export function ImportModal({ onClose, onImported }: { onClose: () => void; onIm
   const noCarrier = ready.filter((r) => r.guide && !r.carrierName).length;
   // Filas del Excel de guías que fallaron: corrigen un pedido que ya existe en vez de crear otro.
   const retryCount = ready.filter((r) => r.retryCode).length;
+  // Ventas en $0: el cliente ya pagó o es un cambio; salen sin cobro al entregar.
+  const freeCount = ready.filter((r) => r.free).length;
   const newCount = ready.length - retryCount;
   const failedCodes = Object.entries(guides).filter(([, g]) => !g.ok).map(([code]) => code);
   const tally = (pick: (r: PreviewRow) => string, empty: string): [string, number][] => {
@@ -205,6 +207,7 @@ export function ImportModal({ onClose, onImported }: { onClose: () => void; onIm
               <div className="grow">
                 <strong style={{ fontSize: 'var(--text-lg)' }}>{preview.valid} de {preview.total} filas listas{retryCount ? '' : ' para crear'}</strong>
                 {retryCount > 0 && <div className="small"><strong>{retryCount.toLocaleString('es-CO')} corrigen pedidos que ya existen</strong> (traen su código Hermes) y se les reintenta la guía{newCount ? `; ${newCount.toLocaleString('es-CO')} son pedidos nuevos` : ''}.</div>}
+                {freeCount > 0 && <div className="small" style={{ color: 'var(--warn, #b7791f)' }}><strong>{freeCount.toLocaleString('es-CO')} pedido(s) en $0 salen como pagados, sin cobro al cliente.</strong> Revisa que de verdad estén pagados o sean cambios antes de crearlos.</div>}
                 <div className="small muted">Las que tienen problemas no se crearán; puedes corregirlas en tu hoja y volver a importarlas.</div>
               </div>
               <div className="actions">
@@ -258,7 +261,7 @@ export function ImportModal({ onClose, onImported }: { onClose: () => void; onIm
                       <td>{r.customerName || '—'}<span className="sub">{r.phone}</span></td>
                       <td style={{ maxWidth: 260 }}>{r.address || '—'}<span className="sub">{r.city}{!showRoute && r.operatorName ? ` · sale por ${r.operatorName}` : ''}</span></td>
                       {showRoute && <td style={{ maxWidth: 200 }}>{r.carrierName ? <strong>{r.carrierName}</strong> : <span className="muted">La del operador</span>}<span className="sub">{[r.storeName, r.operatorName].filter(Boolean).join(' · ') || 'Sin operador'}</span></td>}
-                      <td>{r.ok ? (r.warnings.length ? <Badge tone="warn">Lista, con avisos</Badge> : <Badge tone="ok">Lista</Badge>) : <Badge tone="danger">No se puede crear</Badge>}{r.retryCode && <span className="sub">Corrige {r.retryCode}</span>}</td>
+                      <td>{r.ok ? (r.warnings.length ? <Badge tone="warn">Lista, con avisos</Badge> : <Badge tone="ok">Lista</Badge>) : <Badge tone="danger">No se puede crear</Badge>}{r.retryCode && <span className="sub">Corrige {r.retryCode}</span>}{r.ok && r.free && <span className="sub"><Badge tone="warn">$0 · sin cobro</Badge></span>}</td>
                       <td style={{ maxWidth: 380 }}>
                         {r.errors.map((e, i) => <div key={`e${i}`} style={{ color: 'var(--color-danger)' }}>{e}</div>)}
                         {r.warnings.map((w, i) => <div key={`w${i}`} className="muted">{w}</div>)}

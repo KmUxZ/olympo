@@ -63,4 +63,20 @@ r = await call('DELETE', `/api/hermes/blocked/${bphone}`, sup);
 check('desbloquear', r.status === 200, r);
 r = await call('POST', '/api/hermes/orders', sup, { customerName: 'Mala Paga', phone: '3001112233', address: 'Calle 10 # 5-20', neighborhood: 'Centro', city: 'Cali', items: [{ name: 'Faja', qty: 1, price: 90000 }] });
 check('tras desbloquear se le puede crear', r.status === 200 || r.status === 201, r);
+// Ventas en $0: el cliente ya pagó o es un cambio, así que salen como pagadas y sin cobro.
+r = await call('POST', '/api/hermes/import/preview', sup, { rows: [
+  good('Cero Pagado', '3002000081', { total: '0' }),
+  good('Cero Pesos', '3002000082', { total: '$ 0' }),
+  good('Sin Valor', '3002000083', { total: '' }),
+  good('Cero Contra', '3002000084', { total: '0', payment: 'Contraentrega' }),
+] });
+const cero = r.json.rows ?? [];
+check('una venta en $0 queda lista, marcada como sin cobro y con aviso', cero[0]?.ok === true && cero[0].free === true && cero[0].warnings.some((w) => w.includes('sin cobro')) && cero[1]?.ok === true && cero[1].free === true, cero.slice(0, 2));
+check('sin valor escrito sigue pidiendo el valor a cobrar', cero[2]?.ok === false && cero[2].free === false && cero[2].errors.some((e) => e.includes('valor a cobrar')), cero[2]);
+check('en $0 pero marcada contraentrega no se adivina: pide el valor', cero[3]?.ok === false && cero[3].free === false, cero[3]);
+r = await call('POST', '/api/hermes/import', sup, { rows: [good('Cero Pagado', '3002000081', { total: '0' })] });
+const ceroId = r.json.created?.[0]?.id;
+const ceroOrder = ceroId ? (await call('GET', `/api/hermes/orders/${ceroId}`, sup)).json.order : null;
+check('al crearla queda como pagada y en $0', r.status === 200 && ceroOrder?.payment === 'pagado' && Number(ceroOrder?.total) === 0, [r.status, r.json, ceroOrder && { payment: ceroOrder.payment, total: ceroOrder.total }]);
+
 console.log(f ? `\n${f} FALLOS` : '\nTODO OK'); process.exit(f ? 1 : 0);
