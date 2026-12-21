@@ -258,7 +258,12 @@ async function rowToOrder(ctx: Ctx, row: z.infer<typeof importRow>, sellers: { i
     (row as Record<string, unknown>)[key] = value.slice(0, max).trim();
   }
   const total = Math.round(Number(String(row.total).replace(/[^\d]/g, '')) || 0);
-  const paid = /pag/i.test(row.payment) && !/contra/i.test(row.payment);
+  // Valor $0 escrito en la hoja (no vacío): el cliente ya pagó o es un cambio, así que sale como pagado y sin cobro al entregar.
+  // Si la fila dice expresamente «contraentrega», no se adivina: sigue pidiendo el valor a cobrar.
+  const totalDigits = String(row.total).replace(/[^\d]/g, '');
+  const zero = /^0+$/.test(totalDigits) && !/contra/i.test(row.payment);
+  const paid = (/pag/i.test(row.payment) && !/contra/i.test(row.payment)) || zero;
+  if (zero) warnings.push('Valor $0: sale como pagado, sin cobro al cliente.');
   if (!row.customerName.trim()) errors.push('Falta el nombre del cliente.');
   if (!row.products.trim()) errors.push('Faltan los productos.');
   if (!total && !paid) errors.push('Falta el valor a cobrar.');
@@ -280,10 +285,10 @@ async function rowToOrder(ctx: Ctx, row: z.infer<typeof importRow>, sellers: { i
       const f = field[String(issue.path[0])];
       if (f && !errors.some((e) => e.includes(f.split(' ')[1]))) errors.push(`Revisa ${f}.`);
     }
-    return { order: null, pre: null, errors: errors.length ? errors : ['Datos no válidos.'], warnings, document, operatorId, store, carrier };
+    return { order: null, pre: null, errors: errors.length ? errors : ['Datos no válidos.'], warnings, document, operatorId, store, carrier, free: zero };
   }
   const pre = await inspectOrder(ctx, parsed.data, { lenientAddress: true });
-  return { order: parsed.data, pre, errors: [...errors, ...pre.errors], warnings: [...warnings, ...pre.warnings], document, operatorId, store, carrier };
+  return { order: parsed.data, pre, errors: [...errors, ...pre.errors], warnings: [...warnings, ...pre.warnings], document, operatorId, store, carrier, free: zero };
 }
 
 const editBody = z.object({ customerName: z.string().trim().min(2).max(120), phone: z.string().trim().min(7).max(25), address: z.string().trim().min(5).max(300), city: z.string().trim().min(2).max(80), notes: z.string().trim().max(300).default(''), items: orderBody.shape.items, carrier: z.enum(['', 'INTERRAPIDISIMO', 'ENVIA', 'TCC', 'SERVIENTREGA']).optional() });
@@ -654,7 +659,7 @@ export function hermesRoutes(app: FastifyInstance): void {
         if (seen.has(phone)) r.warnings.push(`El teléfono se repite en la fila ${seen.get(phone)! + 1} de este archivo.`);
         else seen.set(phone, index);
       }
-      out.push({ index, ok: r.errors.length === 0, errors: r.errors, warnings: r.warnings, order: r.order, pre: r.pre, document: r.document, operatorId: r.operatorId, store: r.store, carrier: r.carrier, retry, guide: (retry ? retry.status === 'confirmado' : bornConfirmed) && r.errors.length === 0 && operators.some((op) => op.id === r.operatorId && op.driver === 'logigho' && op.api_config), carrierName: CARRIER_NAMES[r.carrier] ?? r.carrier, operatorName: operators.find((op) => op.id === r.operatorId)?.name ?? '', storeName: r.store, customerName: row.customerName, phone, city: r.pre?.addressCheck.city?.name ?? row.city, address: r.pre?.fullAddress ?? row.address });
+      out.push({ index, ok: r.errors.length === 0, errors: r.errors, warnings: r.warnings, order: r.order, pre: r.pre, document: r.document, operatorId: r.operatorId, store: r.store, carrier: r.carrier, free: r.free, retry, guide: (retry ? retry.status === 'confirmado' : bornConfirmed) && r.errors.length === 0 && operators.some((op) => op.id === r.operatorId && op.driver === 'logigho' && op.api_config), carrierName: CARRIER_NAMES[r.carrier] ?? r.carrier, operatorName: operators.find((op) => op.id === r.operatorId)?.name ?? '', storeName: r.store, customerName: row.customerName, phone, city: r.pre?.addressCheck.city?.name ?? row.city, address: r.pre?.fullAddress ?? row.address });
     }
     return out;
   }
