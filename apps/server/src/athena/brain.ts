@@ -282,6 +282,11 @@ export function cleanReply(text: string): string {
   // Desde una «Nota para el equipo» (o parecida) en adelante, nada es para el cliente.
   const note = /(^|\n)[ \t>*_(\[-]*(nota\s+(para|al|a)\s+(el\s+|la\s+)?(equipo|asesor[ae]?|vendedor[ae]?|persona)|nota\s+interna|mensaje\s+interno|para\s+el\s+equipo\s*:)/i.exec(out);
   if (note) out = out.slice(0, note.index);
+  // Lo que la IA piensa para sí entre corchetes («[El cliente envió una foto. Según las reglas…]»): nunca es para el cliente.
+  // Los corchetes cortos («[Foto]») se dejan; los de 20 letras o más, aunque ocupen varias líneas, se quitan.
+  out = out.replace(/\[[^\[\]]{20,}\]/g, '').replace(/^[ \t]+$/gm, '');
+  // Un corchete que abrió y nunca cerró al principio del mensaje: es la misma nota, cortada.
+  out = out.replace(/^\s*\[[^\]]{20,}?(\n{2,}|$)/, '');
   // Párrafos que hablan de las herramientas o del sistema por dentro.
   out = out.split(/\n{2,}/).filter((p) => !/pasar_a_humano|guardar_datos|enviar_fotos|crear_pedido|<\/?estado>|\bherramientas?\b|\bprompt\b|\binstrucciones del sistema\b/i.test(p)).join('\n\n');
   // Marcas con las que viene organizada la información por dentro («<bienvenida producto="…">», «</bienvenida>»): al cliente le llega solo el texto.

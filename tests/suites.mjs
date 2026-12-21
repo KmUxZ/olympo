@@ -73,6 +73,7 @@ export const SUITES = [
   { name: 'catalogo', kind: 'api', file: 'products.mjs', what: 'Productos contratados por empresa', platform: true },
   { name: 'ciudades', kind: 'directo', file: 'ciudades.ts', what: 'Ciudad del cliente → opción exacta del Excel de ventas' },
   { name: 'respuesta-confirmacion', kind: 'directo', file: 'respuesta-confirmacion.ts', what: 'Un «No, todo está bien» a la confirmación confirma; solo un «cancelar» claro cancela' },
+  { name: 'respuesta-limpia', kind: 'directo', file: 'respuesta-limpia.ts', what: 'Lo que Athena piensa entre corchetes no le llega al cliente' },
   { name: 'formularios', kind: 'directo', file: 'gforms.ts', what: 'Formularios de Google y separación de direcciones' },
   { name: 'oficinas', kind: 'directo', file: 'oficinas.ts', what: 'Oficinas de Interrapidísimo para las ventas de oficina' },
 
