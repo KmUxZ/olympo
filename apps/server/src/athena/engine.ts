@@ -223,11 +223,28 @@ async function knowledgeOf(companyId: string, lineId: string | null = null): Pro
   };
 }
 
-/** El producto activo que tiene asignado ese enlace de anuncio, o vacío. Solo cuenta si la línea del chat ofrece ese producto. */
-export async function adProductOf(companyId: string, adLink: string, lineId: string | null = null): Promise<string> {
-  if (!adLink) return '';
+/**
+ * El producto del anuncio: el que lo tiene asignado o, si nadie lo ha asignado todavía, el que sugirió la IA al leer el texto
+ * del anuncio (confianza alta o media). Así un anuncio nuevo no deja a Athena preguntando «¿qué producto te interesa?»
+ * mientras alguien confirma la sugerencia en Anuncios. Solo cuenta si la línea del chat ofrece ese producto.
+ */
+export async function adProductInfo(companyId: string, adLink: string, lineId: string | null = null): Promise<{ name: string; suggested: boolean }> {
+  if (!adLink) return { name: '', suggested: false };
   const { rows } = await db.query<{ name: string }>(`SELECT p.name FROM athena_products p WHERE p.company_id = $1 AND p.active AND ${IN_LINE} AND p.ad_links ? $3 ORDER BY p.created_at LIMIT 1`, [companyId, lineId, adLink]);
-  return rows[0]?.name ?? '';
+  if (rows[0]) return { name: rows[0].name, suggested: false };
+  const guess = await db.query<{ name: string }>(
+    `SELECT p.name FROM athena_ad_info i JOIN athena_products p ON p.id = i.product_id
+      WHERE i.company_id = $1 AND i.link = $3 AND i.status = 'leido' AND i.decision = 'sugerido' AND i.confidence IN ('alta', 'media')
+        AND p.company_id = $1 AND p.active AND ${IN_LINE}
+        AND NOT EXISTS (SELECT 1 FROM athena_products o WHERE o.company_id = $1 AND o.ad_links ? $3)
+      LIMIT 1`,
+    [companyId, lineId, adLink],
+  );
+  return guess.rows[0] ? { name: guess.rows[0].name, suggested: true } : { name: '', suggested: false };
+}
+/** El nombre del producto del anuncio (asignado o sugerido por la IA), o vacío. */
+export async function adProductOf(companyId: string, adLink: string, lineId: string | null = null): Promise<string> {
+  return (await adProductInfo(companyId, adLink, lineId)).name;
 }
 /** Línea del estado que le dice al cerebro por qué producto llegó el cliente. */
 async function adState(c: Conversation): Promise<string> {
