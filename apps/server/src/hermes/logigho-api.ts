@@ -191,7 +191,7 @@ export async function labelUrl(c: Credentials, guide: string): Promise<string | 
   return status === 200 && typeof data?.url === 'string' && data.url ? data.url : null;
 }
 
-export interface PlatformRow { state: string; dispatchedAt: string; deliveredAt: string; returnedAt: string }
+export interface PlatformRow { state: string; dispatchedAt: string; deliveredAt: string; returnedAt: string; /** Guía con la que vuelve el paquete; puede ser distinta a la de ida. */ returnGuide: string }
 
 /** Cómo va esa guía en la plataforma de LogiGho (estado y fechas de despacho, entrega y devolución), o null si no aparece. */
 export async function platformRow(c: Credentials, guide: string, since: Date): Promise<PlatformRow | null> {
@@ -201,5 +201,5 @@ export async function platformRow(c: Credentials, guide: string, since: Date): P
   const row = rows.find((r) => String(r?.Numeropreenvio ?? '') === guide) ?? (rows.length === 1 ? rows[0] : null);
   if (!row) return null;
   const text = (v: unknown) => (v == null ? '' : String(v).trim());
-  return { state: text(row.Estado), dispatchedAt: text(row['Fecha Despacho']), deliveredAt: text(row['Fecha Entrega']), returnedAt: text(row['Fecha Devolucion']) };
+  return { state: text(row.Estado), dispatchedAt: text(row['Fecha Despacho']), deliveredAt: text(row['Fecha Entrega']), returnedAt: text(row['Fecha Devolucion']), returnGuide: text(row.GuiaDevolucion) };
 }

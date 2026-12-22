@@ -33,6 +33,7 @@ const HermesOrders = lazy(() => import('./pages/hermes/Orders').then((m) => ({ d
 const HermesChats = lazy(() => import('./pages/hermes/Chats').then((m) => ({ default: m.HermesChats })));
 const HermesBlocked = lazy(() => import('./pages/hermes/Blocked').then((m) => ({ default: m.HermesBlocked })));
 const HermesIncidents = lazy(() => import('./pages/hermes/Incidents').then((m) => ({ default: m.HermesIncidents })));
+const HermesReturns = lazy(() => import('./pages/hermes/Returns').then((m) => ({ default: m.HermesReturns })));
 const HermesOffice = lazy(() => import('./pages/hermes/Office').then((m) => ({ default: m.HermesOffice })));
 const HermesPanel = lazy(() => import('./pages/hermes/Panel').then((m) => ({ default: m.HermesPanel })));
 const AthenaChats = lazy(() => import('./pages/athena/Chats').then((m) => ({ default: m.AthenaChats })));
@@ -115,6 +116,7 @@ function App() {
             <Route path="/hermes/chats" element={<Only roles={['admin', 'supervisor']}><HermesChats /></Only>} />
             <Route path="/hermes/pedidos" element={<HermesOrders />} />
             <Route path="/hermes/novedades" element={<Only roles={['admin', 'supervisor']}><HermesIncidents /></Only>} />
+            <Route path="/hermes/devoluciones" element={<Only roles={['admin', 'supervisor']}><HermesReturns /></Only>} />
             <Route path="/hermes/oficina" element={<Only roles={['admin', 'supervisor']}><HermesOffice /></Only>} />
             <Route path="/hermes/bloqueados" element={<Only roles={['admin', 'supervisor']}><HermesBlocked /></Only>} />
             <Route path="/hermes/panel" element={<Only roles={['admin', 'supervisor']}><HermesPanel /></Only>} />
