@@ -78,6 +78,7 @@ const NAV: Record<string, Group[]> = {
         MY_CHATS,
         { label: 'Novedades de entrega', icon: 'alert', to: '/hermes/novedades', roles: ['admin', 'supervisor'] },
         { label: 'En oficina', icon: 'clock', to: '/hermes/oficina', roles: ['admin', 'supervisor'] },
+        { label: 'Devoluciones', icon: 'box', to: '/hermes/devoluciones', roles: ['admin', 'supervisor'] },
         { label: 'Panel y ajustes', icon: 'chart', to: '/hermes/panel', roles: ['admin', 'supervisor'] },
       ],
     },

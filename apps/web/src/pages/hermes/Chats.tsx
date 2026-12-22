@@ -290,7 +290,7 @@ export function HermesChats() {
                   <ul className="scan-log" aria-live="polite">
                     {scans.map((s, k) => (
                       <li key={`${s.code}-${k}`} className={s.result}>
-                        {s.result === 'ok' ? <>✓ <strong>{s.order?.trackingNumber || s.code}</strong> · {s.order?.code} {s.order?.customerName}{s.order && !s.order.isReturn ? ' · Hoko aún no la reporta como devolución' : ''} <button type="button" className="link" onClick={() => void undoScan(s)}>Deshacer</button></>
+                        {s.result === 'ok' ? <>✓ <strong>{s.order?.trackingNumber || s.code}</strong> · {s.order?.code} {s.order?.customerName}{s.order && !s.order.isReturn ? ' · la transportadora aún no la reporta como devolución' : ''} <button type="button" className="link" onClick={() => void undoScan(s)}>Deshacer</button></>
                           : s.result === 'ya' ? <>• <strong>{s.order?.trackingNumber || s.code}</strong> ya estaba rectificada ({s.order?.code})</>
                           : <>✕ <strong>{s.code}</strong> no coincide con ninguna guía ni pedido</>}
                       </li>

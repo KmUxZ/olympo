@@ -87,6 +87,24 @@ GUIA-QUE-NO-EXISTE https://rastreo.test/guia/${all.chats.find((c) => c.stage ===
 check('varias de una vez: avisa la repetida, la que no existe y lee la guía dentro del texto de un QR', sc.length === 3 && sc[0].result === 'ya' && sc[1].result === 'no_encontrada' && sc[2].result === 'ok' && sc[2].order.isReturn === false, sc);
 check('deshacer una rectificación la devuelve a las que faltan por llegar', (await call('POST', `/api/hermes/returns/${dev.id}/undo`, sup, {})).status === 200 && (await chats('?ball=devolucion')).counts.devolucion === pending && (await call('POST', `/api/hermes/returns/${dev.id}/undo`, sup, {})).status === 404);
 
+// ── Pestaña «Devoluciones»: LogiGho y Hoko en una sola lista ──
+const rets = async (qs = '') => (await call('GET', `/api/hermes/returns?${qs}`, sup)).json;
+const day0 = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota' }).format(new Date()), dayOld = '2020-01-01';
+let rt = await rets();
+check('Devoluciones: lo pendiente y lo escaneado cuadran con Chats', rt.counts.pendientes === pending && rt.orders.length === pending && rt.orders.some((o) => o.id === dev.id && o.platform === 'hoko') && rt.counts.llegaron === 1, rt.counts);
+check('un escaneo sin pedido queda guardado con quien lo hizo, y repetirlo no lo duplica', (await scan('990011223344'))[0].result === 'no_encontrada' && (await scan('990011223344')).length === 1 && (rt = await rets('view=sin_pedido')).unknown.filter((u) => u.code === '990011223344' && u.scannedBy).length === 1, rt.unknown);
+check('una palabra suelta no se guarda como paquete', !rt.unknown.some((u) => u.code === 'GUIA-QUE-NO-EXISTE'), rt.unknown);
+check('quitar un código sin pedido', (await call('POST', `/api/hermes/returns/unknown/${rt.unknown[0].id}/remove`, sup, {})).status === 200 && (await rets('view=sin_pedido')).counts.sin_pedido === rt.counts.sin_pedido - 1);
+await scan(dev.trackingNumber);
+rt = await rets(`view=llegaron&platform=hoko&from=${day0}&to=${day0}`);
+check('lo escaneado hoy sale en «ya llegaron» con fecha y persona', rt.counts.llegaron === 2 && rt.orders.some((o) => o.id === dev.id && o.receivedAt && o.receivedBy), rt);
+check('los filtros de fecha y plataforma se aplican', (await rets(`view=llegaron&to=${dayOld}`)).orders.length === 0 && (await rets('view=llegaron&platform=logigho')).orders.length === 0);
+check('buscar por la guía', (await rets(`view=llegaron&q=${dev.trackingNumber}`)).orders.length === 1);
+const rx = await fetch(`${BASE}/api/hermes/returns?view=llegaron&format=xlsx`, { headers: { cookie: sup } });
+check('descarga en Excel', rx.status === 200 && rx.headers.get('x-hermes-count') === '2' && /devoluciones-llegaron-/.test(rx.headers.get('content-disposition')), rx.status);
+check('sin sesión no se ve', (await fetch(`${BASE}/api/hermes/returns`)).status === 401);
+await call('POST', `/api/hermes/returns/${dev.id}/undo`, sup, {});
+
 // ── Rango de fechas (por fecha del pedido) ──
 const iso = (plus) => { const d = new Date(Date.now() + plus * 86400_000); return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota' }).format(d); };
 const total = (await chats()).chats.length;

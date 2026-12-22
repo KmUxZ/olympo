@@ -11,6 +11,7 @@ import { db } from '../db/db.ts';
 import { auditBy, badRequest, forbidden, guard, HttpError, notFound, parse } from '../core/http.ts';
 import type { Ctx } from '../core/http.ts';
 import * as bot from './bot.ts';
+import { rememberUnknown } from './returns.ts';
 import { CARRIER_NAMES, carrierCode, storeByName, validDocument, type LogighoConfig } from './logigho.ts';
 import { checkAddress, checkContact, composeAddress, summarizeHistory } from './address.ts';
 
@@ -877,15 +878,16 @@ export function hermesRoutes(app: FastifyInstance): void {
       const found = (await db.query<{ id: string; company_id: string; code: string; customer_name: string; tracking_number: string; return_received_at: Date | null; is_return: boolean }>(
         `SELECT o.id, o.company_id, o.code, o.customer_name, o.tracking_number, o.return_received_at,
                 (o.status = 'devuelto' OR (o.operator_ref <> '' AND o.operator_state IN ('11', '19', '20'))) AS is_return
-           FROM hermes_orders o WHERE o.company_id = $1 AND ((o.tracking_number <> '' AND o.tracking_number = ANY($2::text[])) OR upper(o.code) = upper($3))
+           FROM hermes_orders o WHERE o.company_id = $1 AND ((o.tracking_number <> '' AND o.tracking_number = ANY($2::text[])) OR (o.return_guide <> '' AND o.return_guide = ANY($2::text[])) OR upper(o.code) = upper($3))
           ORDER BY o.created_at DESC LIMIT 1`,
         [req.ctx.companyId, guides, raw],
       )).rows[0];
-      if (!found) { results.push({ code: raw, result: 'no_encontrada' }); continue; }
+      if (!found) { await rememberUnknown(req.ctx.companyId, raw, req.ctx.name); results.push({ code: raw, result: 'no_encontrada' }); continue; }
+      await db.query(`DELETE FROM hermes_return_unknown WHERE company_id = $1 AND code = ANY($2::text[])`, [req.ctx.companyId, guides]);
       const order = { id: found.id, code: found.code, customerName: found.customer_name, trackingNumber: found.tracking_number, isReturn: found.is_return };
       if (found.return_received_at) { results.push({ code: raw, result: 'ya', order }); continue; }
       await db.query(`UPDATE hermes_orders SET return_received_at = now(), return_received_by = $2 WHERE id = $1`, [found.id, req.ctx.name]);
-      await bot.logEvent(found, 'devolucion_recibida', `Devolución rectificada: el paquete llegó y se confirmó su guía${found.is_return ? '' : ' (Hoko aún no la reporta como devolución)'}`, req.ctx.name);
+      await bot.logEvent(found, 'devolucion_recibida', `Devolución rectificada: el paquete llegó y se confirmó su guía${found.is_return ? '' : ' (la transportadora aún no la reporta como devolución)'}`, req.ctx.name);
       results.push({ code: raw, result: 'ok', order });
     }
     return { results };

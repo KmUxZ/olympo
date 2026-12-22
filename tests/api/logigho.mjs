@@ -257,9 +257,14 @@ check('si la transportadora ya la movió, no se anula y se explica', r.status ==
 // ───────── Entrega y devolución, según la plataforma de LogiGho ─────────
 const g1 = (await get(o1.id)).order.trackingNumber, g4 = (await get(o4.id)).order.trackingNumber;
 platform.set(g1, { Numeropreenvio: g1, Estado: 'Pagada', 'Fecha Despacho': '2026-12-01', 'Fecha Entrega': '2026-12-03', 'Fecha Devolucion': '' });
-platform.set(g4, { Numeropreenvio: g4, Estado: 'Devolucion Completada', 'Fecha Despacho': '2026-12-01', 'Fecha Entrega': '', 'Fecha Devolucion': '2026-12-04' });
+platform.set(g4, { Numeropreenvio: g4, Estado: 'Devolucion Completada', 'Fecha Despacho': '2026-12-01', 'Fecha Entrega': '', 'Fecha Devolucion': '2026-12-04', GuiaDevolucion: '3000999000111' });
+const scanRet = async (code) => (await call('POST', '/api/hermes/returns/scan', sup, { code })).json.results[0];
 check('entregado en LogiGho → entregado en Hermes', await until(async () => (await get(o1.id)).order.status === 'entregado'), (await get(o1.id)).order.status);
 check('devuelto en LogiGho → devuelto en Hermes', await until(async () => (await get(o4.id)).order.status === 'devuelto'), (await get(o4.id)).order.status);
+const retRow = async () => { const j = (await call('GET', '/api/hermes/returns?platform=logigho&q=3000999000111', sup)).json; return j.orders?.find((x) => x.id === o4.id); };
+check('la guía de regreso de LogiGho se guarda sola', await until(async () => Boolean(await retRow())), await retRow());
+const back = await scanRet('3000999000111');
+check('escanear la guía de regreso encuentra el pedido', back.result === 'ok' && back.order.id === o4.id, back);
 check('un pedido sin novedades en LogiGho sigue despachado', (await get(o5.id)).order.status === 'despachado');
 const g5 = (await get(o5.id)).order.trackingNumber;
 platform.set(g5, { Numeropreenvio: g5, Estado: 'Reclame en oficina', 'Fecha Despacho': '2026-12-01', 'Fecha Entrega': '', 'Fecha Devolucion': '' });

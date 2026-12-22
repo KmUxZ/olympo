@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { db } from '../db/db.ts';
 import { decryptSecret } from '../core/secrets.ts';
 import * as bot from './bot.ts';
+import { setReturnGuide } from './returns.ts';
 import { daneCode, daneOptions } from './dane.ts';
 import * as api from './logigho-api.ts';
 import { LogighoError, type Credentials, type Shipment } from './logigho-api.ts';
@@ -391,6 +392,34 @@ async function stuckGuide(o: bot.Order, state: string): Promise<void> {
   await bot.setAttention(o, `La guía lleva ${n} días en «${label}» sin moverse: llamar a ${o.carrier || 'la transportadora'} o al cliente`);
 }
 
+/**
+ * Guía de regreso de los pedidos devueltos: LogiGho solo la entrega preguntando por la guía de ida, y aparece días después.
+ * Se pregunta cada 6 horas mientras el paquete no llegue, hasta 60 días. No le escribe nada al cliente.
+ */
+async function fetchReturnGuides(): Promise<void> {
+  const { rows } = await db.query<{ id: string; operator_id: string; tracking_number: string; since: Date }>(
+    `SELECT o.id, op.id AS operator_id, o.tracking_number, coalesce(o.dispatched_at, o.created_at) AS since FROM hermes_orders o
+      JOIN LATERAL (SELECT x.id FROM hermes_operators x WHERE x.company_id = o.company_id AND x.driver = 'logigho' AND x.api_key IS NOT NULL ORDER BY (x.id = o.operator_id) DESC, x.created_at LIMIT 1) op ON true
+      WHERE o.status = 'devuelto' AND o.return_guide = '' AND o.return_received_at IS NULL AND o.tracking_number <> ''
+        AND (o.guide_state = 'creada' OR o.carrier ILIKE 'inter%' OR o.carrier ILIKE 'env%')
+        AND coalesce(o.returned_at, o.updated_at) > now() - interval '60 days'
+        AND coalesce(o.return_guide_checked_at, 'epoch') < now() - make_interval(secs => $1::float8)
+      ORDER BY o.return_guide_checked_at NULLS FIRST LIMIT 10`,
+    [Math.max(0.001, Number(process.env.LOGIGHO_TRACK_HOURS) || 6) * 3600],
+  );
+  for (const row of rows) {
+    const op = await operatorById(row.operator_id);
+    if (!op) continue;
+    await db.query(`UPDATE hermes_orders SET return_guide_checked_at = now() WHERE id = $1`, [row.id]);
+    try {
+      const p = await api.platformRow(credentialsOf(op), row.tracking_number, row.since);
+      if (p?.returnGuide) await setReturnGuide(row.id, p.returnGuide);
+    } catch (err) {
+      if (!(err instanceof LogighoError) && !(err instanceof GuideError)) throw err;
+    }
+  }
+}
+
 export async function logighoTick(): Promise<void> {
   const pending = await db.query<{ id: string; operator_id: string; operator_ref: string }>(
     `SELECT o.id, o.operator_id, o.operator_ref FROM hermes_orders o JOIN hermes_operators op ON op.id = o.operator_id AND op.driver = 'logigho'
@@ -410,6 +439,8 @@ export async function logighoTick(): Promise<void> {
   }
   // Un «creando» sin número de pedido es una llamada que se quedó a medias (el servidor se reinició): se suelta para poder repetirla.
   await db.query(`UPDATE hermes_orders SET guide_state = '' WHERE guide_state = 'creando' AND operator_ref = '' AND guide_checked_at < now() - interval '3 minutes'`);
+
+  await fetchReturnGuides();
 
   // A los clientes solo se les escribe de día (hora de Colombia): de noche no se revisa, y lo que cambió se avisa en la mañana.
   if (!clientHours()) return;
