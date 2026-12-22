@@ -107,7 +107,8 @@ async function graph<T>(token: string, path: string, params: Record<string, stri
     // como OAuthException, pero no es un permiso vencido: no se desconecta, se reintenta en la próxima vuelta.
     if (isRateLimit(e)) {
       // Si Meta no dijo cuánto esperar en la cabecera, se frena 15 minutos esa cuenta (o el permiso, si no se sabe cuál).
-      if (!pausedMinutes(token, account)) pauseFor(token, /ad-account/i.test(e.message ?? '') || account ? account : '', 15);
+      const pause = Number(process.env.META_RATE_PAUSE_MINUTES ?? 15);
+      if (pause > 0 && !pausedMinutes(token, account)) pauseFor(token, account, pause);
       throw new MetaError(`Meta pidió esperar un poco por exceso de consultas; se reintenta solo${said}.`, 'red');
     }
     if (e.code === 10 || e.code === 200 || e.code === 294) throw new MetaError(`Al permiso le falta «ads_read» o el acceso a tus cuentas publicitarias: vuelve a generarlo marcando ads_read y todas las cuentas${said}.`, 'permiso');
