@@ -74,6 +74,7 @@ export const SUITES = [
   { name: 'ciudades', kind: 'directo', file: 'ciudades.ts', what: 'Ciudad del cliente → opción exacta del Excel de ventas' },
   { name: 'respuesta-confirmacion', kind: 'directo', file: 'respuesta-confirmacion.ts', what: 'Un «No, todo está bien» a la confirmación confirma; solo un «cancelar» claro cancela' },
   { name: 'respuesta-limpia', kind: 'directo', file: 'respuesta-limpia.ts', what: 'Lo que Athena piensa entre corchetes no le llega al cliente' },
+  { name: 'guia-error', kind: 'directo', file: 'guia-error.ts', what: 'Una etiqueta que es la página de error de la transportadora no se imprime ni se manda de foto' },
   { name: 'formularios', kind: 'directo', file: 'gforms.ts', what: 'Formularios de Google y separación de direcciones' },
   { name: 'oficinas', kind: 'directo', file: 'oficinas.ts', what: 'Oficinas de Interrapidísimo para las ventas de oficina' },
 
