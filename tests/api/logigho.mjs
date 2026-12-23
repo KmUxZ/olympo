@@ -1,5 +1,6 @@
 // Guías creadas por LogiGho. El servidor arranca apuntando a un LogiGho de mentira en 127.0.0.1:4193:
 // nada de esta prueba sale hacia el LogiGho real.
+import { inflateRawSync } from 'node:zlib';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 const BASE = 'http://127.0.0.1:4100';
@@ -290,8 +291,28 @@ const oQuieta = await order('Quique Quieto', '3005552077');
 await confirm(oQuieta.id);
 await call('POST', `/api/hermes/orders/${oQuieta.id}/action`, sup, { action: 'despachar', carrier: 'Interrapidísimo', trackingNumber: '240099990077', trackingUrl: 'https://interrapidisimo.com/' });
 platform.set('240099990077', { Numeropreenvio: '240099990077', Estado: 'Centro acopio', 'Fecha Despacho': '2026-12-01', 'Fecha Entrega': '', 'Fecha Devolucion': '' });
-check('guía quieta en el mismo estado → pasa a la bandeja para llamar', await until(async () => /sin moverse/.test((await get(oQuieta.id)).order.attentionReason ?? '')), (await get(oQuieta.id)).order);
+const quietas = async (extra = '') => (await call('GET', `/api/hermes/chats?ball=quieta${extra}`, sup)).json;
+const enQuietas = async (extra) => (await quietas(extra)).chats.find((c) => c.id === oQuieta.id);
+check('guía quieta en el mismo estado → entra a «Guías quietas», con su estado y desde cuándo', await until(async () => { const c = await enQuietas(); return c?.quietSince && c.guidePlatform === 'Centro acopio'; }, 30000), await quietas());
+check('no se mezcla con «Te toca»', !(await get(oQuieta.id)).order.attention && !(await call('GET', '/api/hermes/chats?ball=persona', sup)).json.chats.some((c) => c.id === oQuieta.id));
+let lista = await quietas();
+check('el contador cuadra con la lista y van primero las más atrasadas', lista.counts.quieta === lista.chats.length && lista.chats.every((c, i, a) => !i || a[i - 1].quietSince <= c.quietSince), [lista.counts, lista.chats.map((c) => c.quietSince)]);
+check('respeta el filtro de transportadora', Boolean(await enQuietas('&carrier=INTERRAPIDISIMO')) && !(await enQuietas('&carrier=ENVIA')), lista.carriers);
+check('las que están en oficina no son guías quietas', !lista.chats.some((c) => c.id === oMan.id));
+const antes = (await quietas('&carrier=INTERRAPIDISIMO')).chats.length; // otras se van quedando quietas mientras corre la prueba
+const qx = await fetch(`${BASE}/api/hermes/chats?ball=quieta&carrier=INTERRAPIDISIMO&format=xlsx`, { headers: { cookie: sup } });
+const qxZip = Buffer.from(await qx.arrayBuffer());
+let qxText = '';
+for (let p = 0; qxZip.readUInt32LE(p) === 0x04034b50;) { // cada archivo del .xlsx va comprimido
+  const size = qxZip.readUInt32LE(p + 18), start = p + 30 + qxZip.readUInt16LE(p + 26) + qxZip.readUInt16LE(p + 28);
+  qxText += inflateRawSync(qxZip.subarray(start, start + size)).toString('utf8');
+  p = start + size;
+}
+check('su Excel dice el estado y los días sin moverse', qx.status === 200 && /pedidos-guias-quietas-interrapidisimo-/.test(qx.headers.get('content-disposition')) && Number(qx.headers.get('x-hermes-count')) >= antes && ['Días sin moverse', 'Centro acopio', '240099990077'].every((t) => qxText.includes(t)), [qx.status, qx.headers.get('content-disposition'), qx.headers.get('x-hermes-count'), antes]);
+check('queda anotada en el historial del pedido', await until(async () => (await get(oQuieta.id)).events.some((e) => e.type === 'guia_quieta'), 30000));
 check('el aviso de guía quieta queda una sola vez', (await get(oQuieta.id)).events.filter((e) => e.type === 'guia_quieta').length === 1);
+platform.set('240099990077', { Numeropreenvio: '240099990077', Estado: 'Reclame en oficina', 'Fecha Despacho': '2026-12-01', 'Fecha Entrega': '', 'Fecha Devolucion': '' });
+check('cuando la guía se mueve, sale sola de «Guías quietas»', await until(async () => !(await enQuietas()), 30000), await enQuietas());
 
 
 // ───────── Importar con cédula y operador ─────────

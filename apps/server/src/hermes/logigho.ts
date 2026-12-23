@@ -374,11 +374,19 @@ export function incidentOf(state: string): string {
 const STUCK_DAYS = Math.max(0.0001, Number(process.env.HERMES_GUIA_QUIETA_DIAS) || 3);
 
 /**
- * La guía lleva días en el mismo estado (en tránsito, en centro de acopio, sin recoger…): el pedido pasa a la bandeja
- * para que alguien llame a la transportadora o al cliente. Una sola vez por estado.
+ * Condición de la bandeja «Guías quietas» (sobre hermes_orders o): lleva días en el mismo estado y no está en oficina, con
+ * novedad ni cerrada, que tienen sus propias bandejas. Se calcula al mirar: cuando la guía se mueve, el pedido sale solo.
+ */
+export const QUIET_SQL = `(o.status IN ('despachado', 'en_reparto') AND o.guide_platform <> '' AND o.office_at IS NULL
+  AND o.guide_platform !~* 'oficina|devoluci|entregad|pagad|novedad|intento de entrega|telemercadeo'
+  AND o.guide_platform_at < now() - interval '1 day' * ${STUCK_DAYS})`;
+
+/**
+ * La guía lleva días en el mismo estado (en tránsito, en centro de acopio, sin recoger…): queda en el historial del pedido,
+ * una sola vez por estado. El equipo la ve en la bandeja «Guías quietas» para reclamarle a la transportadora.
  */
 async function stuckGuide(o: bot.Order, state: string): Promise<void> {
-  if (o.attention || !state) return;
+  if (!state) return;
   const r = await db.query<{ since: Date | null }>(`SELECT guide_platform_at AS since FROM hermes_orders WHERE id = $1`, [o.id]);
   const since = r.rows[0]?.since;
   if (!since) return;
@@ -389,7 +397,6 @@ async function stuckGuide(o: bot.Order, state: string): Promise<void> {
   if (seen.rows.length) return;
   const n = Math.floor(days);
   await bot.logEvent(o, 'guia_quieta', `La guía lleva ${n} días en «${label}» sin moverse`);
-  await bot.setAttention(o, `La guía lleva ${n} días en «${label}» sin moverse: llamar a ${o.carrier || 'la transportadora'} o al cliente`);
 }
 
 /**
