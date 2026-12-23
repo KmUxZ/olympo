@@ -263,7 +263,8 @@ check('a la IA le llega el catálogo con los borradores marcados', matches.some(
 
 // ── Un anuncio que no se encontró se vuelve a buscar solo, pasado un rato ──
 creatives[111].unshift({ id: 'c8', body: 'Bóxers de temporada: combo 12 + 12', title: '', effective_object_story_id: 'P1_122177000007333333' });
-await wait(1500);
+// Más que ATHENA_AD_RETRY_SECONDS (10 s). Con reintentos más seguidos, la lectura automática gastaba a veces los 4 intentos antes de llegar aquí.
+await wait(10_500);
 write(`${PG}_573001000011`, 'sigo esperando', 'tarde1');
 await poll();
 check('el anuncio que no estaba en Meta se vuelve a buscar y queda asignado', await until(async () => (await adOf('tarde1'))?.productId === boxerId), await adOf('tarde1'));
