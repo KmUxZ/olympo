@@ -1003,11 +1003,12 @@ export function hermesRoutes(app: FastifyInstance): void {
       }
       const NAME: Record<string, string> = { novedad: 'novedad-logistica', devolucion: 'devolucion', rectificada: 'devoluciones-rectificadas', modificacion: 'para-modificacion', nuevo_intento: 'nuevo-intento', persona: 'te-toca', cliente: 'esperando-al-cliente', proceso: 'en-curso', cancelado: 'cancelados', cerrado: 'cerrados' };
       const what = NAME[q.stage ?? ''] ?? (q.stage || NAME[q.ball ?? ''] || q.ball || 'todos');
+      const byCarrier = q.carrier && !q.q ? `-${q.carrier.toLowerCase().replace(/[^a-z0-9]+/g, '-')}` : '';
       const today = localParts(tz, new Date());
       const stamp = `${today.year}-${String(today.month).padStart(2, '0')}-${String(today.day).padStart(2, '0')}`;
       return reply
         .header('content-type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
-        .header('content-disposition', `attachment; filename="pedidos-${what}-${stamp}.xlsx"`)
+        .header('content-disposition', `attachment; filename="pedidos-${what}${byCarrier}-${stamp}.xlsx"`)
         .header('x-hermes-count', String(list.length))
         .send(buildXlsx('Pedidos', sheet));
     }
