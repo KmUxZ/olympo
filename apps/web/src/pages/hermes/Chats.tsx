@@ -22,6 +22,8 @@ interface Chat {
   returnReceivedAt: string | null; returnReceivedBy: string;
   /** Bandeja de gestión en la que lo apartó quien lo revisó ('' = ninguna). */
   reviewTag: string; reviewNote: string;
+  /** Desde cuándo la guía no se mueve (null = no está quieta) y en qué estado está en la transportadora. */
+  quietSince: string | null; guidePlatform: string;
   id: string; code: string; customerName: string; phone: string; city: string; status: string; awaiting: string | null;
   attention: boolean; attentionReason: string; botPaused: boolean; ball: 'persona' | 'cliente' | 'proceso' | 'cerrado';
   waitingSince: string | null; unread: boolean; lastBody: string | null; lastDirection: 'in' | 'out' | null; lastSender: string | null; lastAt: string;
@@ -138,6 +140,7 @@ export function HermesChats() {
   const pickStage = (value: string) => { setStage(stage === value ? '' : value); if (stage !== value) setBall(''); setSelected(null); };
 
   const inReturns = !stage && (ball === 'devolucion' || ball === 'rectificada');
+  const inQuiet = !stage && !search.trim() && ball === 'quieta';
   const inReview = !stage && !search.trim() && (ball === 'modificacion' || ball === 'nuevo_intento');
   /** Ya se le pasó la lista a la transportadora: la bandeja queda en cero. */
   async function clearReview() {
@@ -254,6 +257,9 @@ export function HermesChats() {
           <div className="inbox-group">
             <span className="inbox-group-title">Gestión</span>
             <div className="inbox-counts">
+              <button type="button" className={`inbox-count ${counts.quieta ? 'warn' : ''}`} aria-pressed={!stage && ball === 'quieta'} title="Guías que llevan 3 días o más en el mismo estado: para reclamarle a la transportadora. Salen solas cuando la guía se mueve." onClick={() => pickBall('quieta')}>
+                <b>{counts.quieta ?? 0}</b><span>Guías quietas</span>
+              </button>
               {REVIEWS.map(([v, label, hint]) => (
                 <button key={v} type="button" className="inbox-count" aria-pressed={!stage && ball === v} title={hint} onClick={() => pickBall(v)}>
                   <b>{counts[v] ?? 0}</b><span>{label}</span>
@@ -280,6 +286,12 @@ export function HermesChats() {
           <div className="inbox-filters">
             <input aria-label="Buscar conversación" placeholder="Buscar cliente, teléfono, pedido o guía" value={search} onChange={(e) => setSearch(e.target.value)} />
             {search.trim() && <span className="xs muted">Buscando en <strong>todos</strong> los pedidos, sin importar la bandeja ni las fechas. <button type="button" className="link" onClick={() => setSearch('')}>Quitar búsqueda</button></span>}
+            {inQuiet && (
+              <div className="scan-box">
+                <span className="xs"><strong>Guías quietas</strong> · {chats.length ? 'primero las que llevan más días sin moverse. Salen solas cuando la guía avanza.' : 'ninguna'}{carrier ? ` Solo ${carrierLabel}.` : ''}</span>
+                {chats.length > 0 && <div className="actions"><a className="btn sm primary" download href={exportUrl('quieta')}>Descargar Excel</a></div>}
+              </div>
+            )}
             {inReview && (
               <div className="scan-box">
                 <span className="xs"><strong>{REVIEW_LABEL[ball]}</strong> · {chats.length ? `${counts[ball] ?? chats.length} ${(counts[ball] ?? chats.length) === 1 ? 'pedido apartado' : 'pedidos apartados'}` : 'nada apartado'}{from || to ? ' en esos días' : ''}</span>
@@ -326,12 +338,13 @@ export function HermesChats() {
                     <span className="xs muted">{c.code} · {ORDER_STATUS[c.status]?.label}</span>
                     {c.stage && c.stage !== 'devolucion' && <span className={`badge ${STAGE_TONE[c.stage] ?? 'plain'}`} title="Estado de la guía en Hoko">Hoko: {STAGE_LABEL[c.stage]}</span>}
                     {c.returnReceivedAt ? <span className="badge ok" title={`La pistoleó ${c.returnReceivedBy || 'el equipo'}`}>Rectificada · {fmtDateTime(c.returnReceivedAt)}</span> : c.isReturn ? <span className="badge danger">Devolución · no ha llegado</span> : null}
+                    {c.quietSince && <span className="badge warn" title="La guía no cambia de estado en la transportadora">{Math.floor((now - new Date(c.quietSince).getTime()) / 86400_000)} días en «{c.guidePlatform}»</span>}
                     {c.reviewTag && <span className="badge info" title={c.reviewNote || 'Apartado para gestión'}>{REVIEW_LABEL[c.reviewTag] ?? c.reviewTag}</span>}
                     {c.botPaused && <span className="xs" title="Una persona tomó esta conversación">· bot en pausa</span>}
                   </span>
                 </span>
               </button>
-            )) : <Empty>{search ? 'No hay ningún pedido con ese nombre, celular, código o guía. Se buscó en todos los pedidos.' : ball === 'persona' ? 'Nada pendiente: ninguna conversación te espera.' : inReview ? 'Nada apartado aquí. Abre un chat y usa «Mandar a» para apartarlo.' : ball === 'devolucion' && !stage ? 'Ninguna devolución pendiente por llegar' + (from || to ? ' en esos días.' : '.') : ball === 'rectificada' && !stage ? 'Aún no se ha rectificado ninguna devolución. Pistolea la guía del paquete que llegó.' : from || to ? 'No hay conversaciones de pedidos de esos días aquí.' : 'No hay conversaciones aquí.'}</Empty>}
+            )) : <Empty>{search ? 'No hay ningún pedido con ese nombre, celular, código o guía. Se buscó en todos los pedidos.' : ball === 'persona' ? 'Nada pendiente: ninguna conversación te espera.' : inQuiet ? 'Ninguna guía lleva 3 días sin moverse.' : inReview ? 'Nada apartado aquí. Abre un chat y usa «Mandar a» para apartarlo.' : ball === 'devolucion' && !stage ? 'Ninguna devolución pendiente por llegar' + (from || to ? ' en esos días.' : '.') : ball === 'rectificada' && !stage ? 'Aún no se ha rectificado ninguna devolución. Pistolea la guía del paquete que llegó.' : from || to ? 'No hay conversaciones de pedidos de esos días aquí.' : 'No hay conversaciones aquí.'}</Empty>}
           </div>
         </aside>
 
