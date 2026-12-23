@@ -23,15 +23,33 @@ const GROUPS: [string, [string, string, keyof Counts, string][]][] = [
     ['espera', 'Te esperan', 'attention', 'Athena las pasó a una persona o el cliente volvió a escribir: necesitan a alguien del equipo.'],
     ['bot', 'Con Athena', 'bot', 'Las está atendiendo Athena.'],
     ['persona', 'Con una persona', 'persona', 'Las lleva alguien del equipo: Athena no responde ahí.'],
+    ['venta', 'Ventas', 'orders', 'Chats en los que Athena dejó un pedido registrado.'],
     ['cerrada', 'Cerradas', 'closed', 'Conversaciones que el equipo dio por terminadas.'],
     ['', 'Todas', 'total', 'Todas las conversaciones con clientes.'],
   ]],
-  ['Ventas', [['venta', 'Ventas cerradas', 'orders', 'Chats en los que Athena dejó un pedido registrado.']]],
-  ['Práctica y revisión', [
-    ['prueba', 'Pruebas', 'tests', 'Conversaciones de prueba: tú haces de cliente. No le escriben a nadie.'],
-    ['sombra', 'Sombra', 'shadow', 'Chats reales que atiende el equipo: Athena solo prepara lo que respondería, sin enviarlo.'],
-  ]],
 ];
+/** Vistas que se usan poco: van en el menú «Más» para no llenar la pantalla. */
+const EXTRA: [string, string, keyof Counts, string][] = [
+  ['prueba', 'Pruebas', 'tests', 'Conversaciones de prueba: tú haces de cliente. No le escriben a nadie.'],
+  ['sombra', 'Sombra', 'shadow', 'Chats reales que atiende el equipo: Athena solo prepara lo que respondería, sin enviarlo.'],
+];
+
+/** Por qué una conversación espera a una persona, en pocas palabras. El motivo completo queda al pasar el mouse. */
+export function reasonLabel(reason: string): string {
+  const r = (reason ?? '').trim();
+  if (!r) return 'Volvió a escribir';
+  if (/reclam|queja|denunci/i.test(r)) return 'Reclamo';
+  if (/ya compr|pedido (ya )?registrado|tiene (el |un )?pedido|por su pedido|pedido registrado/i.test(r)) return 'Pregunta por su pedido';
+  if (/no (lo )?atiende en esta l[ií]nea|otra l[ií]nea/i.test(r)) return 'Producto de otra línea';
+  if (/hablar con|asesor|una persona|humano/i.test(r)) return 'Pidió una persona';
+  if (/error/i.test(r)) return 'Error, revisar';
+  if (/pregunta|no (lo )?sé|no est[áa]|no tengo|sin (el )?dato|no sabe/i.test(r)) return 'Pregunta que Athena no sabe';
+  return 'Revisar';
+}
+
+/** Conversaciones ya abiertas en este computador: así se distinguen las que nadie ha mirado. No cambia nada en Pancake. */
+const SEEN_KEY = 'athena.bandeja.vistos';
+function readSeen(): Record<string, string> { try { const v = JSON.parse(localStorage.getItem(SEEN_KEY) ?? '{}'); return v && typeof v === 'object' ? v : {}; } catch { return {}; } }
 const STATUS: Record<string, { label: string; tone: string }> = { bot: { label: 'La lleva Athena', tone: 'ok' }, humano: { label: 'La lleva una persona', tone: 'warn' }, cerrada: { label: 'Cerrada', tone: '' } };
 const DRAFT_LABEL: [string, string][] = [['nombre', 'Nombre'], ['productos', 'Productos'], ['total', 'Valor'], ['direccion', 'Dirección'], ['barrio', 'Barrio'], ['ciudad', 'Ciudad'], ['indicaciones', 'Indicaciones']];
 const LINES_KEY = 'athena.bandeja.lineas';
@@ -39,9 +57,22 @@ const initials = (name: string) => name.split(/\s+/).filter(Boolean).slice(0, 2)
 
 export function AthenaChats() {
   const { me } = useAuth();
-  const [view, setView] = useState('');
   // Desde Auditoría se llega con el celular en el enlace: la bandeja abre ya filtrada por ese cliente.
   const [search, setSearch] = useState(() => new URLSearchParams(window.location.search).get('q') ?? '');
+  // Abre en lo que necesita a alguien; si se llega buscando un cliente, en todas.
+  const [view, setView] = useState(() => (search ? '' : 'espera'));
+  const [seen, setSeen] = useState<Record<string, string>>(readSeen);
+  const markSeen = (id: string, at: string) => {
+    setSeen((prev) => {
+      if (prev[id] === at) return prev;
+      const next = { ...prev, [id]: at };
+      // Solo se guardan las últimas 500: suficiente para la bandeja del día.
+      const keys = Object.keys(next);
+      if (keys.length > 500) for (const k of keys.slice(0, keys.length - 500)) delete next[k];
+      try { localStorage.setItem(SEEN_KEY, JSON.stringify(next)); } catch { /* sin almacenamiento */ }
+      return next;
+    });
+  };
   // Las líneas escogidas se recuerdan en este computador: al volver a la bandeja siguen las mismas.
   const [picked, setPicked] = useState<string[]>(() => { try { const v = JSON.parse(localStorage.getItem(LINES_KEY) ?? '[]'); return Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []; } catch { return []; } });
   useEffect(() => { try { localStorage.setItem(LINES_KEY, JSON.stringify(picked)); } catch { /* sin almacenamiento */ } }, [picked]);
@@ -70,6 +101,9 @@ export function AthenaChats() {
   useEffect(() => {
     if (rows.length && !rows.some((r) => r.id === selected)) setSelected(rows[0].id);
   }, [rows, selected]);
+  // La que está abierta cuenta como vista hasta su último mensaje.
+  const open = rows.find((r) => r.id === selected);
+  useEffect(() => { if (open) markSeen(open.id, open.lastMessageAt); }, [open?.id, open?.lastMessageAt]);
 
   /** Pasarle a Athena un chat real de Pancake, por el celular del cliente. */
   async function adoptChat() {
@@ -127,13 +161,25 @@ export function AthenaChats() {
               <span className="inbox-group-title">{title}</span>
               <div className="inbox-counts">
                 {tiles.map(([v, label, key, hint]) => (
-                  <button key={v || 'todas'} type="button" className={`inbox-count ${v === 'espera' && counts?.attention ? 'alert' : ''}`} aria-pressed={view === v} title={hint} onClick={() => { setView(view === v ? '' : v); setSelected(null); }}>
+                  <button key={v || 'todas'} type="button" className={`inbox-count ${v === 'espera' && counts?.attention ? 'alert' : ''}`} aria-pressed={view === v} title={hint} onClick={() => { setView(v); setSelected(null); }}>
                     <b>{counts?.[key] ?? 0}</b><span>{label}</span>
                   </button>
                 ))}
               </div>
             </div>
           ))}
+          <details className="menu inbox-more">
+            <summary className={`inbox-count ${EXTRA.some(([v]) => v === view) ? 'pressed' : ''}`} title="Pruebas y conversaciones en sombra">
+              <b>{EXTRA.find(([v]) => v === view)?.[1] ?? 'Más'}</b><span>{EXTRA.some(([v]) => v === view) ? 'toca para cambiar' : 'pruebas y sombra'}</span>
+            </summary>
+            <div className="menu-panel">
+              {EXTRA.map(([v, label, key, hint]) => (
+                <button key={v} type="button" onClick={(e) => { setView(view === v ? 'espera' : v); setSelected(null); (e.currentTarget.closest('details') as HTMLDetailsElement).open = false; }}>
+                  <strong>{label} · {counts?.[key] ?? 0}</strong><span className="xs muted">{hint}</span>
+                </button>
+              ))}
+            </div>
+          </details>
         </div>
       </div>
       {warnings.map((w) => <div key={w} className="alert danger" role="alert"><strong>Atención.</strong> {w}</div>)}
@@ -157,7 +203,7 @@ export function AthenaChats() {
           </div>
           <div className="inbox-items">
             {!list.data ? <Loading /> : rows.length ? rows.map((c) => (
-              <button key={c.id} className={`inbox-item ${selected === c.id ? 'active' : ''} ${c.attention ? 'unread' : ''}`} onClick={() => setSelected(c.id)}>
+              <button key={c.id} className={`inbox-item ${selected === c.id ? 'active' : ''} ${c.attention && seen[c.id] !== c.lastMessageAt ? 'unread' : ''}`} onClick={() => setSelected(c.id)}>
                 <span className={`chat-avatar ${c.attention ? 'ball-persona' : c.status === 'bot' ? 'ball-proceso' : 'ball-cliente'}`} aria-hidden="true">{initials(c.customerName || c.phone)}</span>
                 <span className="inbox-item-body">
                   <span className="inbox-item-top"><strong>{c.customerName || c.phone}</strong><time>{fmtTime(c.lastMessageAt)}</time></span>
@@ -165,7 +211,9 @@ export function AthenaChats() {
                   <span className="inbox-item-tags">
                     {c.isShadow
                       ? <span className="badge info">La atiende el equipo</span>
-                      : <span className={`badge ${c.attention ? 'danger' : STATUS[c.status].tone}`}>{c.attention ? 'Te espera' : STATUS[c.status].label}</span>}
+                      : c.attention
+                        ? <span className="badge danger" title={c.handoffReason || 'El cliente volvió a escribir'}>{reasonLabel(c.handoffReason)}</span>
+                        : <span className={`badge ${STATUS[c.status].tone}`}>{STATUS[c.status].label}</span>}
                     {c.orderCode && !c.isShadow && <span className="badge ok">Venta{c.saleTotal ? ` · $${Number(c.saleTotal).toLocaleString('es-CO')}` : ''}</span>}
                     {view === 'venta' && <span className="xs muted">{[c.saleProducts, c.saleCity, c.soldAt ? fmtDateTime(c.soldAt) : ''].filter(Boolean).join(' · ')}</span>}
                     {lines.length > 1 && c.lineName && <span className="xs muted">· {c.lineName}</span>}
@@ -218,6 +266,13 @@ function Thread({ id, agent, onChanged }: { id: string; agent: string; onChanged
   if (!detail.data) return <div className="inbox-empty">{detail.error ? <ErrorNote error={detail.error} /> : <Loading />}</div>;
   const { conversation: c, messages } = detail.data;
   const draft = DRAFT_LABEL.filter(([k]) => c.draft[k] !== undefined && c.draft[k] !== '');
+  // Lo esencial del chat de un vistazo: qué quiere, cuánto vale, a dónde va y si ya hay pedido.
+  const summary: [string, string][] = [
+    ['Quiere', String(c.draft.productos ?? '')],
+    ['Valor', c.draft.total ? `$${Number(c.draft.total).toLocaleString('es-CO')}` : ''],
+    ['Ciudad', String(c.draft.ciudad ?? '')],
+    ['Pedido', c.orderCode && c.orderCode !== 'PRUEBA' ? c.orderCode : ''],
+  ].filter(([, v]) => v) as [string, string][];
 
   const agentName = [...messages].reverse().find((m) => m.role === 'athena')?.sender || 'Athena';
   return (
@@ -232,18 +287,39 @@ function Thread({ id, agent, onChanged }: { id: string; agent: string; onChanged
             {c.isShadow ? <Badge tone="info">Solo lectura</Badge> : <Badge tone={STATUS[c.status].tone}>{STATUS[c.status].label}{c.takenBy ? ` · ${c.takenBy}` : ''}</Badge>}
             {!c.isShadow && c.status === 'bot' && <button className="btn sm" disabled={busy} onClick={() => void run(() => api('POST', `/api/athena/conversations/${id}/takeover`, { human: true }))} title="Athena dejará de responder aquí hasta que se la devuelvas">Tomar la conversación</button>}
             {!c.isShadow && c.status === 'humano' && <button className="btn sm primary" disabled={busy} onClick={() => void run(() => api('POST', `/api/athena/conversations/${id}/takeover`, { human: false }))} title="Athena volverá a responder en esta conversación">Devolver a Athena</button>}
-            {!c.isShadow && c.status !== 'cerrada' && <button className="btn sm" disabled={busy} onClick={() => void run(() => api('POST', `/api/athena/conversations/${id}/close`))}>Cerrar</button>}
+            {!c.isShadow && c.status !== 'cerrada' && (
+              <details className="menu">
+                <summary className="btn sm ghost">Más acciones ▾</summary>
+                <div className="menu-panel" onClick={(e) => { const d = (e.currentTarget.closest('details') as HTMLDetailsElement); if ((e.target as HTMLElement).closest('button')) d.open = false; }}>
+                  {c.status === 'bot' && <button type="button" disabled={busy} onClick={() => { if (window.confirm('Athena va a registrar la venta ahora con los datos que ya tiene y a confirmársela al cliente. ¿Seguimos?')) void run(() => api('POST', `/api/athena/conversations/${id}/instruct`, { text: 'Registra la venta ya con los datos que tienes, con envío a domicilio a la dirección que dio, y mándale al cliente el resumen como confirmación. No le hagas más preguntas salvo que falte un dato indispensable.' })); }}>
+                    <strong>Registrar la venta ya</strong><span className="xs muted">Athena la registra con los datos que tiene y le confirma al cliente.</span>
+                  </button>}
+                  {c.status === 'bot' && <button type="button" disabled={busy} onClick={() => { const t = window.prompt('¿Qué debe hacer Athena en este chat? (El cliente no ve esta indicación.)'); if (t?.trim()) void run(() => api('POST', `/api/athena/conversations/${id}/instruct`, { text: t.trim() })); }}>
+                    <strong>Darle una indicación a Athena</strong><span className="xs muted">Le dices qué hacer en este chat; el cliente no lo ve.</span>
+                  </button>}
+                  <button type="button" disabled={busy} onClick={() => void run(() => api('POST', `/api/athena/conversations/${id}/close`))}>
+                    <strong>Cerrar la conversación</strong><span className="xs muted">La da por terminada y sale de las bandejas activas.</span>
+                  </button>
+                </div>
+              </details>
+            )}
           </div>
         </header>
 
-        {c.attention && <div className="thread-alert" role="status"><Icon name="alert" size={16} /> <span><strong>Te espera.</strong> {c.handoffReason}</span></div>}
+        {!c.isTest && summary.length > 0 && (
+          <div className="thread-summary">
+            {summary.map(([label, value]) => <span key={label}><small>{label}</small><b>{value}</b></span>)}
+          </div>
+        )}
+
+        {c.attention && <div className="thread-alert" role="status"><Icon name="alert" size={16} /> <span><strong>{reasonLabel(c.handoffReason)}.</strong> {c.handoffReason || 'El cliente volvió a escribir.'}</span></div>}
         {c.isShadow && <div className="thread-note">Esta conversación la atiende el equipo en Pancake. Los mensajes con borde punteado son lo que {agentName} <strong>habría respondido</strong>: no se le enviaron al cliente.</div>}
         {c.status === 'humano' && !c.attention && <div className="thread-note">La lleva una persona: Athena no responde aquí hasta que se la devuelvas.</div>}
         <ErrorNote error={error} />
 
         <div className="chat thread-scroll" ref={scroller} aria-live="polite">
           {messages.map((m) => m.role === 'sistema' ? (
-            <div key={m.id} className="stream-event"><span>{m.body}</span><time>{fmtTime(m.createdAt)}</time></div>
+            <div key={m.id} className="stream-event quiet" title="Nota interna: el cliente no la ve"><span>{m.body}</span><time>{fmtTime(m.createdAt)}</time></div>
           ) : (
             <div key={m.id} className={`bubble ${m.role === 'cliente' ? 'in' : 'out'} ${m.role === 'persona' ? 'human' : ''}`} style={c.isShadow && m.role === 'athena' ? { outline: '2px dashed var(--color-border-strong, #94a3b8)', outlineOffset: 2, opacity: 0.92 } : undefined}>
               <div className="bubble-meta">
@@ -269,13 +345,6 @@ function Thread({ id, agent, onChanged }: { id: string; agent: string; onChanged
           <textarea aria-label="Escribir al cliente" value={text} onChange={(e) => setText(e.target.value)} placeholder={`Escribe como ${agent.split(' ')[0]}. Al enviar tomas la conversación y Athena deja de responder aquí.`} maxLength={1500} rows={2} />
           <button className="btn primary" disabled={busy || !text.trim()}>Enviar</button>
         </form>}
-        {!c.isShadow && c.status === 'bot' && (
-          <div className="actions" style={{ padding: '6px 12px', gap: 6, flexWrap: 'wrap' }}>
-            <span className="xs muted">Indicarle a Athena:</span>
-            <button type="button" className="btn sm" disabled={busy} title="Athena registra la venta ahora con los datos que ya tiene, a domicilio, y le confirma al cliente. No espera a que el cliente vuelva a escribir." onClick={() => { if (window.confirm('Athena va a registrar la venta ahora con los datos que ya tiene y a confirmársela al cliente. ¿Seguimos?')) void run(() => api('POST', `/api/athena/conversations/${id}/instruct`, { text: 'Registra la venta ya con los datos que tienes, con envío a domicilio a la dirección que dio, y mándale al cliente el resumen como confirmación. No le hagas más preguntas salvo que falte un dato indispensable.' })); }}>Registrar la venta ya</button>
-            <button type="button" className="btn sm ghost" disabled={busy} title="Escríbele a Athena qué hacer en este chat." onClick={() => { const t = window.prompt('¿Qué debe hacer Athena en este chat? (El cliente no ve esta indicación.)'); if (t?.trim()) void run(() => api('POST', `/api/athena/conversations/${id}/instruct`, { text: t.trim() })); }}>Otra indicación…</button>
-          </div>
-        )}
         {c.isTest && (
           <div className="sim">
             <strong className="xs">Prueba · escribe lo que diría el cliente</strong>

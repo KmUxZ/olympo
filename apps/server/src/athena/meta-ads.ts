@@ -26,8 +26,64 @@ export class MetaError extends Error {
 
 interface Page<T> { data?: T[]; paging?: { cursors?: { after?: string }; next?: string }; error?: { message?: string; code?: number; type?: string } }
 
+// ───────── Semáforo de Meta ─────────
+// Meta limita las consultas por cuenta publicitaria y avisa en cada respuesta qué tan cerca está del tope y cuántos
+// minutos hay que esperar. En vez de insistir hasta que bloquee, cada cuenta se frena sola el tiempo que Meta pide;
+// las demás cuentas siguen leyéndose. «*» es el permiso entero (cuando Meta frena todo, o no dice qué cuenta).
+const paused = new Map<string, number>();
+/** Desde qué porcentaje de uso se frena una cuenta antes de que Meta la bloquee. */
+const SLOW_AT = Number(process.env.META_SLOW_AT_PCT ?? 85);
+const tokenKey = (token: string) => token.slice(-10);
+const accountOf = (path: string) => /\/act_(\d+)/.exec(path)?.[1] ?? '';
+
+/** Frena una cuenta (o el permiso entero) unos minutos. */
+function pauseFor(token: string, account: string, minutes: number): void {
+  const key = `${tokenKey(token)}|${account || '*'}`;
+  const until = Date.now() + Math.max(1, Math.min(minutes, 24 * 60)) * 60_000;
+  if ((paused.get(key) ?? 0) < until) paused.set(key, until);
+}
+/** Minutos que faltan para que Meta deje consultar esa cuenta otra vez (0 si ya se puede). */
+export function pausedMinutes(token: string, account: string): number {
+  const now = Date.now();
+  const until = Math.max(paused.get(`${tokenKey(token)}|*`) ?? 0, account ? paused.get(`${tokenKey(token)}|${account}`) ?? 0 : 0);
+  return until > now ? Math.ceil((until - now) / 60_000) : 0;
+}
+/** Para las pruebas: olvida todas las pausas. */
+export function clearPauses(): void { paused.clear(); }
+
+/** Lee el uso que Meta reporta en las cabeceras y frena las cuentas que van llegando al tope. */
+export function readUsage(token: string, path: string, headers: Headers): void {
+  const pct = (o: Record<string, unknown>) => Math.max(0, ...['call_count', 'total_cputime', 'total_time', 'acc_id_util_pct'].map((k) => Number(o[k]) || 0));
+  try {
+    const buc = headers.get('x-business-use-case-usage');
+    if (buc) {
+      for (const [acc, list] of Object.entries(JSON.parse(buc) as Record<string, Record<string, unknown>[]>)) {
+        for (const u of list ?? []) {
+          const wait = Number(u.estimated_time_to_regain_access) || 0;
+          if (wait > 0) pauseFor(token, acc.replace(/^act_/, ''), wait);
+          else if (pct(u) >= SLOW_AT) pauseFor(token, acc.replace(/^act_/, ''), 5);
+        }
+      }
+    }
+    const acc = headers.get('x-ad-account-usage');
+    if (acc) {
+      const u = JSON.parse(acc) as Record<string, unknown>;
+      const account = accountOf(path);
+      if (account && pct(u) >= SLOW_AT) pauseFor(token, account, Math.max(5, Math.ceil((Number(u.reset_time_duration) || 300) / 60)));
+    }
+    const app = headers.get('x-app-usage');
+    if (app && pct(JSON.parse(app) as Record<string, unknown>) >= SLOW_AT) pauseFor(token, '', 10);
+  } catch {
+    // Una cabecera que no se entiende no detiene la consulta.
+  }
+}
+
 /** Una consulta a la API de Meta. El permiso va en la cabecera, nunca en la dirección. */
 async function graph<T>(token: string, path: string, params: Record<string, string> = {}): Promise<T> {
+  // Si Meta pidió esperar con esta cuenta, ni se le pregunta: se reintenta cuando pase la pausa.
+  const account = accountOf(path);
+  const wait = pausedMinutes(token, account);
+  if (wait) throw new MetaError(`Meta pidió esperar un poco por exceso de consultas; se reintenta solo en unos ${wait} min.`, 'red');
   const url = new URL(graphUrl() + path);
   for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
   let res: Response | undefined;
@@ -40,6 +96,7 @@ async function graph<T>(token: string, path: string, params: Record<string, stri
       await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
     }
   }
+  readUsage(token, path, res.headers);
   const json = (await res.json().catch(() => ({}))) as T & { error?: { message?: string; code?: number; type?: string; error_subcode?: number } };
   if (json.error || !res.ok) {
     const e = json.error ?? {};
@@ -48,7 +105,12 @@ async function graph<T>(token: string, path: string, params: Record<string, stri
     // 10/200/294: el permiso sirve, pero le falta ads_read o el acceso a las cuentas.
     // Límite de consultas (4, 17, 32, 613, 80000-80014): el permiso está bien, Meta solo pide esperar. Viene marcado
     // como OAuthException, pero no es un permiso vencido: no se desconecta, se reintenta en la próxima vuelta.
-    if (isRateLimit(e)) throw new MetaError(`Meta pidió esperar un poco por exceso de consultas; se reintenta solo${said}.`, 'red');
+    if (isRateLimit(e)) {
+      // Si Meta no dijo cuánto esperar en la cabecera, se frena 15 minutos esa cuenta (o el permiso, si no se sabe cuál).
+      const pause = Number(process.env.META_RATE_PAUSE_MINUTES ?? 15);
+      if (pause > 0 && !pausedMinutes(token, account)) pauseFor(token, account, pause);
+      throw new MetaError(`Meta pidió esperar un poco por exceso de consultas; se reintenta solo${said}.`, 'red');
+    }
     if (e.code === 10 || e.code === 200 || e.code === 294) throw new MetaError(`Al permiso le falta «ads_read» o el acceso a tus cuentas publicitarias: vuelve a generarlo marcando ads_read y todas las cuentas${said}.`, 'permiso');
     if (e.code === 190 || e.code === 102 || e.type === 'OAuthException' || res.status === 401) throw new MetaError(`Meta no aceptó el permiso: puede que haya vencido o que lo quitaran. Vuelve a conectarlo${said}.`, 'permiso');
     throw new MetaError(`Meta respondió con un error${e.message ? `: ${e.message.slice(0, 160)}` : ''}.`, 'meta');
@@ -209,6 +271,11 @@ async function namePages(companyId: string, token: string): Promise<{ left: numb
 }
 
 const syncing = new Map<string, Promise<number>>();
+/** Cuándo se leyeron por última vez los nombres de las páginas de cada empresa. */
+const pagesReadAt = new Map<string, number>();
+/** Cuándo fue la última lectura rápida de cada empresa: no se repite más de una vez cada pocos minutos. */
+const quickAt = new Map<string, number>();
+const QUICK_EVERY_MS = Number(process.env.META_QUICK_EVERY_SECONDS ?? 600) * 1000;
 /**
  * Trae los anuncios de todas las cuentas. `quick`: solo los más recientes de cada cuenta (para un anuncio que acaba de salir).
  * Devuelve cuántos anuncios nuevos se guardaron.
@@ -233,11 +300,22 @@ export function syncCreatives(companyId: string, quick = false): Promise<number>
         try { await graph(token, `/act_${ids[0]}/adcreatives`, { fields: 'id,instagram_permalink_url', limit: '1' }); } catch { fields = CREATIVE_FIELDS; }
       }
       let pagesWhy = '';
+      let held = 0;
+      // Los nombres de las páginas de cada cuenta casi no cambian: se leen en la primera lectura y luego una vez al día.
+      const wantPages = !quick && (first || Date.now() - (pagesReadAt.get(companyId) ?? 0) > 24 * 3600_000);
       const queue = [...ids];
       const worker = async () => {
         for (let id = queue.shift(); id; id = queue.shift()) {
+          // Una cuenta que Meta frenó se salta: las demás se leen igual y esa se lee en la próxima vuelta.
+          if (pausedMinutes(token, id)) { held++; continue; }
           // Los más recientes salen primero: en una lectura normal se para al llegar a los que ya se conocían.
-          const list = await every<Creative>(token, `/act_${id}/adcreatives`, { fields, limit: '100' }, quick ? 1 : first ? 40 : 10, (batch) => !first && batch.every((c) => known.has(c.id)));
+          let list: Creative[];
+          try {
+            list = await every<Creative>(token, `/act_${id}/adcreatives`, { fields, limit: '100' }, quick ? 1 : first ? 40 : 10, (batch) => !first && batch.every((c) => known.has(c.id)));
+          } catch (err) {
+            if (err instanceof MetaError && err.kind === 'red') { held++; continue; }
+            throw err;
+          }
           for (const c of list) {
             const story = c.effective_object_story_id || c.object_story_id || '';
             const [pageId, storyId] = story.includes('_') ? [story.slice(0, story.indexOf('_')), story.slice(story.indexOf('_') + 1)] : [c.object_story_spec?.page_id ?? '', story];
@@ -252,18 +330,22 @@ export function syncCreatives(companyId: string, quick = false): Promise<number>
               [companyId, c.id, id, pageId || (c.object_story_spec?.page_id ?? ''), storyId, textOf(c).slice(0, 4000), titleOf(c).slice(0, 300), videos, ig],
             );
           }
-          if (quick) continue;
+          if (!wantPages) continue;
           // El nombre de cada página que publica en esa cuenta.
           const pages = await every<{ id?: string; name?: string }>(token, `/act_${id}/promote_pages`, { fields: 'id,name', limit: '100' }, 3).catch((err) => { pagesWhy = (err as Error).message.slice(0, 140); return []; });
           for (const p of pages) if (p.id) await db.query(`INSERT INTO athena_meta_pages (company_id, page_id, name) VALUES ($1, $2, $3) ON CONFLICT (company_id, page_id) DO UPDATE SET name = $3`, [companyId, p.id, (p.name ?? '').slice(0, 120)]);
         }
       };
-      await Promise.all(Array.from({ length: Math.min(4, ids.length) }, worker));
+      // Una cuenta a la vez: varias consultas seguidas en paralelo son justo lo que hace que Meta frene.
+      await worker();
+      if (wantPages && !held) pagesReadAt.set(companyId, Date.now());
       // Las páginas que la lista de cada cuenta no trajo se le preguntan a Meta por su número.
       const unnamed = quick ? { left: 0, why: '' } : await namePages(companyId, token);
-      await db.query(`UPDATE athena_meta SET accounts = $2${quick ? '' : ', synced_at = now()'} WHERE company_id = $1`, [companyId, ids.length]);
+      // Si alguna cuenta quedó frenada, la lectura no cuenta como completa: la próxima vuelta la vuelve a intentar.
+      await db.query(`UPDATE athena_meta SET accounts = $2${quick || held ? '' : ', synced_at = now()'} WHERE company_id = $1`, [companyId, ids.length]);
       const extra = [
         fields === CREATIVE_FIELDS ? 'Meta no entregó el enlace de Instagram de los anuncios.' : '',
+        held ? `${held} cuenta(s) en pausa porque Meta pidió esperar; se leen solas en la próxima vuelta.` : '',
         unnamed.left ? `${unnamed.left} página(s) sin nombre${unnamed.why || pagesWhy ? ` (${unnamed.why || pagesWhy})` : ''}.` : '',
       ].filter(Boolean).join(' ');
       await noteResult(companyId, null, quick ? undefined : `Anuncios leídos: ${known.size.toLocaleString('es-CO')} en ${ids.length} cuenta(s).${extra ? ` ${extra}` : ''}`);
@@ -409,9 +491,14 @@ async function readAd(companyId: string, link: string): Promise<Found> {
   const find = (s: { pageId: string; storyId: string }) => (ig ? lookupIg(companyId, ig) : lookup(companyId, s));
   let found = await find(story);
   if (!found) {
-    // Puede ser un anuncio que salió hace poco: se traen los más recientes y se busca otra vez.
-    await syncCreatives(companyId, true);
-    found = await find(story);
+    // Puede ser un anuncio que salió hace poco: se traen los más recientes y se busca otra vez. Como mucho una vez cada
+    // pocos minutos por empresa: cada lectura rápida pregunta en todas las cuentas, y repetirla por cada chat es lo que
+    // hace que Meta frene.
+    if (Date.now() - (quickAt.get(companyId) ?? 0) >= QUICK_EVERY_MS) {
+      quickAt.set(companyId, Date.now());
+      await syncCreatives(companyId, true).catch(() => 0);
+      found = await find(story);
+    }
   }
   if (!found && !ig) {
     const asked = await askMeta(companyId, link, story).catch(() => null);

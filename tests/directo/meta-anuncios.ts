@@ -51,5 +51,25 @@ check('«demasiadas consultas a la cuenta» (80004, viene como OAuthException) e
 check('los otros límites de Meta también', [4, 17, 32, 613, 80000, 80014].every((code) => isRateLimit({ code })) && isRateLimit({ code: 1, error_subcode: 2446079 }));
 check('un permiso vencido o sin ads_read no es límite', !isRateLimit({ code: 190, message: 'Error validating access token' }) && !isRateLimit({ code: 10 }) && !isRateLimit({ code: 200 }));
 
+// ── Semáforo de Meta: cada cuenta se frena sola el tiempo que Meta pide ──
+{
+  const { readUsage, pausedMinutes, clearPauses } = await import('../../apps/server/src/athena/meta-ads.ts');
+  const tok = 'token-de-prueba-1234567890';
+  clearPauses();
+  readUsage(tok, '/act_111/adcreatives', new Headers({ 'x-business-use-case-usage': JSON.stringify({ '111': [{ type: 'ads_management', call_count: 100, total_cputime: 20, total_time: 30, estimated_time_to_regain_access: 12 }] }) }));
+  check('si Meta dice «espera 12 min», esa cuenta queda frenada 12 min', pausedMinutes(tok, '111') === 12, pausedMinutes(tok, '111'));
+  check('las otras cuentas siguen libres', pausedMinutes(tok, '222') === 0);
+  readUsage(tok, '/act_222/adcreatives', new Headers({ 'x-business-use-case-usage': JSON.stringify({ '222': [{ type: 'ads_management', call_count: 90, total_cputime: 10, total_time: 10, estimated_time_to_regain_access: 0 }] }) }));
+  check('al 90 % de uso se frena antes del bloqueo (5 min)', pausedMinutes(tok, '222') === 5, pausedMinutes(tok, '222'));
+  readUsage(tok, '/act_333/adcreatives', new Headers({ 'x-business-use-case-usage': JSON.stringify({ '333': [{ type: 'ads_management', call_count: 30, total_cputime: 5, total_time: 5, estimated_time_to_regain_access: 0 }] }) }));
+  check('con poco uso no se frena', pausedMinutes(tok, '333') === 0);
+  readUsage(tok, '/act_444/adcreatives', new Headers({ 'x-business-use-case-usage': 'no es json' }));
+  check('una cabecera rara no rompe nada', pausedMinutes(tok, '444') === 0);
+  check('la pausa es por permiso: otro token no queda frenado', pausedMinutes('otro-token-abcdefghij', '111') === 0);
+  readUsage(tok, '/me/adaccounts', new Headers({ 'x-app-usage': JSON.stringify({ call_count: 95, total_cputime: 1, total_time: 1 }) }));
+  check('si la app entera va al tope, se frena todo el permiso', pausedMinutes(tok, '333') === 10, pausedMinutes(tok, '333'));
+  clearPauses();
+}
+
 console.log(f ? `\n${f} FALLARON` : '\nTODO OK');
 process.exit(f ? 1 : 0);
