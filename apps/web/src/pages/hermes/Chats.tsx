@@ -119,6 +119,15 @@ export function HermesChats() {
   }, [ball, stage, carrier, search, from, to]);
   const list = useApi<{ chats: Chat[]; counts: Record<string, number>; stages: Record<string, number>; carriers?: { value: string; label: string; n: number }[] }>(path, 8000);
   const carriers = list.data?.carriers ?? [];
+  const carrierLabel = carrier ? carriers.find((c) => c.value === carrier)?.label ?? carrier : '';
+  // Los Excel bajan lo mismo que se está viendo: con las fechas y la transportadora escogidas.
+  const exportUrl = (tray: string) => {
+    const q = new URLSearchParams({ ball: tray, format: 'xlsx' });
+    if (carrier) q.set('carrier', carrier);
+    if (from) q.set('from', from);
+    if (to) q.set('to', to);
+    return `/api/hermes/chats?${q}`;
+  };
   const now = useNow(5000);
   const chats = list.data?.chats ?? [];
   const counts = list.data?.counts ?? {};
@@ -132,7 +141,7 @@ export function HermesChats() {
   const inReview = !stage && !search.trim() && (ball === 'modificacion' || ball === 'nuevo_intento');
   /** Ya se le pasó la lista a la transportadora: la bandeja queda en cero. */
   async function clearReview() {
-    if (!window.confirm(`¿Vaciar la bandeja «${REVIEW_LABEL[ball]}»? Los pedidos no se borran: solo salen de esta bandeja. Descarga primero el Excel si lo necesitas.`)) return;
+    if (!window.confirm(`¿Vaciar la bandeja «${REVIEW_LABEL[ball]}»? Los pedidos no se borran: solo salen de esta bandeja.${carrier || from || to ? ' OJO: se vacía completa, con todas las transportadoras y fechas, no solo lo que estás filtrando.' : ''} Descarga primero el Excel si lo necesitas.`)) return;
     await api('POST', '/api/hermes/review/clear', { tag: ball }).catch(() => undefined);
     setSelected(null);
     await list.reload();
@@ -185,13 +194,13 @@ export function HermesChats() {
           <Freshness updatedAt={list.updatedAt} error={list.error} staleAfterMs={30_000} />
           <a
             className={`btn-download${counts.novedad ? '' : ' empty'}`}
-            href={counts.novedad ? `/api/hermes/chats?ball=novedad&format=xlsx${from ? `&from=${from}` : ''}${to ? `&to=${to}` : ''}` : undefined}
+            href={counts.novedad ? exportUrl('novedad') : undefined}
             download
             aria-disabled={!counts.novedad}
-            title={counts.novedad ? `Baja en Excel los pedidos con novedad${from || to ? ' de los días escogidos' : ''}: guía, cliente, teléfono, dirección, ciudad, transportadora, motivo y total.` : 'No hay pedidos con novedad ahora mismo.'}
+            title={counts.novedad ? `Baja en Excel los pedidos con novedad${carrier ? ` de ${carrierLabel}` : ''}${from || to ? ' de los días escogidos' : ''}: guía, cliente, teléfono, dirección, ciudad, transportadora, motivo y total.` : 'No hay pedidos con novedad ahora mismo.'}
           >
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 3v12" /><path d="m7 10 5 5 5-5" /><path d="M5 21h14" /></svg>
-            <span className="btn-download-text"><strong>Descargar novedades</strong><small>Excel{from || to ? ' · días escogidos' : ''}</small></span>
+            <span className="btn-download-text"><strong>Descargar novedades</strong><small>Excel{carrier ? ` · ${carrierLabel}` : ''}{from || to ? ' · días escogidos' : ''}</small></span>
             <em>{counts.novedad ?? 0}</em>
           </a>
         </div>
@@ -276,7 +285,7 @@ export function HermesChats() {
                 <span className="xs"><strong>{REVIEW_LABEL[ball]}</strong> · {chats.length ? `${counts[ball] ?? chats.length} ${(counts[ball] ?? chats.length) === 1 ? 'pedido apartado' : 'pedidos apartados'}` : 'nada apartado'}{from || to ? ' en esos días' : ''}</span>
                 {chats.length > 0 && (
                   <div className="actions">
-                    <a className="btn sm primary" download href={`/api/hermes/chats?ball=${ball}&format=xlsx${from ? `&from=${from}` : ''}${to ? `&to=${to}` : ''}`}>Descargar Excel</a>
+                    <a className="btn sm primary" download href={exportUrl(ball)}>Descargar Excel</a>
                     <button type="button" className="btn sm" onClick={() => void clearReview()} title="Cuando ya le pasaste la lista a la transportadora">Vaciar bandeja</button>
                   </div>
                 )}
