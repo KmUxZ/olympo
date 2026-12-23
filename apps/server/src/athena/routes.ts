@@ -14,7 +14,9 @@ import * as shadow from './shadow.ts';
 import { healthOf, speedOf } from './health.ts';
 import * as alerts from './alerts.ts';
 import * as followups from './followups.ts';
+import * as grading from './grading.ts';
 import * as learning from './learning.ts';
+import { badHabit } from './lesson-filter.ts';
 import { auditSales, reviewSale, searchFormSales } from './audit.ts';
 import * as pancake from '../hermes/pancake.ts';
 import { assignAd } from './ads.ts';
@@ -869,27 +871,45 @@ export function athenaRoutes(app: FastifyInstance): void {
     const [lessons, lines] = await Promise.all([
       db.query(
         `SELECT s.id, s.line_id AS "lineId", (SELECT l.name FROM athena_lines l WHERE l.id = s.line_id) AS "lineName", s.situation, s.lesson, s.example, s.status,
-                s.decided_by AS "decidedBy", s.decided_at AS "decidedAt", s.created_at AS "createdAt"
-           FROM athena_lessons s WHERE s.company_id = $1 ORDER BY (s.status = 'propuesta') DESC, s.created_at DESC LIMIT 300`,
+                s.decided_by AS "decidedBy", s.decided_at AS "decidedAt", s.created_at AS "createdAt", s.needs_evidence AS "needsEvidence", s.filter_reason AS "filterReason",
+                (SELECT count(*)::int FROM athena_lesson_evidence e WHERE e.lesson_id = s.id) AS "seenIn",
+                (SELECT coalesce(jsonb_agg(DISTINCT e.seller) FILTER (WHERE e.seller <> ''), '[]'::jsonb) FROM athena_lesson_evidence e WHERE e.lesson_id = s.id) AS sellers
+           FROM athena_lessons s WHERE s.company_id = $1 ORDER BY array_position(ARRAY['propuesta', 'aprobada', 'observacion', 'descartada'], s.status), s.created_at DESC LIMIT 400`,
         [req.ctx.companyId],
       ),
       db.query(
-        `SELECT l.id, l.name, l.learn_at AS "learnAt", l.learn_status AS "learnStatus",
+        `SELECT l.id, l.name, l.learn_at AS "learnAt", l.learn_status AS "learnStatus", l.grade_at AS "gradeAt", l.grade_status AS "gradeStatus", l.shadow_enabled AND NOT l.live_enabled AS "inShadow",
                 (SELECT count(*)::int FROM athena_conversations c WHERE c.line_id = l.id AND NOT c.is_test AND c.learned_at IS NOT NULL) AS studied
            FROM athena_lines l WHERE l.company_id = $1 ORDER BY l.created_at`,
         [req.ctx.companyId],
       ),
     ]);
-    return { lessons: lessons.rows, lines: lines.rows, aiReady: aiReady() };
+    // Una aprobada antes de que existiera el filtro puede traer una maña: se avisa para que la quiten o la corrijan.
+    const checked = lessons.rows.map((l) => ({ ...l, warning: l.status === 'aprobada' ? badHabit(l.lesson) : '' }));
+    return { lessons: checked, lines: lines.rows, aiReady: aiReady(), minChats: learning.MIN_CHATS };
   });
   app.post('/api/athena/lessons/study', guard('admin'), async (req) => {
     const b = parse(z.object({ lineId: z.uuid() }), req.body);
     if (!(await db.query(`SELECT 1 FROM athena_lines WHERE id = $1 AND company_id = $2`, [b.lineId, req.ctx.companyId])).rows.length) throw badRequest('Esa línea ya no existe.', 'linea_no_existe');
     return learning.studyLine(req.ctx.companyId, b.lineId);
   });
+  // ── Nota en sombra: qué tan bien habría respondido Athena frente al vendedor. ──
+  app.get('/api/athena/grades', guard('admin', 'supervisor'), async (req) => {
+    const { line } = parse(z.object({ line: z.uuid().optional() }), req.query);
+    return grading.gradesOf(req.ctx.companyId, line ?? null);
+  });
+  app.post('/api/athena/grades/run', guard('admin'), async (req) => {
+    const b = parse(z.object({ lineId: z.uuid() }), req.body);
+    if (!(await db.query(`SELECT 1 FROM athena_lines WHERE id = $1 AND company_id = $2`, [b.lineId, req.ctx.companyId])).rows.length) throw badRequest('Esa línea ya no existe.', 'linea_no_existe');
+    return grading.gradeLine(req.ctx.companyId, b.lineId);
+  });
   app.put('/api/athena/lessons/:id', guard('admin'), async (req) => {
     const { id } = parse(idParam, req.params);
     const b = parse(z.object({ status: z.enum(['propuesta', 'aprobada', 'descartada']), situation: z.string().trim().max(200).optional(), lesson: z.string().trim().min(15).max(500).optional() }), req.body);
+    if (b.status !== 'descartada') {
+      const why = await learning.cannotApprove(req.ctx.companyId, id, b.lesson);
+      if (why) throw badRequest(why, 'leccion_no_apta');
+    }
     const { rows } = await db.query<{ lesson: string }>(
       `UPDATE athena_lessons SET status = $3, situation = coalesce($4, situation), lesson = coalesce($5, lesson),
               decided_by = CASE WHEN $3 = 'propuesta' THEN '' ELSE $6 END, decided_at = CASE WHEN $3 = 'propuesta' THEN NULL ELSE now() END

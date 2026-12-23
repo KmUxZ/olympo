@@ -23,7 +23,7 @@ export const usageMeta = (usage: { input: number; output: number; cached: number
  * Anota una consulta a la IA que no queda en un mensaje del chat (el producto de un anuncio, una respuesta que falló,
  * un turno sin respuesta), para que cuente en el gasto del día. Nunca lanza: anotar el gasto no puede tumbar una respuesta.
  */
-export async function recordSpend(companyId: string, kind: 'anuncio' | 'fallida' | 'sin_respuesta', model: string, usage: { input: number; output: number; cached: number; write?: number } | undefined): Promise<void> {
+export async function recordSpend(companyId: string, kind: 'anuncio' | 'fallida' | 'sin_respuesta' | 'nota', model: string, usage: { input: number; output: number; cached: number; write?: number } | undefined): Promise<void> {
   if (!usage || !(usage.input || usage.output || usage.cached || usage.write)) return;
   try {
     await db.query(`INSERT INTO athena_ai_spend (company_id, kind, model, cost, usage) VALUES ($1, $2, $3, $4, $5::jsonb)`, [companyId, kind, model, costUsd(model, usage), JSON.stringify(usage)]);
