@@ -6,7 +6,7 @@ export type Row = Record<string, string>;
 // Nombres de columna aceptados (sin tildes ni mayúsculas) → campo del pedido.
 // Los campos que empiezan por «_» son de apoyo: se usan para armar los demás y no se envían al servidor.
 export const COLUMNS: Record<string, string[]> = {
-  customerName: ['nombre', 'cliente', 'nombre cliente', 'nombre del cliente', 'destinatario'],
+  customerName: ['nombre', 'nombre completo', 'cliente', 'nombre cliente', 'nombre del cliente', 'destinatario'],
   phone: ['telefono', 'celular', 'whatsapp', 'tel', 'numero', 'movil', 'celular whatsapp', 'celular (whatsapp)', 'whatsapp celular', 'telefono whatsapp', 'numero whatsapp', 'numero de whatsapp', 'telefono celular', 'celular cliente', 'telefono cliente'],
   address: ['direccion', 'direccion completa', 'domicilio', 'direccion de entrega'],
   neighborhood: ['barrio'],
@@ -14,18 +14,26 @@ export const COLUMNS: Record<string, string[]> = {
   products: ['productos', 'producto', 'pedido', 'articulos', 'descripcion', 'dice contener'],
   total: ['valor', 'total', 'valor total', 'valor a cobrar', 'recaudo', 'total a cobrar'],
   payment: ['pago', 'forma de pago', 'metodo de pago'],
-  notes: ['indicaciones', 'notas', 'observaciones', 'informacion adicional', 'informacion adicional (opcional)'],
+  notes: ['indicaciones', 'notas', 'informacion adicional', 'informacion adicional (opcional)'],
   seller: ['vendedora', 'vendedor', 'asesora', 'asesor'],
   externalRef: ['referencia', 'ref', 'id', 'numero de pedido'],
   document: ['cedula', 'documento', 'identificacion', 'identificacion (opcional)', 'numero de documento', 'cc', 'cedula del cliente'],
   operator: ['operador', 'operador logistico', 'plataforma', 'sale por'],
-  store: ['linea', 'tienda', 'linea de venta', 'tienda logigho'],
+  // «ID TIENDA» (carga masiva de LogiGho) trae el número de la tienda: el servidor lo cambia por su nombre.
+  store: ['linea', 'tienda', 'linea de venta', 'tienda logigho', 'id tienda'],
   carrier: ['transportadora mayor efectividad', 'transportadora', 'transportadora sugerida'],
   // Código Hermes de un pedido que ya existe: viene en el Excel de guías que fallaron, para corregirlo y reintentar la guía.
   orderCode: ['codigo hermes', 'pedido hermes', 'codigo del pedido', 'codigo pedido hermes'],
   _unitPrice: ['precio', 'precio unitario', 'precio por unidad', 'valor unitario'],
   _qty: ['cantidad', 'unidades'],
   _addressExtra: ['complementos', 'complemento', 'complemento direccion', 'complemento de direccion'],
+  // «Observaciones» se suma a las indicaciones: en la carga masiva de LogiGho viene junto a «Información adicional».
+  _moreNotes: ['observaciones'],
+  // «Departamento» en su propia columna se pega a la ciudad como «CIUDAD/DEPARTAMENTO», la forma de las hojas de LogiGho.
+  _department: ['departamento', 'departamento destino'],
+  // Carga masiva de LogiGho: «APLICA CONTRA PAGO» NO = ya pagó; «TIPO ENTREGA» oficina = reclama en la oficina.
+  _cod: ['aplica contra pago', 'aplica contrapago', 'aplica contra entrega', 'aplica contraentrega'],
+  _deliveryType: ['tipo entrega', 'tipo de entrega', 'tipo de entrega (opcional)'],
   _altPhone: ['telefono llamadas', 'telefono para llamadas', 'otro telefono', 'telefono alterno', 'telefono 2', 'celular 2'],
 };
 const DEFAULT_ORDER = ['customerName', 'phone', 'address', 'neighborhood', 'city', 'products', 'total'];
@@ -111,11 +119,18 @@ function withHokoTotals(records: string[][], rows: Row[]): Row[] {
  * - «Teléfono llamadas», si es otro número, queda en las indicaciones para el mensajero.
  */
 function withHelpers(row: Row): Row {
-  const { _unitPrice, _qty, _addressExtra, _altPhone, ...out } = row;
+  const { _unitPrice, _qty, _addressExtra, _altPhone, _moreNotes, _department, _cod, _deliveryType, ...out } = row;
   const qty = Math.round(amount(_qty));
   if (!out.total && _unitPrice) out.total = String(Math.round(amount(_unitPrice) * (qty > 1 ? qty : 1)));
   if (qty > 1 && out.products) out.products = `${qty} × ${out.products}`;
   if (_addressExtra && !plain(out.address ?? '').includes(plain(_addressExtra))) out.address = [out.address, _addressExtra].filter(Boolean).join(' ');
+  if (_moreNotes && !plain(out.notes ?? '').includes(plain(_moreNotes))) out.notes = [out.notes, _moreNotes].filter(Boolean).join(' · ');
+  if (_department && out.city && !out.city.includes('/') && !plain(out.city).includes(plain(_department))) out.city = `${out.city}/${_department}`;
+  const cod = plain(_cod ?? '');
+  if (/^(no|n|false|falso|0)$/.test(cod)) out.payment = 'Pagado';
+  else if (/^(si|s|true|verdadero|1)$/.test(cod) && !out.payment) out.payment = 'Contraentrega';
+  // LogiGho manda a oficina cuando la dirección empieza por «oficina» (la misma regla del servidor).
+  if (/oficina/.test(plain(_deliveryType ?? '')) && out.address && !/^\s*oficina\b/i.test(out.address)) out.address = `Oficina ${out.address}`;
   if (_altPhone && digits(_altPhone).slice(-10) !== digits(out.phone).slice(-10) && digits(_altPhone).length >= 7) {
     out.notes = [out.notes, `Otro teléfono para llamar: ${_altPhone}`].filter(Boolean).join(' · ');
   }
@@ -125,9 +140,11 @@ function withHelpers(row: Row): Row {
 /**
  * De qué plataforma es la hoja, por sus columnas. La de LogiGho trae «Línea» (la tienda) y «Tipo envío»;
  * la carga masiva de Hoko trae «ID STOCK n» y «CANTIDAD STOCK n». Así cada pedido sale por su operador.
+ * La carga masiva nueva de LogiGho también trae «ID STOCK n», pero además «ID TIENDA» y «APLICA CONTRA PAGO»: esa es de LogiGho.
  */
 export function sheetPlatform(header: string[]): 'hoko' | 'logigho' | '' {
   const h = header.map(plain);
+  if (h.includes('id tienda') || h.includes('aplica contra pago')) return 'logigho';
   if (h.some((c) => /^(id|cantidad) stock \d+$/.test(c))) return 'hoko';
   if (h.includes('linea') && h.some((c) => ['tipo envio', 'tipo de envio', 'transportadora mayor efectividad', 'direccion oficina'].includes(c))) return 'logigho';
   return '';

@@ -12,7 +12,7 @@ import { auditBy, badRequest, forbidden, guard, HttpError, notFound, parse } fro
 import type { Ctx } from '../core/http.ts';
 import * as bot from './bot.ts';
 import { rememberUnknown } from './returns.ts';
-import { CARRIER_NAMES, carrierCode, storeByName, validDocument, type LogighoConfig } from './logigho.ts';
+import { CARRIER_NAMES, carrierCode, storeByName, storesOf, validDocument, type LogighoConfig } from './logigho.ts';
 import { checkAddress, checkContact, composeAddress, summarizeHistory } from './address.ts';
 
 /** Historial de pedidos de un teléfono en la empresa: sirve para estimar el riesgo de devolución. */
@@ -241,9 +241,17 @@ async function rowToOrder(ctx: Ctx, row: z.infer<typeof importRow>, sellers: { i
     if (matches.length === 1) operatorId = matches[0].id;
     else warnings.push(matches.length ? `Hay varios operadores de ${label}: elige a mano por cuál sale.` : `La hoja es de ${label}, pero no hay un operador de ${label} conectado: el pedido quedará sin operador.`);
   }
-  const store = row.store.replace(/\s+/g, ' ').trim().slice(0, 80);
+  let store = row.store.replace(/\s+/g, ' ').trim().slice(0, 80);
   const storeOp = operators.find((op) => op.id === operatorId);
-  if (store && storeOp?.driver === 'logigho' && storeOp.api_config && !storeByName(storeOp.api_config, store)) {
+  // «ID TIENDA» de la carga masiva de LogiGho: el número se cambia por el nombre de esa tienda en la cuenta.
+  if (/^\d+$/.test(store) && storeOp?.driver === 'logigho' && storeOp.api_config) {
+    const byId = storesOf(storeOp.api_config).find((s) => String(s.id) === store);
+    if (byId) store = byId.name;
+    else {
+      warnings.push(`La tienda con ID ${store} no está en la cuenta de LogiGho: al generar la guía tendrás que elegirla a mano.`);
+      store = '';
+    }
+  } else if (store && storeOp?.driver === 'logigho' && storeOp.api_config && !storeByName(storeOp.api_config, store)) {
     warnings.push(`La línea «${store}» no coincide con ninguna tienda de LogiGho: al generar la guía tendrás que elegirla a mano.`);
   }
   // Se guarda el código de LogiGho; si la hoja trae otra cosa, el texto tal cual, para que la guía pida elegirla.
