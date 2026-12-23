@@ -229,6 +229,19 @@ const picked = (await call('GET', `/api/athena/ads?links=${encodeURIComponent('f
 check('la lista trae justo esos anuncios para poder corregirlos', picked.map((x) => x.link).sort().join() === 'fb.me/reloj3,fb.me/reloj4' && picked.every((x) => x.info?.text), picked);
 check('la vendedora no puede buscar anuncios', (await call('GET', `/api/athena/ads/find?url=${encodeURIComponent('https://www.facebook.com/share/v/videoreloj/')}`, await login('vendedora1'))).status === 403);
 
+// ── Mientras la sugerencia espera, Athena ya presenta el producto sugerido ──
+await call('PUT', `/api/athena/lines/${line.id}`, adm, { adsOnly: false, enabled: true, liveEnabled: true });
+await wait(1100);
+{
+  const P = `${PG}_573001000020`;
+  const before = seen.length;
+  write(P, 'info', 'polo1');
+  await poll();
+  const askedP = seen.slice(before).find((b) => !b.system?.[0]?.text?.startsWith('Ordenas el catálogo') && JSON.stringify(b).includes('573001000020'));
+  check('con el anuncio solo sugerido, Athena ya sabe que el cliente viene por el polo y no pregunta cuál producto', JSON.stringify(askedP ?? {}).includes('Producto del anuncio por el que llegó el cliente: Polo Nacional'), (JSON.stringify(askedP ?? {}).match(/Tel.fono del cliente.{0,300}/) ?? ['sin estado'])[0]);
+  check('y la sugerencia sigue esperando que alguien la confirme', !(await adOf('polo1')).productId && (await adOf('polo1')).info.decision === 'sugerido', await adOf('polo1'));
+}
+
 // ── Aceptar una sugerencia ──
 r = await call('PUT', '/api/athena/ads', sup, { link: 'fb.me/polo1', productId: poloId });
 a = await adOf('polo1');

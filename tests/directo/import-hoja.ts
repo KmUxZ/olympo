@@ -51,5 +51,28 @@ check('la plantilla de Hoko sigue sumando cantidad × precio, y sus pedidos sale
   check('el Excel de guías con error se lee con su código Hermes, y la columna del error no estorba', g.rows.length === 1 && g.rows[0].orderCode === 'H-000031' && g.rows[0].products === '1 camiseta' && g.rows[0].store === 'TIENDA DOS' && g.rows[0].carrier === 'Envía' && !JSON.stringify(g.rows[0]).includes('no aceptó'), g.rows);
 }
 
+{
+  // Carga masiva nueva de LogiGho (61 columnas): trae «ID STOCK n» como la de Hoko, pero es de LogiGho.
+  const H = ['NOMBRE COMPLETO', 'IDENTIFICACION (OPCIONAL)', 'CORREO (OPCIONAL)', 'TELEFONO', 'CIUDAD', 'DEPARTAMENTO', 'DIRECCION', 'INFORMACION ADICIONAL (OPCIONAL)', 'TRANSPORTADORA', 'FECHA DE ENTREGA ESTIMADA', 'FORMA DE PAGO', 'FECHA RECOGIDA', 'ALTO', 'ANCHO', 'LARGO', 'PESO', 'APLICA CONTRA PAGO', 'TIPO ENTREGA', 'ASESOR', 'DICE CONTENER', 'SEGURO', 'VALOR DECLARADO', 'COSTO TRANSPORTE', 'ID TIENDA'];
+  for (let i = 1; i <= 12; i++) H.push(`ID STOCK ${i}`, `CANTIDAD STOCK ${i}`, `PRECIO POR UNIDAD STOCK ${i}`);
+  H.push('OBSERVACIONES');
+  const fila = (v: Record<string, string>) => H.map((h) => v[h] ?? '').join(T);
+  const g = parseSheet([H.join(T),
+    fila({ 'NOMBRE COMPLETO': 'Ana Prueba Uno', 'IDENTIFICACION (OPCIONAL)': '1020304050', TELEFONO: '3001112233', CIUDAD: 'MEDELLIN', DEPARTAMENTO: 'ANTIOQUIA', DIRECCION: 'KR 10 # 20 - 30', 'INFORMACION ADICIONAL (OPCIONAL)': 'apto 201', TRANSPORTADORA: 'INTERRAPIDISIMO', 'APLICA CONTRA PAGO': 'SI', 'TIPO ENTREGA': 'DIRECCION', ASESOR: 'Karol', 'DICE CONTENER': 'Calefactor', 'VALOR DECLARADO': '100000', 'ID TIENDA': '156859', 'ID STOCK 1': '10097', 'CANTIDAD STOCK 1': '2', 'PRECIO POR UNIDAD STOCK 1': '50000', OBSERVACIONES: 'Llamar antes' }),
+    fila({ 'NOMBRE COMPLETO': 'Beto Prueba Dos', TELEFONO: '3004445566', CIUDAD: 'Cali', DEPARTAMENTO: 'Valle del Cauca', DIRECCION: 'Calle 5 # 6 - 7', TRANSPORTADORA: 'Envía', 'APLICA CONTRA PAGO': 'NO', 'TIPO ENTREGA': 'OFICINA', 'DICE CONTENER': 'Bóxer gris', 'ID TIENDA': '156859', 'ID STOCK 1': '10097', 'CANTIDAD STOCK 1': '1', 'PRECIO POR UNIDAD STOCK 1': '0', 'ID STOCK 2': '10098', 'CANTIDAD STOCK 2': '3', 'PRECIO POR UNIDAD STOCK 2': '25000' }),
+  ].join('\n'));
+  const [x, y] = g.rows;
+  check('la carga masiva nueva se reconoce como de LogiGho, no de Hoko', g.platform === 'logigho' && x.platform === 'logigho', [g.platform, x.platform]);
+  check('«NOMBRE COMPLETO» es el nombre', x.customerName === 'Ana Prueba Uno' && y.customerName === 'Beto Prueba Dos', [x.customerName, y.customerName]);
+  check('cédula, teléfono, asesor, transportadora y producto', x.document === '1020304050' && x.phone === '3001112233' && x.seller === 'Karol' && x.carrier === 'INTERRAPIDISIMO' && x.products === 'Calefactor', x);
+  check('el departamento se pega a la ciudad', x.city === 'MEDELLIN/ANTIOQUIA' && y.city === 'Cali/Valle del Cauca', [x.city, y.city]);
+  check('valor a cobrar = cantidad × precio de cada producto', x.total === '100000' && y.total === '75000', [x.total, y.total]);
+  check('«ID TIENDA» va como la tienda (el servidor la cambia por su nombre)', x.store === '156859', x.store);
+  check('información adicional y observaciones quedan juntas en las indicaciones', x.notes === 'apto 201 · Llamar antes', x.notes);
+  check('«APLICA CONTRA PAGO» SI = contraentrega; NO = pagado', x.payment === 'Contraentrega' && y.payment === 'Pagado', [x.payment, y.payment]);
+  check('«TIPO ENTREGA» oficina: la dirección empieza por «Oficina»', y.address === 'Oficina Calle 5 # 6 - 7' && x.address === 'KR 10 # 20 - 30', [x.address, y.address]);
+  check('no se envían los campos de apoyo', !Object.keys(x).some((k) => k.startsWith('_')), Object.keys(x));
+}
+
 console.log(f ? `\n${f} FALLARON` : '\nTODO OK');
 process.exit(f ? 1 : 0);
