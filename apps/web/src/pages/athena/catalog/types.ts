@@ -4,7 +4,7 @@ export interface LineOption { id: string; name: string; pageId: string; formPage
 /** Lo que se leyó del anuncio en Meta y lo que Athena decidió con él. */
 export interface AdInfo { pageName: string; text: string; status: string; decision: string; reason: string; product: { id: string; name: string; page: string; confidence: string; active?: boolean } | null }
 export interface Ad { link: string; chats: number; sales: number; lastAt: string; lineName: string | null; lines?: { name: string; chats: number }[]; productId: string | null; productName: string | null; page: string; info?: AdInfo | null }
-export interface MetaStatus { connected: boolean; userName: string; accounts: number; expiresAt: string | null; autoAssign: boolean; status: string; failing: boolean; syncedAt: string | null; ads: number; reviewing: boolean }
+export interface MetaStatus { connected: boolean; userName: string; accounts: number; expiresAt: string | null; autoAssign: boolean; /** Asignar sin dudar: por producto y precio, sin dejar sugerencias. */ sure: boolean; status: string; failing: boolean; syncedAt: string | null; ads: number; reviewing: boolean }
 export interface Faq { id: string; question: string; answer: string; active: boolean }
 
 export const money = (n: number) => `$${n.toLocaleString('es-CO')}`;

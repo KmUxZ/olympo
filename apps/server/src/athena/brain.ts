@@ -454,11 +454,18 @@ Cómo decidir:
 Responde SOLO con un JSON en una línea, sin nada más:
 {"producto": <número del producto en la lista, o null>, "pagina": "<de las páginas de ese producto, la que corresponde al anuncio; vacío si no sabes>", "seguridad": "alta" | "media" | "baja", "nuevo": null | {"nombre": "...", "precio": 0, "ofertas": "..."}, "motivo": "<una frase corta>"}`;
 
-export interface AdMatch { product: number | null; page: string; confidence: 'alta' | 'media' | 'baja'; fresh: { name: string; price: number; offers: string } | null; reason: string }
+/** Lo que cambia cuando la empresa tiene encendido «asignar sin dudar». Va aparte: sin esa opción, la IA recibe lo mismo de siempre. */
+const AD_MATCH_SURE = `En esta tienda cada anuncio tiene que quedar con su producto, así que no dejes de escoger por falta de la página ni porque el anuncio no nombre la marca o el modelo:
+- Primero mira qué artículo vende el anuncio y después el precio: entre productos que venden lo mismo, escoge el que tenga el mismo precio o la misma oferta del anuncio.
+- Si el artículo es el mismo pero el precio no coincide con ninguno, escoge igual el más parecido y dilo en el motivo.
+- El artículo tiene que ser el mismo: un polo de un equipo no es el de otro, ni unos tenis de niño los de adulto. Si el anuncio vende algo que no está en la lista, producto va en null y llenas «nuevo», como siempre.
+- Agrega al JSON «otros»: los números de los demás productos de la lista que venden ese mismo artículo, aunque tengan otro precio o sean borrador. Lista vacía si no hay.`;
+
+export interface AdMatch { /** Otros productos que venden lo mismo (solo con «asignar sin dudar»). */ others: number[]; product: number | null; page: string; confidence: 'alta' | 'media' | 'baja'; fresh: { name: string; price: number; offers: string } | null; reason: string }
 
 /** Lee lo que respondió la IA al buscar el producto de un anuncio. Lo que no se entienda queda como «baja» y sin producto. */
 export function parseAdMatch(said: string): AdMatch {
-  const empty: AdMatch = { product: null, page: '', confidence: 'baja', fresh: null, reason: '' };
+  const empty: AdMatch = { others: [], product: null, page: '', confidence: 'baja', fresh: null, reason: '' };
   const raw = /\{[\s\S]*\}/.exec(said)?.[0];
   if (!raw) return { ...empty, reason: 'La IA no dio una respuesta clara.' };
   let j: Record<string, unknown>;
@@ -468,6 +475,7 @@ export function parseAdMatch(said: string): AdMatch {
   const nuevo = j.nuevo && typeof j.nuevo === 'object' ? j.nuevo as Record<string, unknown> : null;
   const freshName = nuevo ? String(nuevo.nombre ?? '').trim().slice(0, 120) : '';
   return {
+    others: Array.isArray(j.otros) ? [...new Set(j.otros.map(Number))].filter((x) => Number.isInteger(x) && x > 0 && x !== n).slice(0, 20) : [],
     product: j.producto !== null && Number.isInteger(n) && n > 0 ? n : null,
     page: String(j.pagina ?? '').trim().slice(0, 80),
     confidence: conf === 'alta' || conf === 'media' ? conf : 'baja',
@@ -482,6 +490,8 @@ export async function matchAdToProduct(
   model: string,
   ad: { pageName: string; text: string },
   products: { name: string; price: number; offers: string; description: string; pages: string[]; draft: boolean }[],
+  /** La empresa pidió que cada anuncio quede asignado: la IA escoge siempre y dice qué otros productos venden lo mismo. */
+  sure = false,
 ): Promise<AdMatch & { usage: { input: number; output: number; cached: number; write: number } }> {
   const list = products.map((p, i) => `${i + 1}. ${p.name}${p.draft ? ' (borrador, aún no se vende)' : ''} — ${money(p.price)}${p.offers ? ` · Ofertas: ${p.offers.replace(/\s+/g, ' ').slice(0, 300)}` : ''}${p.pages.length ? ` · Páginas: ${p.pages.join(', ')}` : ''}${p.description ? ` · ${p.description.replace(/\s+/g, ' ').slice(0, 200)}` : ''}`).join('\n');
   const response = await createMessage(client, {
@@ -490,7 +500,7 @@ export async function matchAdToProduct(
     output_config: { effort: 'low' },
     betas: ['server-side-fallback-2026-07-01'],
     fallbacks: 'default',
-    system: [{ type: 'text', text: AD_MATCH_PROMPT, cache_control: { type: 'ephemeral' } }],
+    system: [{ type: 'text', text: AD_MATCH_PROMPT, cache_control: { type: 'ephemeral' } }, ...(sure ? [{ type: 'text' as const, text: AD_MATCH_SURE }] : [])],
     messages: [{ role: 'user', content: `<productos>\n${list || '(el catálogo está vacío)'}\n</productos>\n\n<anuncio>\nPágina: ${ad.pageName || 'no se sabe'}\nTexto: ${ad.text ? ad.text.slice(0, 2000) : '(no se pudo leer el texto del anuncio)'}\n</anuncio>\n\n¿De cuál producto es este anuncio?` }],
   });
   const usage = { input: response.usage.input_tokens, output: response.usage.output_tokens, cached: response.usage.cache_read_input_tokens ?? 0, write: response.usage.cache_creation_input_tokens ?? 0 };

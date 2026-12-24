@@ -69,6 +69,7 @@ export const SUITES = [
   { name: 'solo-gracias', kind: 'directo', file: 'solo-gracias.ts', what: 'Athena no repite la despedida cuando el cliente solo vuelve a agradecer' },
   { name: 'producto-vendido', kind: 'directo', file: 'producto-vendido.ts', what: 'La venta se registra con el producto que pidió el cliente, no con uno parecido' },
   { name: 'formulario-limpio', kind: 'directo', file: 'formulario-limpio.ts', what: 'Al formulario no van observaciones en la dirección ni prendas por confirmar en el pedido' },
+  { name: 'anuncio-sin-dudar', kind: 'directo', file: 'anuncio-sin-dudar.ts', what: 'Asignar un anuncio sin dudar: el precio desempata y el mensaje del cliente es la última opción' },
   { name: 'meta-anuncios', kind: 'directo', file: 'meta-anuncios.ts', what: 'Anuncios de Meta: enlace corto, cruce con el anuncio y respuesta de la IA' },
   { name: 'catalogo', kind: 'api', file: 'products.mjs', what: 'Productos contratados por empresa', platform: true },
   { name: 'ciudades', kind: 'directo', file: 'ciudades.ts', what: 'Ciudad del cliente → opción exacta del Excel de ventas' },

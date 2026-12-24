@@ -4,6 +4,8 @@
 //   2. Esa publicación se busca entre los anuncios de las cuentas (texto y página).
 //   3. La IA compara el texto y la página con el catálogo. Si está segura, lo asigna; si duda, lo deja sugerido;
 //      si es algo que no está en el catálogo, crea un borrador apagado para que alguien lo revise.
+// Con «asignar sin dudar» (por empresa), el precio decide entre los productos parecidos y el anuncio queda asignado; y si Meta
+// no deja leerlo, la última opción es el mensaje con el que llega el cliente.
 // Nunca se publica ni se cambia nada en Meta.
 import { aiFor } from '../core/ai-keys.ts';
 import { db } from '../db/db.ts';
@@ -13,6 +15,7 @@ import { aiReady, matchAdToProduct } from './brain.ts';
 import { costUsd, recordSpend, spendOf } from './health.ts';
 import { BASE_MODEL } from './model-select.ts';
 import { assignAd, isAssigned } from './ads.ts';
+import { adMessage, namesProduct, pickProduct, priceWarning } from './ad-match.ts';
 
 const graphUrl = () => (process.env.META_GRAPH_URL ?? 'https://graph.facebook.com/v24.0').replace(/\/+$/, '');
 /** En las pruebas, los enlaces cortos se resuelven contra un servidor de mentira en vez de fb.me. */
@@ -154,12 +157,13 @@ async function every<T>(token: string, path: string, params: Record<string, stri
 
 // ───────── Conexión ─────────
 
-export interface MetaStatus { connected: boolean; userName: string; accounts: number; expiresAt: Date | null; autoAssign: boolean; status: string; failing: boolean; syncedAt: Date | null; connectedAt: Date | null; ads: number; reviewing: boolean }
+export interface MetaStatus { connected: boolean; userName: string; accounts: number; expiresAt: Date | null; autoAssign: boolean; /** Asignar sin dudar: cada anuncio queda con el producto más parecido. */ sure: boolean; status: string; failing: boolean; syncedAt: Date | null; connectedAt: Date | null; ads: number; reviewing: boolean }
 
 export async function statusOf(companyId: string): Promise<MetaStatus> {
   const r = (await db.query(`SELECT user_name, accounts, expires_at, auto_assign, status, failing_since, synced_at, connected_at, (SELECT count(*)::int FROM athena_meta_creatives c WHERE c.company_id = m.company_id) AS ads FROM athena_meta m WHERE company_id = $1`, [companyId])).rows[0];
-  if (!r) return { connected: false, userName: '', accounts: 0, expiresAt: null, autoAssign: true, status: '', failing: false, syncedAt: null, connectedAt: null, ads: 0, reviewing: reviewing.has(companyId) };
-  return { connected: true, userName: r.user_name, accounts: r.accounts, expiresAt: r.expires_at, autoAssign: r.auto_assign, status: r.status, failing: Boolean(r.failing_since), syncedAt: r.synced_at, connectedAt: r.connected_at, ads: r.ads, reviewing: reviewing.has(companyId) };
+  const sure = await isSure(companyId);
+  if (!r) return { connected: false, userName: '', accounts: 0, expiresAt: null, autoAssign: true, sure, status: '', failing: false, syncedAt: null, connectedAt: null, ads: 0, reviewing: reviewing.has(companyId) };
+  return { connected: true, userName: r.user_name, accounts: r.accounts, expiresAt: r.expires_at, autoAssign: r.auto_assign, sure, status: r.status, failing: Boolean(r.failing_since), syncedAt: r.synced_at, connectedAt: r.connected_at, ads: r.ads, reviewing: reviewing.has(companyId) };
 }
 
 /** Revisa un permiso de Meta: a nombre de quién está, cuántas cuentas publicitarias alcanza y cuándo vence. */
@@ -200,6 +204,16 @@ export async function disconnect(companyId: string, actor: { id: string | null; 
 
 export async function setAutoAssign(companyId: string, on: boolean): Promise<void> {
   await db.query(`UPDATE athena_meta SET auto_assign = $2 WHERE company_id = $1`, [companyId, on]);
+}
+
+/** ¿Esta empresa tiene encendido «asignar sin dudar»? No depende de Meta: sirve también a la que no lo ha conectado. */
+async function isSure(companyId: string): Promise<boolean> {
+  return (await db.query<{ ads_sure: boolean }>(`SELECT ads_sure FROM athena_settings WHERE company_id = $1`, [companyId])).rows[0]?.ads_sure === true;
+}
+/** Enciende o apaga «asignar sin dudar». Al encenderlo se resuelven de una vez los anuncios recientes que seguían sin producto. */
+export async function setSure(companyId: string, on: boolean): Promise<void> {
+  await db.query(`INSERT INTO athena_settings (company_id, ads_sure) VALUES ($1, $2) ON CONFLICT (company_id) DO UPDATE SET ads_sure = $2`, [companyId, on]);
+  if (on) void reviewAll(companyId).catch(() => undefined);
 }
 
 async function tokenOf(companyId: string): Promise<string | null> {
@@ -428,7 +442,7 @@ export function closestStory<T extends { story_id: string }>(storyId: string, li
   return best;
 }
 
-interface Found { status: 'leido' | 'sin_texto' | 'no_encontrado'; pageName: string; body: string; /** Lo que respondió Meta al preguntarle por un enlace que no se pudo cruzar. */ note?: string }
+interface Found { /** «chat»: no se pudo leer en Meta y se usó el mensaje con el que llega el cliente. */ status: 'leido' | 'sin_texto' | 'no_encontrado' | 'chat'; pageName: string; body: string; /** Lo que respondió Meta al preguntarle por un enlace que no se pudo cruzar. */ note?: string }
 
 async function lookup(companyId: string, story: { pageId: string; storyId: string }): Promise<{ page_id: string; story_id: string; video_ids: string[]; body: string; title: string } | null> {
   const rows = (await db.query<{ page_id: string; story_id: string; video_ids: string[]; body: string; title: string; video: boolean }>(
@@ -564,26 +578,43 @@ export async function findAdLinks(companyId: string, url: string): Promise<{ ok:
 
 // ───────── Decisión ─────────
 
-interface Candidate { id: string; name: string; price: number; offers: string; description: string; form_page: string; extra_pages: { page: string }[] | null; active: boolean; origin: string }
+interface Candidate { category: string; id: string; name: string; price: number; offers: string; description: string; form_page: string; extra_pages: { page: string }[] | null; active: boolean; origin: string }
 const plain = (s: string) => s.toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu, '').replace(/[^a-z0-9]+/g, ' ').trim();
 const pagesOf = (p: Candidate) => [p.form_page, ...(p.extra_pages ?? []).map((x) => x.page)].filter(Boolean);
 
 export interface Outcome { decision: 'auto' | 'sugerido' | 'nuevo' | 'nada'; productName: string }
 
 interface Decision { decision: Outcome['decision']; productId: string | null; productName: string; page: string; confidence: string; reason: string; cost: number; /** No se pudo revisar por ahora: se intenta otra vez después. */ retry: boolean }
-async function decide(companyId: string, link: string, ad: Found, autoAssign: boolean): Promise<Decision> {
+async function decide(companyId: string, link: string, ad: Found, autoAssign: boolean, sure = false, lineId = ''): Promise<Decision> {
   const none = (reason: string, retry = false): Decision => ({ decision: 'nada', productId: null, productName: '', page: '', confidence: '', reason, cost: 0, retry });
   if (ad.status === 'no_encontrado') return none(`No se encontró el anuncio en las cuentas de Meta conectadas.${ad.note ? ` Al preguntarle a Meta por el enlace: ${ad.note}` : ''}`);
   if (!aiReady()) return none('La IA no está conectada.', true);
   if ((await spendOf(companyId)).overBudget) return none('Se alcanzó el límite de gasto de la IA de hoy: se revisa mañana.', true);
   const products = (await db.query<Candidate>(
-    `SELECT id, name, price, offers, description, form_page, extra_pages, active, origin FROM athena_products WHERE company_id = $1 AND (active OR origin = 'anuncio') ORDER BY active DESC, created_at`,
+    `SELECT id, name, category, price, offers, description, form_page, extra_pages, active, origin FROM athena_products WHERE company_id = $1 AND (active OR origin = 'anuncio') ORDER BY active DESC, created_at`,
     [companyId],
   )).rows;
-  const m = await matchAdToProduct(await aiFor(companyId), BASE_MODEL, { pageName: ad.pageName, text: ad.body }, products.map((p) => ({ name: p.name, price: p.price, offers: p.offers, description: p.description, pages: pagesOf(p), draft: !p.active })));
+  const m = await matchAdToProduct(await aiFor(companyId), BASE_MODEL, { pageName: ad.pageName, text: ad.body }, products.map((p) => ({ name: p.name, price: p.price, offers: p.offers, description: p.description, pages: pagesOf(p), draft: !p.active })), sure);
   const cost = costUsd(BASE_MODEL, m.usage);
   await recordSpend(companyId, 'anuncio', BASE_MODEL, m.usage);
   const product = m.product ? products[m.product - 1] : undefined;
+  if (product && sure && (ad.status === 'leido' || ad.status === 'chat')) {
+    const offered = await offeredByLink(companyId, link, lineId);
+    const options = products.map((p) => ({ ...p, inLine: !offered || pagesOf(p).some((x) => offered.has(x)) }));
+    // El mensaje del cliente dice menos que el anuncio («pantalones cargo por $89.900» sirve para dos pantalones de ese precio):
+    // compite todo lo encendido que nombre, aunque la IA no lo haya puesto entre los parecidos.
+    const named = ad.status === 'chat' ? options.filter((x) => x.active && namesProduct(ad.body, [x])) : [];
+    const pick = pickProduct(ad.body, options[m.product! - 1], [...new Set([...m.others.flatMap((n) => options[n - 1] ?? []), ...named])]);
+    const p = pick.product;
+    const page = pagesOf(p).find((x) => plain(x) === plain(m.page)) ?? '';
+    const reason = pick.fit === 'distinto' ? `${priceWarning(ad.body, p)} ${m.reason}`.trim() : p.id === product.id ? m.reason : `El precio del anuncio es el de «${p.name}». ${m.reason}`.trim();
+    // Lo único que no se asigna: algo apenas parecido y con otro precio, o un mensaje de cliente que sirve igual para dos productos.
+    const doubtful = (m.confidence === 'baja' && pick.fit !== 'igual') || (ad.status === 'chat' && !pick.clear);
+    const base = { productId: p.id, productName: p.name, page, confidence: m.confidence, reason, cost, retry: false };
+    if (doubtful || !autoAssign) return { ...base, decision: 'sugerido' };
+    await assignAd(companyId, link, p.id, page);
+    return { ...base, decision: 'auto' };
+  }
   if (product) {
     // La página tiene que ser una de las del producto; si no, queda la principal.
     const page = pagesOf(product).find((x) => plain(x) === plain(m.page)) ?? '';
@@ -618,6 +649,34 @@ async function decide(companyId: string, link: string, ad: Found, autoAssign: bo
   return none(m.reason || 'No se pudo decidir de qué producto es.');
 }
 
+/** Las páginas que atienden las líneas por las que ha llegado este anuncio; nulo si alguna ofrece todo el catálogo o no se sabe. */
+async function offeredByLink(companyId: string, link: string, lineId: string): Promise<Set<string> | null> {
+  const { rows } = await db.query<{ form_pages: string[] }>(
+    `SELECT l.form_pages FROM athena_lines l WHERE l.company_id = $1 AND (l.id::text = $3 OR EXISTS (SELECT 1 FROM athena_ad_sightings a WHERE a.company_id = $1 AND a.link = $2 AND a.line_id = l.id))`,
+    [companyId, link, lineId],
+  );
+  if (!rows.length || rows.some((r) => !r.form_pages?.length)) return null;
+  return new Set(rows.flatMap((r) => r.form_pages));
+}
+
+/** Mensajes que ya se le mostraron a la IA sin que decidiera: no se le vuelve a preguntar (ni a pagar) por lo mismo. */
+const askedMessages = new Set<string>();
+/**
+ * La última opción: el mensaje que el anuncio le deja escrito al cliente. Se mira el del chat que acaba de llegar y los de
+ * otros chats del mismo anuncio. Vacío si ninguno dice qué se vende.
+ */
+async function messageOf(companyId: string, link: string, current = ''): Promise<string> {
+  const products = (await db.query<{ id: string; name: string; category: string; price: number; offers: string; active: boolean }>(`SELECT id, name, category, price, offers, active FROM athena_products WHERE company_id = $1 AND active`, [companyId])).rows;
+  // El mensaje del cliente que venía con el anuncio es el que sigue a la nota «Llegó desde el anuncio…».
+  const before = (await db.query<{ body: string }>(
+    `SELECT m.body FROM (SELECT id FROM athena_conversations WHERE company_id = $1 AND ad_link = $2 AND NOT is_test ORDER BY created_at DESC LIMIT 40) c
+       JOIN LATERAL (SELECT n.created_at FROM athena_messages n WHERE n.conversation_id = c.id AND n.role = 'sistema' AND n.meta->>'adLink' = $2 ORDER BY n.created_at DESC LIMIT 1) n ON true
+       JOIN LATERAL (SELECT x.body FROM athena_messages x WHERE x.conversation_id = c.id AND x.role = 'cliente' AND x.created_at >= n.created_at ORDER BY x.created_at LIMIT 1) m ON true`,
+    [companyId, link],
+  )).rows.map((r) => r.body);
+  return adMessage([...(current ? [current] : []), ...before], products);
+}
+
 const locks = new Map<string, Promise<unknown>>();
 /** Corre de a uno por clave. */
 function serial<T>(key: string, fn: () => Promise<T>): Promise<T> {
@@ -629,25 +688,45 @@ function serial<T>(key: string, fn: () => Promise<T>): Promise<T> {
 /** Cada cuánto se vuelve a buscar un anuncio que no se encontró en Meta (hasta 4 veces). */
 const RETRY_SECONDS = Number(process.env.ATHENA_AD_RETRY_SECONDS) || 5 * 3600;
 
+/** El chat que acaba de llegar por el anuncio: lo que escribió el cliente y por cuál línea. */
+export interface FromChat { text?: string; lineId?: string }
+
 const inFlight = new Map<string, Promise<Outcome | null>>();
 /**
  * Averigua de qué producto es un anuncio y, según lo seguro que esté, lo asigna, lo sugiere o crea un borrador.
  * No hace nada si el anuncio ya tiene producto o ya se revisó (salvo `force`). Dos chats del mismo anuncio a la vez esperan la misma revisión.
  */
-export function processAd(companyId: string, link: string, force = false): Promise<Outcome | null> {
+export function processAd(companyId: string, link: string, force = false, chat: FromChat = {}): Promise<Outcome | null> {
   const key = `${companyId}|${link}`;
   const running = inFlight.get(key);
   if (running) return running;
   const job = (async (): Promise<Outcome | null> => {
-    const meta = (await db.query<{ auto_assign: boolean }>(`SELECT auto_assign FROM athena_meta WHERE company_id = $1 AND failing_since IS NULL`, [companyId])).rows[0];
-    if (!meta || (await isAssigned(companyId, link))) return null;
+    const row = (await db.query<{ auto_assign: boolean; ok: boolean }>(`SELECT auto_assign, failing_since IS NULL AS ok FROM athena_meta WHERE company_id = $1`, [companyId])).rows[0];
+    const sure = await isSure(companyId);
+    // Sin Meta (o con Meta caído) solo se sigue si la empresa pidió asignar sin dudar: queda el mensaje del cliente.
+    const meta = row?.ok ? row : null;
+    if ((!meta && !sure) || (await isAssigned(companyId, link))) return null;
+    const autoAssign = row?.auto_assign ?? true;
     const prev = (await db.query<{ status: string; tries: number; decision: string; old: boolean }>(`SELECT status, tries, decision, checked_at < now() - make_interval(secs => $3) AS old FROM athena_ad_info WHERE company_id = $1 AND link = $2`, [companyId, link, RETRY_SECONDS])).rows[0];
     // Lo que falló se reintenta; lo que no se encontró o solo se supo la página, también, pero dejando pasar unas horas (puede ser un anuncio recién creado).
-    const again = prev && prev.tries < 4 && (prev.status === 'error' || (['no_encontrado', 'sin_texto'].includes(prev.status) && ['nada', 'sugerido'].includes(prev.decision) && prev.old));
-    if (prev && !force && !again) return null;
+    const again = prev && prev.tries < 4 && (prev.status === 'error' || (['no_encontrado', 'sin_texto', 'chat'].includes(prev.status) && ['nada', 'sugerido'].includes(prev.decision) && prev.old));
+    // Un anuncio que no se pudo leer puede resolverse con el mensaje de un chat nuevo, sin esperar a volver a preguntarle a Meta.
+    const wait = Boolean(prev) && !force && !(again && meta);
+    if (wait && (!sure || !['no_encontrado', 'sin_texto', 'error', 'chat'].includes(prev!.status) || !['', 'nada', 'sugerido'].includes(prev!.decision))) return null;
+    let asked = '';
     let ad: Found;
     try {
-      ad = await readAd(companyId, link);
+      let failed: unknown = null;
+      const read = meta && !wait ? await readAd(companyId, link).catch((err) => { if (!sure) throw err; failed = err; return null; }) : null;
+      const body = sure && read?.status !== 'leido' ? await messageOf(companyId, link, chat.text) : '';
+      const key = `${companyId}|${link}|${body}`;
+      if (body && (force || !askedMessages.has(key))) {
+        askedMessages.add(key);
+        asked = key;
+        ad = { status: 'chat', pageName: '', body };
+      } else if (read) ad = read;
+      else if (failed) throw failed;
+      else return null;
     } catch (err) {
       await db.query(
         `INSERT INTO athena_ad_info (company_id, link, status, reason, tries) VALUES ($1, $2, 'error', $3, 1)
@@ -658,18 +737,19 @@ export function processAd(companyId: string, link: string, force = false): Promi
     }
     let d: Decision;
     try {
-      d = await decide(companyId, link, ad, meta.auto_assign);
+      d = await decide(companyId, link, ad, autoAssign, sure, chat.lineId);
     } catch (err) {
       d = { decision: 'nada', productId: null, productName: '', page: '', confidence: '', reason: `La IA no pudo revisarlo (${(err as Error).message.slice(0, 100)}).`, cost: 0, retry: true };
     }
     // Sin IA, sin saldo o con la IA fallando, se reintenta después; lo demás queda decidido.
     const retry = d.retry;
+    if (retry && asked) askedMessages.delete(asked);
     await db.query(
       `INSERT INTO athena_ad_info (company_id, link, page_name, body, status, decision, product_id, page, confidence, reason, tries) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 1)
        ON CONFLICT (company_id, link) DO UPDATE SET page_name = $3, body = $4, status = $5, decision = $6, product_id = $7, page = $8, confidence = $9, reason = $10, tries = athena_ad_info.tries + 1, checked_at = now()`,
       [companyId, link, ad.pageName, ad.body.slice(0, 4000), retry ? 'error' : ad.status, d.decision, d.productId, d.page, d.confidence, d.reason],
     );
-    if (d.decision === 'auto') await audit(db, { companyId, actorName: 'Athena', action: 'athena.anuncio_asignado', entityType: 'anuncio', summary: `Asignó el anuncio ${link} a «${d.productName}» por el texto del anuncio`, metadata: { link, cost: d.cost } });
+    if (d.decision === 'auto') await audit(db, { companyId, actorName: 'Athena', action: 'athena.anuncio_asignado', entityType: 'anuncio', summary: `Asignó el anuncio ${link} a «${d.productName}» por ${ad.status === 'chat' ? 'el mensaje con el que llega el cliente' : 'el texto del anuncio'}`, metadata: { link, cost: d.cost } });
     return { decision: d.decision, productName: d.productName };
   })().finally(() => inFlight.delete(key));
   inFlight.set(key, job);
@@ -678,11 +758,11 @@ export function processAd(companyId: string, link: string, force = false): Promi
 
 /**
  * Para la lectura de un chat: si llegó por un anuncio sin producto, se intenta saber cuál es antes de responder.
- * Espera como mucho `ms`; si tarda más, la revisión sigue sola y sirve para los siguientes chats.
+ * `chat` es el que acaba de llegar por ese anuncio. Espera como mucho `ms`; si tarda más, la revisión sigue sola y sirve para los siguientes chats.
  */
-export async function ensureAd(companyId: string, link: string, ms = 20_000): Promise<void> {
-  if (!link || !(await isConnected(companyId))) return;
-  const job = processAd(companyId, link).catch(() => null);
+export async function ensureAd(companyId: string, link: string, ms = 20_000, chat: FromChat = {}): Promise<void> {
+  if (!link || !((await isConnected(companyId)) || (await isSure(companyId)))) return;
+  const job = processAd(companyId, link, false, chat).catch(() => null);
   await Promise.race([job, new Promise((r) => setTimeout(r, ms))]);
 }
 
@@ -690,14 +770,14 @@ export async function ensureAd(companyId: string, link: string, ms = 20_000): Pr
 
 const reviewing = new Set<string>();
 /** Los anuncios por los que han llegado clientes en el último mes y siguen sin producto. */
-async function pendingLinks(companyId: string, limit: number, retryOnly = false): Promise<string[]> {
+async function pendingLinks(companyId: string, limit: number, retryOnly = false, sure = false): Promise<string[]> {
   return (await db.query<{ link: string }>(
     `SELECT a.link FROM athena_ad_sightings a
        LEFT JOIN athena_ad_info i ON i.company_id = a.company_id AND i.link = a.link
       WHERE a.company_id = $1 AND a.seen_at >= now() - interval '30 days'
         AND NOT EXISTS (SELECT 1 FROM athena_products p WHERE p.company_id = a.company_id AND p.ad_links ? a.link)
         AND (i.link IS NULL OR (i.status = 'error' AND i.tries < 4)
-             OR (i.status IN ('no_encontrado', 'sin_texto') AND i.decision IN ('nada', 'sugerido') AND i.tries < 4 AND i.checked_at < now() - make_interval(secs => ${RETRY_SECONDS})) ${retryOnly ? '' : "OR i.decision = 'nada'"})
+             OR (i.status IN ('no_encontrado', 'sin_texto', 'chat') AND i.decision IN ('nada', 'sugerido') AND i.tries < 4 AND i.checked_at < now() - make_interval(secs => ${RETRY_SECONDS})) ${retryOnly ? '' : `OR i.decision ${sure ? "IN ('nada', 'sugerido')" : "= 'nada'"}`})
       GROUP BY a.link ORDER BY max(a.seen_at) DESC LIMIT $2`,
     [companyId, limit],
   )).rows.map((r) => r.link);
@@ -709,8 +789,11 @@ export async function reviewAll(companyId: string): Promise<{ assigned: number; 
   reviewing.add(companyId);
   const tally = { assigned: 0, suggested: 0, drafts: 0, left: 0 };
   try {
-    await syncCreatives(companyId);
-    const links = await pendingLinks(companyId, 300);
+    const sure = await isSure(companyId);
+    // Asignar sin dudar no depende de Meta: si la lectura falla, se sigue con lo que haya.
+    let broken = false;
+    await syncCreatives(companyId).catch((err) => { if (!sure) throw err; broken = true; });
+    const links = await pendingLinks(companyId, 300, false, sure);
     let n = 0;
     const queue = [...links];
     const worker = async () => {
@@ -721,11 +804,12 @@ export async function reviewAll(companyId: string): Promise<{ assigned: number; 
         else if (out?.decision === 'sugerido') tally.suggested++;
         else if (out?.decision === 'nuevo') tally.drafts++;
         else tally.left++;
-        if (n % 5 === 0) await db.query(`UPDATE athena_meta SET status = $2 WHERE company_id = $1`, [companyId, `Revisando anuncios sin producto: ${n} de ${links.length}…`]);
+        if (n % 5 === 0 && !broken) await db.query(`UPDATE athena_meta SET status = $2 WHERE company_id = $1`, [companyId, `Revisando anuncios sin producto: ${n} de ${links.length}…`]);
       }
     };
     await Promise.all(Array.from({ length: 3 }, worker));
-    await noteResult(companyId, null, links.length
+    // Si Meta falló, en el estado se queda el motivo: esto no lo da por arreglado.
+    if (!broken) await noteResult(companyId, null, links.length
       ? `Revisados ${links.length} anuncio(s) sin producto: ${tally.assigned} asignado(s), ${tally.suggested} sugerido(s), ${tally.drafts} borrador(es) nuevo(s), ${tally.left} sin resolver.`
       : 'No había anuncios sin producto por revisar.');
     return tally;

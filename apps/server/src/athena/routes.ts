@@ -338,9 +338,13 @@ export function athenaRoutes(app: FastifyInstance): void {
     }
   });
   app.patch('/api/athena/meta', guard('admin'), async (req) => {
-    const b = parse(z.object({ autoAssign: z.boolean() }), req.body);
-    await metaAds.setAutoAssign(req.ctx.companyId, b.autoAssign);
-    await auditBy(req.ctx, { action: 'athena.meta_ajuste', entityType: 'meta', entityId: req.ctx.companyId, summary: b.autoAssign ? 'Encendió que Athena asigne sola los anuncios nuevos' : 'Apagó que Athena asigne sola los anuncios nuevos' });
+    const b = parse(z.object({ autoAssign: z.boolean().optional(), sure: z.boolean().optional() }), req.body);
+    if (b.sure !== undefined) {
+      await metaAds.setSure(req.ctx.companyId, b.sure);
+      await auditBy(req.ctx, { action: 'athena.meta_ajuste', entityType: 'meta', entityId: req.ctx.companyId, summary: b.sure ? 'Encendió que Athena asigne los anuncios sin dudar, por producto y precio' : 'Apagó que Athena asigne los anuncios sin dudar' });
+    }
+    if (b.autoAssign !== undefined) await metaAds.setAutoAssign(req.ctx.companyId, b.autoAssign);
+    if (b.autoAssign !== undefined) await auditBy(req.ctx, { action: 'athena.meta_ajuste', entityType: 'meta', entityId: req.ctx.companyId, summary: b.autoAssign ? 'Encendió que Athena asigne sola los anuncios nuevos' : 'Apagó que Athena asigne sola los anuncios nuevos' });
     return { meta: await metaAds.statusOf(req.ctx.companyId) };
   });
   app.delete('/api/athena/meta', guard('admin'), async (req) => {
@@ -350,7 +354,7 @@ export function athenaRoutes(app: FastifyInstance): void {
   /** Vuelve a leer los anuncios y revisa los que siguen sin producto. Corre en segundo plano: el avance se ve en el estado. */
   app.post('/api/athena/meta/review', guard('admin', 'supervisor'), async (req) => {
     const st = await metaAds.statusOf(req.ctx.companyId);
-    if (!st.connected) throw badRequest('Primero conecta Meta.', 'meta_sin_conectar');
+    if (!st.connected && !st.sure) throw badRequest('Primero conecta Meta.', 'meta_sin_conectar');
     if (st.reviewing) return { started: false, meta: st };
     void metaAds.reviewAll(req.ctx.companyId).catch(() => undefined);
     return { started: true, meta: await metaAds.statusOf(req.ctx.companyId) };

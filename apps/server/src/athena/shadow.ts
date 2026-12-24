@@ -416,7 +416,7 @@ async function collectAds(s: ShadowRow, ch: pancake.Channel, externalId: string)
     if (m.sender !== 'cliente' || !m.adLink || !m.at || m.at.getTime() < s.shadow_since.getTime()) continue;
     await sawAd(s.company_id, s.id, m.adLink, externalId, m.at);
     // Con Meta conectado, el anuncio se revisa sin esperar: aquí no se le responde a nadie.
-    void metaAds.ensureAd(s.company_id, m.adLink, 0);
+    void metaAds.ensureAd(s.company_id, m.adLink, 0, { text: m.text, lineId: s.id });
   }
   return null;
 }
@@ -608,8 +608,8 @@ async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string, ado
   if (!messages?.length) return null;
   const dated = inOrder(messages);
   // Llegó por un anuncio que aún no tiene producto: con Meta conectado, se averigua cuál es antes de decidir y responder.
-  const lastAd = [...dated].reverse().find((m) => m.sender === 'cliente' && m.adLink)?.adLink;
-  if (lastAd) await metaAds.ensureAd(s.company_id, lastAd);
+  const fromAd = [...dated].reverse().find((m) => m.sender === 'cliente' && m.adLink);
+  if (fromAd?.adLink) await metaAds.ensureAd(s.company_id, fromAd.adLink, undefined, { text: fromAd.text, lineId: s.id });
   let conv = (await db.query<engine.Conversation>(`SELECT * FROM athena_conversations WHERE company_id = $1 AND external_id = $2`, [s.company_id, externalId])).rows[0];
   const oldest = dated[0]?.at;
   // Lo que cuenta es la conversación de ahora: si hubo un silencio de más de un día, empieza de nuevo después de él.

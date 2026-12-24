@@ -73,6 +73,11 @@ const SHORT = {
   codigo1: 'https://www.facebook.com/61500000000001/posts/pfbid0CodigoBoxer/',
   tarde1: 'https://www.facebook.com/story.php?story_fbid=122177000001333333&id=61594332388056',
   boxer2:'https://www.facebook.com/story.php?story_fbid=122150900001477746&id=61594332388056',
+  calef1: 'https://www.facebook.com/story.php?story_fbid=122190000001555555&id=61594332388056',
+  bateria1: 'https://www.facebook.com/story.php?story_fbid=122190000002666666&id=61594332388056',
+  mudo1: 'https://www.facebook.com/story.php?story_fbid=122190000003111222&id=61594332388056',
+  mudo2: 'https://www.facebook.com/story.php?story_fbid=122190000004222333&id=61594332388056',
+  mudo3: 'https://www.facebook.com/story.php?story_fbid=122190000005444888&id=61594332388056',
   // Enlaces de «Compartir» de Facebook: no son los del clic, pero llevan al video o a la publicación del anuncio.
   'share/v/videoreloj/': 'https://www.facebook.com/61500000000003/videos/1625567469091796/?rdid=abc&share_url=x',
   'share/p/polos/': 'https://www.facebook.com/story.php?story_fbid=122153628045477746&id=61500000000002',
@@ -138,6 +143,8 @@ createServer((req, res) => {
       const list = [...asked.matchAll(/^(\d+)\. (.+?) — /gm)].map((x) => ({ n: Number(x[1]), name: x[2] }));
       const n = (name) => list.find((p) => p.name === name)?.n ?? null;
       const text = /Texto: (.*)/.exec(asked)?.[1] ?? '';
+      if (/Climatizador/.test(text)) return out(`{"producto": ${n('Calefactor')}, "pagina": "", "seguridad": "media", "nuevo": null, "otros": [${n('Calefactor promo 2')}], "motivo": "Hay dos calefactores"}`);
+      if (/batería/i.test(text)) return out(`{"producto": ${n('Bateria')}, "pagina": "", "seguridad": "media", "nuevo": null, "otros": [], "motivo": "Es la batería, con otro precio"}`);
       if (/bóxers/i.test(text)) return out(`{"producto": ${n('Combo de bóxers')}, "pagina": "King Boxer", "seguridad": "alta", "nuevo": null, "motivo": "Combo de 12 bóxers con medias"}`);
       if (/Polos/.test(text)) return out(`{"producto": ${n('Polo Nacional')}, "pagina": "", "seguridad": "media", "nuevo": null, "motivo": "Puede ser el polo o la camiseta"}`);
       if (/Reloj/.test(text)) return out(n('Reloj inteligente') ? `{"producto": ${n('Reloj inteligente')}, "pagina": "", "seguridad": "alta", "nuevo": null, "motivo": "El reloj"}` : '{"producto": null, "pagina": "", "seguridad": "alta", "nuevo": {"nombre": "Reloj inteligente", "precio": 79900, "ofertas": "2 por $139.900"}, "motivo": "No está en el catálogo"}');
@@ -268,6 +275,46 @@ write(`${PG}_573001000011`, 'sigo esperando', 'tarde1');
 await poll();
 check('el anuncio que no estaba en Meta se vuelve a buscar y queda asignado', await until(async () => (await adOf('tarde1'))?.productId === boxerId), await adOf('tarde1'));
 
+// ── Asignar sin dudar: por empresa y apagado al principio ──
+await call('POST', '/api/athena/products', sup, { name: 'Calefactor', price: 100000, offers: '1 x 100.000', formPage: 'King Boxer' });
+const promo2Id = (await call('POST', '/api/athena/products', sup, { name: 'Calefactor promo 2', price: 110900, offers: '1 x 110.900', formPage: 'King Boxer' })).json.id;
+const batId = (await call('POST', '/api/athena/products', sup, { name: 'Bateria', price: 89900, offers: '1 por 89.900', formPage: 'King Boxer' })).json.id;
+creatives[111].unshift(
+  { id: 'c9', body: 'Climatizador de pared, 1800W. VALOR: $110.900', title: '', effective_object_story_id: 'P1_122190000007555555' },
+  { id: 'c10', body: 'No te quedes sin batería. HOY POR SOLO $79.900', title: '', effective_object_story_id: 'P1_122190000008666666' },
+);
+check('viene apagado', (await meta()).sure === false, await meta());
+write(`${PG}_573001000030`, 'hola', 'calef1');
+write(`${PG}_573001000031`, 'Quiero la promo de 12 bóxers por 99.900', 'mudo1');
+await poll();
+a = await adOf('calef1');
+check('apagado, entre dos calefactores sigue dejando la sugerencia', !a.productId && a.info.decision === 'sugerido', a);
+check('y el mensaje del cliente no asigna el anuncio que Meta no dejó leer', !(await adOf('mudo1')).productId, await adOf('mudo1'));
+check('apagado, a la IA le llegan las instrucciones de siempre', seen.filter((b) => b.system?.[0]?.text?.startsWith('Ordenas el catálogo')).every((b) => b.system.length === 1));
+check('solo el administrador lo enciende', (await call('PATCH', '/api/athena/meta', sup, { sure: true })).status === 403);
+r = await call('PATCH', '/api/athena/meta', adm, { sure: true });
+check('se enciende sin tocar lo demás', r.status === 200 && r.json.meta.sure === true && r.json.meta.autoAssign === true, r.json);
+check('al encenderlo, la sugerencia pendiente queda asignada al calefactor del precio del anuncio', await until(async () => (await adOf('calef1')).productId === promo2Id), await adOf('calef1'));
+a = await adOf('mudo1');
+check('y el anuncio que Meta no dejó leer se asigna por el mensaje del cliente', await until(async () => (await adOf('mudo1')).productId === boxerId) && (await adOf('mudo1')).info.status === 'chat', a);
+write(`${PG}_573001000032`, 'hola', 'bateria1');
+write(`${PG}_573001000033`, '¡Hola! Quiero más información.', 'mudo2');
+await poll();
+a = await adOf('bateria1');
+check('si el precio del catálogo es otro, lo asigna igual y avisa la diferencia', a.productId === batId && a.info.decision === 'auto' && a.info.reason.startsWith('Ojo: el anuncio dice $79.900') && a.info.reason.includes('$89.900'), a);
+a = await adOf('mudo2');
+check('un mensaje que no dice el producto no asigna nada', !a.productId && a.info.status !== 'chat', a);
+write(`${PG}_573001000034`, 'Quiero la promo de 12 bóxers por 99.900', 'mudo2');
+await poll();
+check('y otro chat del mismo anuncio que sí lo dice lo resuelve, sin esperar a Meta', await until(async () => (await adOf('mudo2')).productId === boxerId), await adOf('mudo2'));
+
+const largosId = (await call('POST', '/api/athena/products', sup, { name: 'Bóxers largos', price: 99900, offers: '12 por 99.900', formPage: 'King Boxer' })).json.id;
+write(`${PG}_573001000037`, 'Quiero la promo de 12 bóxers por 99.900', 'mudo3');
+await poll();
+a = await adOf('mudo3');
+check('si el mensaje sirve igual para dos productos, no asigna: lo deja sugerido', !a.productId && a.info.decision === 'sugerido' && a.info.status === 'chat', a);
+await call('DELETE', `/api/athena/products/${largosId}`, sup);
+
 // ── Solo sugerir ──
 check('solo el administrador cambia si asigna solo', (await call('PATCH', '/api/athena/meta', sup, { autoAssign: false })).status === 403);
 r = await call('PATCH', '/api/athena/meta', adm, { autoAssign: false });
@@ -285,6 +332,13 @@ check('y se avisa en la salud de Athena para que lo vuelvan a conectar', h.warni
 check('solo el administrador desconecta', (await call('DELETE', '/api/athena/meta', sup)).status === 403);
 r = await call('DELETE', '/api/athena/meta', adm);
 check('al desconectar se borra el permiso, y lo ya asignado se queda', r.status === 200 && !(await meta()).connected && (await adOf('boxer1')).productId === boxerId, await meta());
+write(`${PG}_573001000035`, 'Quiero la promo de 12 bóxers por 99.900', 'sinmeta1');
+await poll();
+check('sin Meta conectado, con «sin dudar» encendido el mensaje del cliente basta', await until(async () => (await adOf('sinmeta1'))?.productId === boxerId), await adOf('sinmeta1'));
+await call('PATCH', '/api/athena/meta', adm, { sure: false });
+write(`${PG}_573001000036`, 'Quiero la promo de 12 bóxers por 99.900', 'sinmeta2');
+await poll();
+check('y apagado vuelve a quedar sin asignar', !(await adOf('sinmeta2')).productId, await adOf('sinmeta2'));
 check('revisar sin Meta conectado no hace nada', (await call('POST', '/api/athena/meta/review', sup, {})).json.error?.code === 'meta_sin_conectar');
 
 console.log(f ? `\n${f} FALLARON` : '\nTODO OK');

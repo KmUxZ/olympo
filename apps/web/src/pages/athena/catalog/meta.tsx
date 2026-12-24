@@ -10,7 +10,16 @@ export function AdNote({ ad, onAccept }: { ad: Ad; onAccept: (productId: string,
   const i = ad.info;
   if (!i) return null;
   const confidence: Record<string, string> = { alta: 'muy probable', media: 'probable', baja: 'poco seguro' };
-  if (ad.productId && i.decision === 'auto' && i.product?.id === ad.productId) return <span className="sub" title={i.reason}>Lo asignó Athena por el texto del anuncio</span>;
+  if (ad.productId && i.decision === 'auto' && i.product?.id === ad.productId) {
+    // Con otro precio en el catálogo, Athena le cobraría al cliente algo distinto a lo que dice el anuncio: se muestra a la vista.
+    const warning = /^Ojo: .*?precio correcto\./.exec(i.reason)?.[0];
+    return (
+      <span className="sub" title={i.reason}>
+        Lo asignó Athena por {i.status === 'chat' ? 'el mensaje con el que llega el cliente' : 'el texto del anuncio'}
+        {warning && <span style={{ display: 'block', color: 'var(--color-warn, #b45309)' }}>{warning}</span>}
+      </span>
+    );
+  }
   if (ad.productId && i.decision === 'nuevo' && i.product?.id === ad.productId && i.product.active === false) return <span className="sub" style={{ color: 'var(--color-warn, #b45309)' }} title={i.reason}>Producto nuevo: Athena creó un borrador apagado. Revísalo en Productos.</span>;
   if (ad.productId && i.decision === 'nuevo' && i.product?.id === ad.productId) return <span className="sub" title={i.reason}>Producto nuevo que detectó Athena; ya está encendido</span>;
   if (ad.productId) return null;
@@ -54,6 +63,14 @@ export function MetaPanel({ onReviewed }: { onReviewed: () => Promise<void> }) {
     }
   }
   if (!m) return null;
+  /** Va con Meta conectado o sin conectar: sin Meta, Athena se guía por el mensaje con el que llega el cliente. */
+  const sureSwitch = (st: MetaStatus) => (
+    <label className="switch" title="Cada anuncio queda con el producto que más se le parece por lo que vende y por el precio, sin esperar a que alguien acepte la sugerencia. Si Meta no deja leer el anuncio, Athena usa el mensaje con el que llega el cliente. Solo cambia esta empresa.">
+      <input type="checkbox" role="switch" checked={st.sure} disabled={busy} onChange={(e) => void run(() => api('PATCH', '/api/athena/meta', { sure: e.target.checked }))} aria-label="Asignar los anuncios sin dudar, por producto y precio" />
+      <span className="switch-track" aria-hidden="true" />
+      <span className="switch-label">Asignar sin dudar (producto + precio)</span>
+    </label>
+  );
   const date = (d: string) => new Date(d).toLocaleDateString('es-CO', { day: 'numeric', month: 'short', year: 'numeric' });
   return (
     <div style={{ margin: '0 16px 12px' }}>
@@ -64,6 +81,7 @@ export function MetaPanel({ onReviewed }: { onReviewed: () => Promise<void> }) {
           Si está segura, lo asigna; si duda, te deja una sugerencia; y si es un producto que no está en el catálogo, crea un borrador apagado para que lo revises. Solo lee: no cambia nada en tus anuncios.
           <div className="actions" style={{ marginTop: 8 }}>
             {isAdmin ? <button className="btn primary sm" onClick={() => setConnecting(true)}>Conectar Meta</button> : <span className="small muted">Pídele al administrador que conecte Meta.</span>}
+            {isAdmin && sureSwitch(m)}
           </div>
         </div>
       ) : (
@@ -83,6 +101,7 @@ export function MetaPanel({ onReviewed }: { onReviewed: () => Promise<void> }) {
                 <span className="switch-label">{m.autoAssign ? 'Asigna sola los anuncios nuevos' : 'Solo sugiere'}</span>
               </label>
             )}
+            {isAdmin && sureSwitch(m)}
             {isAdmin && <button className="btn sm ghost" disabled={busy} onClick={() => setConnecting(true)}>{m.failing ? 'Volver a conectar' : 'Cambiar el permiso'}</button>}
             {isAdmin && <button className="btn sm ghost" disabled={busy} onClick={() => window.confirm('¿Desconectar Meta? Los anuncios nuevos dejarán de asignarse solos. Lo que ya se asignó se queda.') && void run(() => api('DELETE', '/api/athena/meta'))}>Desconectar</button>}
           </div>
