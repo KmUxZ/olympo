@@ -42,3 +42,11 @@ services:
         sync: false
       - key: HOJAS_VENTAS
         sync: false
+      # Reporte de una segunda empresa, con el mismo bot, en su propio grupo. Si falta alguna de las dos primeras, no sale.
+      # Una hoja que guarda la hora de otro país lleva su zona: «id:pestaña@America/Los_Angeles».
+      - key: TELEGRAM_CHAT_2
+        sync: false
+      - key: HOJAS_VENTAS_2
+        sync: false
+      - key: REPORTE_NOMBRE_2
+        sync: false

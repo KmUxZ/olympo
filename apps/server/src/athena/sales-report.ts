@@ -3,6 +3,8 @@
 // - Athena y vendedores se cuentan por lo que está en las hojas. El grupo ya no recibe /ventas: el bot no lo atiende.
 // Las hojas se leen como las ve cualquiera con el enlace. Nada privado va en el código: el token del bot, el grupo y las
 // hojas llegan por variables del servidor (TELEGRAM_TOKEN, TELEGRAM_CHAT, HOJAS_VENTAS). Si falta alguna, esto queda apagado.
+// Una segunda empresa puede tener su propio reporte, con el mismo bot, en otro grupo y con otras hojas: TELEGRAM_CHAT_2,
+// HOJAS_VENTAS_2, REPORTE_NOMBRE_2 (su nombre en la imagen) y, si se quiere el costo por venta, REPORTE_EMPRESA_2.
 // El reporte solo lleva cantidades: ni nombres, ni celulares, ni direcciones de clientes.
 // Si la empresa tiene Meta conectado (solo lectura), suma lo gastado hoy en anuncios por página y saca el costo por venta.
 // La empresa es la de REPORTE_EMPRESA o, si no se dice, la única que tenga Meta conectado. Sin Meta, el reporte sale igual.
@@ -33,6 +35,8 @@ const add = (t: Tally, k: string, n = 1) => t.set(k, (t.get(k) ?? 0) + n);
 const sum = (t: Tally) => [...t.values()].reduce((a, b) => a + b, 0);
 
 export interface SalesReport {
+  /** Nombre de la empresa en el título. Vacío en el reporte principal. */
+  title?: string;
   day: { year: number; month: number; day: number };
   /** «5:41 p. m.» */
   cut: string;
@@ -92,8 +96,9 @@ export async function spendCompany(): Promise<{ company: string | null; error: s
   return { company: null, error: `Meta está desconectado (vuelve a conectarlo en Athena → Anuncios). ${why}`.slice(0, 300) };
 }
 
-async function spendToday(day: string, known: string[]): Promise<SalesReport['spend']> {
-  const pick = await spendCompany().catch(() => ({ company: null, error: '' }));
+async function spendToday(s: Settings, day: string, known: string[]): Promise<SalesReport['spend']> {
+  // El segundo reporte solo lleva costo si se dice de qué empresa es: nunca toma por su cuenta el Meta de otra.
+  const pick = s.second ? { company: s.company || null, error: '' } : await spendCompany().catch(() => ({ company: null, error: '' }));
   const failed = (error: string): SalesReport['spend'] => ({ byPage: new Map(), total: 0, currency: '', error });
   if (!pick.company) return pick.error ? failed(pick.error) : null;
   try {
@@ -112,17 +117,37 @@ async function spendToday(day: string, known: string[]): Promise<SalesReport['sp
   }
 }
 
-interface Settings { token: string; chat: string; sheets: { name: string; id: string; gid: string }[] }
+interface Settings {
+  token: string; chat: string;
+  /** `tz`: zona horaria en que la hoja guarda la marca temporal, si no es la de Colombia. */
+  sheets: { name: string; id: string; gid: string; tz?: string }[];
+  /** Solo en el reporte de la segunda empresa. */
+  second?: boolean; title?: string; company?: string;
+}
+
+const validZone = (tz: string): boolean => { try { new Intl.DateTimeFormat('en', { timeZone: tz }); return true; } catch { return false; } };
 
 /** Lo que hace falta para que el reporte funcione, o nulo si no está configurado (así queda apagado sin romper nada). */
-export function settings(): Settings | null {
+export function settings(suffix: '' | '_2' = ''): Settings | null {
   const token = (process.env.TELEGRAM_TOKEN ?? '').trim();
-  const chat = (process.env.TELEGRAM_CHAT ?? '').trim();
+  const chat = (process.env[`TELEGRAM_CHAT${suffix}`] ?? '').trim();
   // HOJAS_VENTAS trae las dos hojas separadas por coma, País y Bogotá primero: «id:pestaña,id».
-  const parts = (process.env.HOJAS_VENTAS ?? '').split(',').map((p) => p.trim()).filter(Boolean);
+  // Si una hoja guarda la hora de otro país, se le agrega su zona: «id:pestaña@America/Los_Angeles».
+  const parts = (process.env[`HOJAS_VENTAS${suffix}`] ?? '').split(',').map((p) => p.trim()).filter(Boolean);
   if (!/^\d+:[A-Za-z0-9_-]+$/.test(token) || !/^-?\d+$/.test(chat)) return null;
-  if (parts.length !== 2 || !parts.every((p) => /^[A-Za-z0-9_-]{20,}(:\d+)?$/.test(p))) return null;
-  return { token, chat, sheets: parts.map((p, i) => ({ name: SHEET_NAMES[i], id: p.split(':')[0], gid: p.split(':')[1] ?? '' })) };
+  if (parts.length !== 2 || !parts.every((p) => /^[A-Za-z0-9_-]{20,}(:\d+)?(@[A-Za-z_/+-]+)?$/.test(p) && (!p.includes('@') || validZone(p.split('@')[1])))) return null;
+  const sheets = parts.map((p, i) => {
+    const [ref, tz] = p.split('@');
+    return { name: SHEET_NAMES[i], id: ref.split(':')[0], gid: ref.split(':')[1] ?? '', ...(tz ? { tz } : {}) };
+  });
+  if (!suffix) return { token, chat, sheets };
+  return { token, chat, sheets, second: true, title: (process.env.REPORTE_NOMBRE_2 ?? '').trim().slice(0, 24), company: (process.env.REPORTE_EMPRESA_2 ?? '').trim() };
+}
+
+/** Todos los reportes configurados: el principal y el de la segunda empresa. Dos con el mismo grupo no se admiten. */
+export function allSettings(): Settings[] {
+  const first = settings(), second = settings('_2');
+  return [first, second && second.chat !== first?.chat ? second : null].filter((x): x is Settings => !!x);
 }
 
 /** «THE BASIC» → «The Basic», con el nombre único de la página si se escribe de varias formas. */
@@ -138,7 +163,7 @@ export function clock(at: Date): string {
 }
 
 /** Cuenta las filas de una hoja (la primera es la de títulos) por página, separando las de Athena de las de los vendedores. */
-export function countRows(rows: string[][], into: { athena: Tally; sellers: Tally; phones: Tally }): { athena: number; sellers: number; lastRow: string } {
+export function countRows(rows: string[][], into: { athena: Tally; sellers: Tally; phones: Tally }, hour = (t: string) => t): { athena: number; sellers: number; lastRow: string } {
   const head = (rows[0] ?? []).map((c) => c.toUpperCase());
   const col = (...prefixes: string[]) => head.findIndex((c) => prefixes.some((p) => c.startsWith(p)));
   const seller = col('VENDEDOR'), page = col('PÁGINA', 'PAGINA'), p1 = col('CELULAR 1'), p2 = col('CELULAR 2');
@@ -151,7 +176,7 @@ export function countRows(rows: string[][], into: { athena: Tally; sellers: Tall
     add(isAthena ? into.athena : into.sellers, name);
     if (isAthena) athena++; else sellers++;
     for (const phone of new Set([p1 >= 0 ? phoneKey(row[p1] ?? '') : '', p2 >= 0 ? phoneKey(row[p2] ?? '') : ''])) if (phone) add(into.phones, phone);
-    const time = /\s(\d{1,2}:\d{2})/.exec(row[0] ?? '')?.[1].padStart(5, '0') ?? '';
+    const time = hour(/\s(\d{1,2}:\d{2})/.exec(row[0] ?? '')?.[1].padStart(5, '0') ?? '');
     if (time > lastRow) lastRow = time;
   }
   return { athena, sellers, lastRow };
@@ -180,8 +205,8 @@ export function lastBatch(notes: { at: Date; body: string }[]): { reported: Tall
   return { reported: readNotes(batch.map((n) => n.body).join(' ')), at: batch.at(-1)?.at ?? null };
 }
 
-async function sheetRows(id: string, gid: string, day: string, next: string): Promise<string[][]> {
-  const q = new URLSearchParams({ tqx: 'out:csv', headers: '1', tq: `select * where A >= datetime '${day} 00:00:00' and A < datetime '${next} 00:00:00'` });
+async function sheetRows(id: string, gid: string, from: string, to: string): Promise<string[][]> {
+  const q = new URLSearchParams({ tqx: 'out:csv', headers: '1', tq: `select * where A >= datetime '${from}' and A < datetime '${to}'` });
   if (gid) q.set('gid', gid);
   for (let attempt = 0; ; attempt++) {
     try {
@@ -196,6 +221,21 @@ async function sheetRows(id: string, gid: string, day: string, next: string): Pr
   }
 }
 
+/** Ese instante como lo escribe una hoja que está en la zona `tz`: «2026-12-23 21:00:00». */
+const sheetTime = (tz: string, at: Date): string => {
+  const p = localParts(tz, at), two = (n: number) => String(n).padStart(2, '0');
+  return `${iso(p.year, p.month, p.day)} ${two(p.hour)}:${two(p.minute)}:00`;
+};
+
+/** Pasa «10:26» de la zona de la hoja a la hora de Colombia («13:26»). */
+function toColombia(time: string, tz: string, now: Date): string {
+  if (!time || tz === TZ) return time;
+  const minutes = (z: string) => { const p = localParts(z, now); return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute) / 60_000; };
+  const [h, m] = time.split(':').map(Number);
+  const t = (((h * 60 + m + minutes(TZ) - minutes(tz)) % 1440) + 1440) % 1440;
+  return `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`;
+}
+
 const iso = (y: number, m: number, d: number) => new Date(Date.UTC(y, m - 1, d)).toISOString().slice(0, 10);
 
 /** Arma el reporte de hoy: lee las dos hojas y lo último que reportaron los vendedores en el grupo. */
@@ -204,8 +244,12 @@ export async function buildReport(s: Settings, now = new Date()): Promise<SalesR
   const tallies = { athena: new Map<string, number>(), sellers: new Map<string, number>(), phones: new Map<string, number>() };
   const bySheet: SalesReport['bySheet'] = [];
   let lastRow = '';
+  // El día va de medianoche a medianoche en Colombia, aunque la hoja guarde la hora de otro país.
+  const start = startOfLocalDay(TZ, now), end = new Date(start.getTime() + 86_400_000);
   for (const sheet of s.sheets) {
-    const n = countRows(await sheetRows(sheet.id, sheet.gid, iso(p.year, p.month, p.day), iso(p.year, p.month, p.day + 1)), tallies);
+    const tz = sheet.tz ?? TZ;
+    const rows = await sheetRows(sheet.id, sheet.gid, sheetTime(tz, start), sheetTime(tz, end));
+    const n = countRows(rows, tallies, (t) => toColombia(t, tz, now));
     bySheet.push({ name: sheet.name, athena: n.athena, sellers: n.sellers });
     if (n.lastRow > lastRow) lastRow = n.lastRow;
   }
@@ -213,8 +257,9 @@ export async function buildReport(s: Settings, now = new Date()): Promise<SalesR
     `SELECT sent_at, body FROM athena_sales_report_notes WHERE chat_id = $1 AND sent_at >= $2 ORDER BY sent_at`, [s.chat, startOfLocalDay(TZ, now)],
   )).rows.map((r) => ({ at: new Date(r.sent_at), body: r.body }));
   const { reported, at } = lastBatch(notes);
-  const spend = await spendToday(iso(p.year, p.month, p.day), [...new Set([...tallies.athena.keys(), ...tallies.sellers.keys()])]);
+  const spend = await spendToday(s, iso(p.year, p.month, p.day), [...new Set([...tallies.athena.keys(), ...tallies.sellers.keys()])]);
   return {
+    ...(s.title ? { title: s.title } : {}),
     day: { year: p.year, month: p.month, day: p.day }, cut: clock(now), athena: tallies.athena, sellers: tallies.sellers, bySheet,
     repeated: [...tallies.phones.values()].filter((n) => n > 1).length, lastRow, reported, reportedAt: at ? clock(at) : '', spend,
   };
@@ -224,7 +269,7 @@ export function caption(r: SalesReport): string {
   // Todo sale del formulario: Athena y vendedores por lo que está en la hoja, para que cuadre con ella.
   const a = sum(r.athena), v = sum(r.sellers);
   const sp = r.spend && !r.spend.error ? `\nGasto Meta ${money(r.spend.total, r.spend.currency)} · Costo por venta ${a + v ? money(r.spend.total / (a + v), r.spend.currency) : '—'}` : r.spend?.error ? `\nSin costo por venta: ${r.spend.error}` : '';
-  return `Ventas ${r.day.day}/${r.day.month} · corte ${r.cut}\nAthena ${a} · Vendedores ${v} · Total ${a + v}${sp}`;
+  return `Ventas ${r.title ? `${r.title} ` : ''}${r.day.day}/${r.day.month} · corte ${r.cut}\nAthena ${a} · Vendedores ${v} · Total ${a + v}${sp}`;
 }
 
 /** Costo por venta de una página: «$12.345», «sin ventas» si gastó sin vender, o vacío si no gastó. */
@@ -300,7 +345,7 @@ export async function drawReport(r: SalesReport): Promise<Buffer> {
   ctx.fillRect(0, 0, W, H);
 
   font(13, true); text('O L Y M P O   ·   A T H E N A', PAD, 44, BOLT);
-  font(30, true); text(`Ventas del ${r.day.day}/${r.day.month}/${r.day.year}`, PAD, 84, INK);
+  font(30, true); text(`Ventas ${r.title ? `${r.title} ` : ''}del ${r.day.day}/${r.day.month}/${r.day.year}`, PAD, 84, INK);
   font(15); text(`Corte: ${r.cut}`, PAD, 110, DIM);
 
   // Tres cifras grandes: Athena, vendedores y total.
@@ -369,18 +414,22 @@ async function telegram<T = unknown>(s: Settings, method: string, fields: Record
   return data.result as T;
 }
 
-let sending: Promise<void> | null = null;
+/** Reportes saliendo en este momento, por grupo. */
+const sending = new Map<string, Promise<void>>();
 
 /** Arma el reporte y lo manda al grupo. Si ya hay uno saliendo, no se arma otro: sirve ese. */
 export function sendReport(s: Settings, now = new Date()): Promise<void> {
-  sending ??= (async () => {
+  const running = sending.get(s.chat);
+  if (running) return running;
+  const job = (async () => {
     const report = await buildReport(s, now);
     let image: Buffer | null = null;
     try { image = await drawReport(report); } catch { /* sin imagen se manda en texto */ }
     if (image) await telegram(s, 'sendPhoto', { chat_id: s.chat, caption: caption(report) }, image);
     else await telegram(s, 'sendMessage', { chat_id: s.chat, text: asText(report) });
-  })().finally(() => { sending = null; });
-  return sending;
+  })().finally(() => { sending.delete(s.chat); });
+  sending.set(s.chat, job);
+  return job;
 }
 
 interface Update { update_id: number; message?: Message; edited_message?: Message }
@@ -405,11 +454,8 @@ export function slotOf(now: Date): string {
   return `${iso(p.year, p.month, p.day)} ${String(p.hour).padStart(2, '0')}`;
 }
 
-/** Manda el reporte de la hora si todavía no salió. La casilla se guarda en la base: un reinicio no lo repite. */
-export async function hourlyTick(now = new Date()): Promise<boolean> {
-  const s = settings();
-  const slot = slotOf(now);
-  if (!s || !slot) return false;
+/** Manda el reporte de la hora de un grupo si todavía no salió. La casilla se guarda en la base: un reinicio no lo repite. */
+async function hourlyFor(s: Settings, slot: string, now: Date): Promise<boolean> {
   const taken = await db.query(`INSERT INTO athena_sales_report_sent (slot) VALUES ($1) ON CONFLICT DO NOTHING RETURNING slot`, [slot]);
   if (!taken.rows.length) return false;
   try {
@@ -424,22 +470,39 @@ export async function hourlyTick(now = new Date()): Promise<boolean> {
   return true;
 }
 
+/** Manda los reportes de la hora. Cada empresa va por su lado: si uno falla, el otro sale igual. */
+export async function hourlyTick(now = new Date()): Promise<boolean> {
+  const slot = slotOf(now);
+  if (!slot) return false;
+  let sent = false, failure: unknown = null;
+  for (const s of allSettings()) {
+    try {
+      if (await hourlyFor(s, s.second ? `${slot} #2` : slot, now)) sent = true;
+    } catch (err) {
+      failure ??= err;
+    }
+  }
+  if (failure) throw failure;
+  return sent;
+}
+
 /**
- * Escucha el grupo mientras el servidor esté arriba. Telegram retiene los mensajes hasta que se le confirma que llegaron,
+ * Escucha los grupos (es un solo bot, así que una sola lectura) mientras el servidor esté arriba. Telegram retiene los mensajes hasta que se le confirma que llegaron,
  * así que lo que se escriba durante un reinicio se atiende al volver. Devuelve cómo detenerlo.
  */
 export function listen(log: { error: (o: unknown, msg?: string) => void }): () => void {
-  const s = settings();
-  if (!s) return () => {};
+  const all = allSettings();
+  if (!all.length) return () => {};
   let stopped = false, offset = 0;
   const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
   void (async () => {
     while (!stopped) {
       try {
-        const updates = await telegram<Update[]>(s, 'getUpdates', { timeout: '25', offset: String(offset), allowed_updates: '["message","edited_message"]' }, undefined, 40_000);
+        const updates = await telegram<Update[]>(all[0], 'getUpdates', { timeout: '25', offset: String(offset), allowed_updates: '["message","edited_message"]' }, undefined, 40_000);
         for (const u of updates) {
           offset = Math.max(offset, u.update_id + 1);
-          await handleUpdate(s, u).catch((err) => log.error(err, 'reporte de ventas: no se pudo atender un mensaje del grupo'));
+          // Cada reporte solo atiende su grupo.
+          for (const s of all) await handleUpdate(s, u).catch((err) => log.error(err, 'reporte de ventas: no se pudo atender un mensaje del grupo'));
         }
       } catch (err) {
         if (stopped) break;

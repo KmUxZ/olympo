@@ -13,10 +13,13 @@ const HOJAS: Record<string, string> = {
     '9/12/2026 17:38:40,Laura,basico  store,3110000000,,120000',
     '9/12/2026 11:00:00,Camilo,Oulet Colombia,3120000000,,80000',
   ]),
+  segundaPaisYBogota00000003: hoja(['23/12/2026 21:30:00,Athena,EFFI 1,3140000000,,1', '24/12/2026 10:26:30,Luis,EFFI 2,3150000000,,1']),
+  segundaDeOficina0000000004: hoja(['24/12/2026 13:01:04,Javier,EFFI 3,3160000000,,1']),
   hojaDeOficina0000000000002: hoja(['9/12/2026 7:00:00,Athena,Moteros Club,3130000000,,50000']),
 };
 // Meta de mentira: una cuenta, lo gastado hoy por anuncio, la página de cada anuncio y el nombre de cada página.
 const graphCalls: string[] = [];
+const consultas: string[] = [];
 const META: Record<string, unknown> = {
   '/me/adaccounts': { data: [{ account_id: '111', currency: 'COP' }] },
   '/act_111/insights': { data: [{ ad_id: 'a1', spend: '60000' }, { ad_id: 'a2', spend: '30000.4' }, { ad_id: 'a3', spend: '50000' }, { ad_id: 'a4', spend: '0' }, { ad_id: 'a5', spend: '25000' }] },
@@ -40,6 +43,7 @@ const server = createServer((req, res) => {
       return res.end(JSON.stringify(body ?? { error: { message: 'no existe', code: 100 } }));
     }
     const sheet = /^\/spreadsheets\/d\/([^/]+)\/gviz\/tq$/.exec(url.pathname)?.[1];
+    if (sheet) consultas.push(`${sheet} ${url.searchParams.get('tq')}`);
     if (sheet) { res.writeHead(HOJAS[sheet] ? 200 : 404, { 'content-type': 'text/csv; charset=utf-8' }); return res.end(HOJAS[sheet] ?? ''); }
     calls.push({ path: url.pathname, body: Buffer.concat(chunks) });
     res.writeHead(200, { 'content-type': 'application/json' });
@@ -115,6 +119,32 @@ const fallo = await R.hourlyTick(t(19, 5)).then(() => '', (e: Error) => e.messag
 const casilla = (await db.query(`SELECT 1 FROM athena_sales_report_sent WHERE slot = '2026-12-09 19'`)).rows.length;
 check('si la hoja falla no manda nada y lo reintenta después', fallo === 'hoja_no_legible' && casilla === 0 && calls.length === 2, [fallo, casilla]);
 check('el error no lleva el token ni la hoja', !fallo.includes(TOKEN) && !fallo.includes('hojaQueNoExiste'));
+
+// ── Una segunda empresa, en su propio grupo ──
+process.env.HOJAS_VENTAS = 'hojaDePaisYBogota000000001:42,hojaDeOficina0000000000002';
+check('sin las variables de la segunda empresa solo hay un reporte', R.allSettings().length === 1 && R.settings('_2') === null);
+Object.assign(process.env, { TELEGRAM_CHAT_2: '-300400', REPORTE_NOMBRE_2: 'Tienda Dos', HOJAS_VENTAS_2: 'segundaPaisYBogota00000003:7@America/Los_Angeles,segundaDeOficina0000000004:8' });
+const dos = R.settings('_2')!;
+check('con ellas hay dos, y el principal queda igual', R.allSettings().length === 2 && JSON.stringify(R.settings()) === JSON.stringify(s) && dos.sheets[0].tz === 'America/Los_Angeles' && dos.sheets[1].tz === undefined, R.allSettings());
+const n24 = (h: number, m: number) => new Date(Date.UTC(2026, 11, 24, h + 5, m));
+consultas.length = 0;
+const rep2 = await R.buildReport(dos, n24(13, 54));
+check('la hoja en otra zona se pide por el día de Colombia, y la otra igual que siempre', consultas[0].includes(`>= datetime '2026-12-23 21:00:00' and A < datetime '2026-12-24 21:00:00'`) && consultas[1].includes(`>= datetime '2026-12-24 00:00:00' and A < datetime '2026-12-25 00:00:00'`), consultas);
+check('cuenta la segunda empresa aparte, con la última venta en hora de Colombia', R.caption(rep2) === 'Ventas Tienda Dos 24/12 · corte 1:54 p. m.\nAthena 1 · Vendedores 2 · Total 3' && rep2.lastRow === '13:26' && rep2.spend === null, rep2);
+check('una zona mal escrita apaga solo ese reporte', (() => { const v = process.env.HOJAS_VENTAS_2; process.env.HOJAS_VENTAS_2 = v!.replace('Los_Angeles', 'Los_Angelitos'); const n = R.allSettings().length; process.env.HOJAS_VENTAS_2 = v; return n === 1; })());
+calls.length = 0;
+const pide = msg(20, '/reporte', n24(13, 54), -300400);
+check('/reporte en el segundo grupo contesta solo ahí', await R.handleUpdate(s, pide, n24(13, 54)) === 'nada' && await R.handleUpdate(dos, pide, n24(13, 54)) === 'reporte' && calls.length === 1 && calls[0].body.toString().includes('-300400') && !calls[0].body.toString().includes('-100200'));
+calls.length = 0;
+await Promise.all([R.sendReport(s, n24(14, 0)), R.sendReport(dos, n24(14, 0))]);
+check('si se piden a la vez, cada grupo recibe el suyo', calls.length === 2 && ['-100200', '-300400'].every((g) => calls.filter((c) => c.body.toString().includes(g)).length === 1));
+calls.length = 0;
+check('a la hora salen los dos, una sola vez', await R.hourlyTick(n24(14, 5)) === true && calls.length === 2 && await R.hourlyTick(n24(14, 9)) === false && calls.length === 2, calls.length);
+process.env.HOJAS_VENTAS = 'hojaQueNoExiste00000000001,hojaDeOficina0000000000002';
+calls.length = 0;
+const falla1 = await R.hourlyTick(n24(15, 5)).then(() => '', (e: Error) => e.message);
+check('si una empresa falla, la otra recibe el suyo', falla1 === 'hoja_no_legible' && calls.length === 1 && calls[0].body.toString().includes('-300400'), [falla1, calls.length]);
+for (const k of ['TELEGRAM_CHAT_2', 'REPORTE_NOMBRE_2', 'HOJAS_VENTAS_2']) delete process.env[k];
 
 delete process.env.TELEGRAM_TOKEN;
 check('sin el token queda apagado', R.settings() === null && await R.hourlyTick(t(20, 5)) === false);
