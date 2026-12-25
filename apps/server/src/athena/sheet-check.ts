@@ -8,7 +8,39 @@ const TTL = 60_000;
 
 export interface SheetRef { id: string; gid: string }
 export interface SheetSale { when: string; seller: string; value: string; phones: string[]; /** Datos para mostrar la venta: pueden faltar si la hoja no trae esa columna. */ name: string; page: string; city: string; order: string }
-export interface PriorSale { when: string; seller: string; value: string; sheet: 'domicilio' | 'oficina' }
+export interface PriorSale { when: string; seller: string; value: string; sheet: 'domicilio' | 'oficina'; /** Lo que dice la columna «Pedido» de esa venta. */ order: string }
+
+/** Horas desde la fecha de una fila de la hoja («22/12/2026 5:09:22» o «2026-12-22 05:09:22», hora de Colombia). Null si no se entiende. */
+export function hoursAgo(when: string, now = Date.now()): number | null {
+  const t = when.trim();
+  let m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?/.exec(t);
+  let y: number, mo: number, d: number, h = 0, mi = 0, s = 0;
+  if (m) { d = +m[1]; mo = +m[2]; y = +m[3]; h = +(m[4] ?? 0); mi = +(m[5] ?? 0); s = +(m[6] ?? 0); }
+  else {
+    m = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?)?/.exec(t);
+    if (!m) return null;
+    y = +m[1]; mo = +m[2]; d = +m[3]; h = +(m[4] ?? 0); mi = +(m[5] ?? 0); s = +(m[6] ?? 0);
+  }
+  const at = Date.UTC(y, mo - 1, d, h + 5, mi, s);
+  return Number.isFinite(at) ? (now - at) / 3_600_000 : null;
+}
+
+/** Palabras que dicen qué producto es (sin tallas, números ni colores): «12 BÓXER T:M SURTIDOS» → bóxer. */
+const NOT_PRODUCT = new Set(['talla', 'tallas', 'surtido', 'surtidos', 'surtida', 'surtidas', 'color', 'colores', 'negro', 'negra', 'negros', 'negras', 'blanco', 'blanca', 'blancos', 'blancas', 'azul', 'azules', 'rojo', 'roja', 'rojos', 'rojas', 'gris', 'grises', 'verde', 'verdes', 'beige', 'beis', 'cafe', 'rosado', 'rosada', 'amarillo', 'amarilla', 'morado', 'morada', 'para', 'caballero', 'dama', 'hombre', 'mujer', 'pack', 'gratis', 'promo', 'promocion', 'unidad', 'unidades', 'pares', 'combo', 'referencia', 'mismo', 'misma', 'otro', 'otra', 'con', 'sin', 'del', 'los', 'las']);
+function productWords(text: string): Set<string> {
+  const words = (text ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().split(/[^a-z]+/)
+    .filter((w) => w.length >= 4 && !NOT_PRODUCT.has(w))
+    // Singular, para que «boxers» y «boxer» cuenten igual.
+    .map((w) => w.replace(/(es|s)$/, ''));
+  return new Set(words.filter((w) => w.length >= 4));
+}
+/** ¿Dos pedidos hablan de productos distintos? Solo dice que sí cuando los dos traen productos y no comparten ninguno. */
+export function differentProducts(a: string, b: string): boolean {
+  const x = productWords(a), y = productWords(b);
+  if (!x.size || !y.size) return false;
+  for (const w of x) if (y.has(w)) return false;
+  return true;
+}
 
 /** Identificador de la hoja y de la pestaña a partir del enlace que se copia del navegador. */
 export function sheetRefOf(url: string): SheetRef | null {
@@ -97,7 +129,7 @@ export async function priorSale(sheets: { home: string; office: string }, phones
     if (!ref) continue;
     try {
       const hit = (await recentSales(ref, days, fresh)).filter((s) => s.phones.some((p) => keys.has(p))).at(-1);
-      if (hit) found = { when: hit.when, seller: hit.seller, value: hit.value, sheet };
+      if (hit) found = { when: hit.when, seller: hit.seller, value: hit.value, sheet, order: hit.order };
     } catch {
       // Sin lectura no hay comprobación: la venta sigue su camino.
     }

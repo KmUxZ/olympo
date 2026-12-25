@@ -13,7 +13,9 @@ import type { CatalogPhoto, Knowledge, Tools, Turn } from './brain.ts';
 import { categoriesOf, isMobile, missingForForm, nameProblem, contactPhoneProblem, sendSale } from './form-orders.ts';
 import type { FormConfig } from './form-orders.ts';
 import { FormError } from './gforms.ts';
-import { priorSale } from './sheet-check.ts';
+import { differentProducts, hoursAgo, priorSale } from './sheet-check.ts';
+/** Desde cuántas horas después de la venta anterior, otro producto cuenta como compra nueva. */
+const NEW_PURCHASE_HOURS = Number(process.env.ATHENA_NEW_PURCHASE_HOURS ?? 12);
 import { noteAI, recordSpend, spendOf, usageMeta } from './health.ts';
 import { BASE_MODEL, pickModel } from './model-select.ts';
 import { notify } from './alerts.ts';
@@ -651,7 +653,14 @@ function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: n
               }
               return 'No se registró: este pedido ya está en la hoja con el mismo valor, así que la venta ya está hecha. No lo registres ni le mandes otro resumen. Responde solo lo que el cliente escribió, en una frase. Si quiere otra compra distinta o cambiar algo, usa pasar_a_humano con el motivo y lo que pide.';
             }
-            if (prior && !reviewed) {
+            // Un cliente que vuelve otro día por otro producto es una compra nueva: se registra sin frenarla.
+            // Solo se frena cuando puede ser la misma venta: del mismo día, o con el mismo producto (o sin saber cuál era).
+            const age = prior ? hoursAgo(prior.when) : null;
+            const newPurchase = Boolean(prior && !reviewed && age !== null && age >= NEW_PURCHASE_HOURS && differentProducts(prior.order, d.productos ?? ''));
+            if (prior && newPurchase) {
+              await addMessage(c, 'sistema', `Este celular ya tenía una venta del ${prior.when} (${prior.order || 'otro pedido'}), pero esta es otra compra con otro producto: Athena la registra como venta nueva.`);
+            }
+            if (prior && !reviewed && !newPurchase) {
               const value = Number(prior.value) > 0 ? `, por ${cop(Number(prior.value))}` : '';
               await handoff(c, `Este celular ya tiene un pedido en la hoja de ${prior.sheet === 'oficina' ? 'oficina' : 'País y Bogotá'} (lo subió ${prior.seller || 'alguien del equipo'} el ${prior.when}${value}). Athena no registró otro: revisar si es la misma venta o una compra nueva. Los datos de este pedido están en la conversación`);
               return 'No se registró otro pedido: este cliente ya tiene uno registrado hace poco. La conversación se pasó a una persona para revisarlo. Dile al cliente, en una frase, que alguien del equipo le confirma su pedido en un momento. No le digas que quedó registrado ni le mandes el resumen.';
