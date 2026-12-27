@@ -208,13 +208,11 @@ export async function releaseHolds(companyId?: string): Promise<void> {
     try {
       if (!r.is_live) { await engine.shadowReply(r.company_id, r.id, new Date(r.hold_at)); continue; }
       // En vivo solo se responde si sigue encendido y nadie más respondió mientras tanto.
-      const ok = (await db.query<{ live: boolean; role: string | null }>(
-        `SELECT coalesce(l.live_enabled, false) AS live,
-                (SELECT role FROM athena_messages m WHERE m.conversation_id = c.id AND m.role <> 'sistema' ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS role
-         FROM athena_conversations c LEFT JOIN athena_lines l ON l.id = c.line_id WHERE c.id = $1`,
+      const ok = (await db.query<{ live: boolean }>(
+        `SELECT coalesce(l.live_enabled, false) AS live FROM athena_conversations c LEFT JOIN athena_lines l ON l.id = c.line_id WHERE c.id = $1`,
         [r.id],
       )).rows[0];
-      if (ok?.live && ok.role === 'cliente') await engine.liveReply(r.company_id, r.id, new Date(r.hold_at));
+      if (ok?.live && (await engine.unansweredAt(r.id))) await engine.liveReply(r.company_id, r.id, new Date(r.hold_at));
     } catch {
       // un chat que falla no frena a los demás
     }
@@ -262,8 +260,8 @@ async function leftWaiting(companyId: string, externalId: string): Promise<boole
   const { rows } = await db.query(
     `SELECT 1 FROM athena_conversations c
       WHERE c.company_id = $1 AND c.external_id = $2 AND c.is_live AND c.status = 'bot' AND c.hold_until IS NULL AND c.quiet_at IS NULL
-        AND (SELECT m.role FROM athena_messages m WHERE m.conversation_id = c.id AND m.role <> 'sistema' AND m.created_at > now() - interval '10 minutes'
-              ORDER BY m.created_at DESC, m.id DESC LIMIT 1) = 'cliente'`,
+        AND EXISTS (SELECT 1 FROM (SELECT m.created_at FROM athena_messages m WHERE m.conversation_id = c.id AND m.role = 'cliente' ORDER BY m.created_at DESC, m.id DESC LIMIT 1) w
+                     WHERE w.created_at > now() - interval '10 minutes' AND ${engine.UNANSWERED('c.id', 'w.created_at')})`,
     [companyId, externalId],
   );
   return rows.length > 0;
@@ -771,6 +769,8 @@ async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string, ado
 async function ingestLive(s: ShadowRow, conv: engine.Conversation, dated: pancake.RemoteMessage[], adopting = false, quiet = false): Promise<number> {
   // Lo que Athena ya envió vuelve en la lectura como mensaje de la página: no es una persona ni un mensaje nuevo.
   const own = new Set((await db.query<{ body: string }>(`SELECT body FROM athena_messages WHERE conversation_id = $1 AND (role = 'athena' OR (role = 'persona' AND external_id IS NULL))`, [conv.id])).rows.map((r) => r.body.trim()));
+  // Pancake devuelve los textos en un solo renglón: así también se reconoce una respuesta de varios párrafos.
+  const ownFlat = new Set([...own].map((t) => pancake.flatText(t)));
   // Si antes se apartó porque alguien respondió desde Pancake y ahora la opción está encendida, la retoma.
   if (s.live_enabled && s.live_over_staff && conv.status === 'humano') {
     const last = (await db.query<{ body: string }>(`SELECT body FROM athena_messages WHERE conversation_id = $1 AND role = 'sistema' ORDER BY created_at DESC, id DESC LIMIT 1`, [conv.id])).rows[0];
@@ -784,12 +784,15 @@ async function ingestLive(s: ShadowRow, conv: engine.Conversation, dated: pancak
   let lastRole = '';
   let lastCustomerAt: Date | null = null;
   let freshCustomer = false;
+  /** Después de lo último que escribió el cliente llegó un texto de Athena (no solo fotos u otra automatización). */
+  let athenaAfter = false;
   for (const m of dated) {
     const at = new Date(Math.max(m.at!.getTime(), clock + 2));
     clock = at.getTime();
     if (m.sender === 'equipo' && !m.human) {
       // Envío por la API o automatización: si es lo que escribió Athena (texto o fotos), ya está guardado.
-      if (!m.text || own.has(m.text.trim())) { lastRole = 'athena'; continue; }
+      const mine = Boolean(m.text) && ownFlat.has(pancake.flatText(m.text));
+      if (!m.text || mine) { lastRole = 'athena'; athenaAfter ||= mine && lastCustomerAt !== null; continue; }
     }
     const body = m.text || (m.sender === 'cliente' && m.photos?.length ? '[Foto]' : m.audio ? '[Audio]' : m.hasAttachment ? '[Foto o archivo]' : '');
     if (!body) continue;
@@ -803,6 +806,7 @@ async function ingestLive(s: ShadowRow, conv: engine.Conversation, dated: pancak
     lastRole = role;
     if (role === 'cliente') {
       lastCustomerAt = at;
+      athenaAfter = false;
       if (fresh.rows.length) freshCustomer = true;
     } else if (fresh.rows.length && m.human && conv.status === 'bot' && !s.live_over_staff && !adopting) {
       // Una persona respondió desde Pancake: Athena se aparta en esta conversación.
@@ -816,6 +820,12 @@ async function ingestLive(s: ShadowRow, conv: engine.Conversation, dated: pancak
     await db.query(`UPDATE athena_conversations SET last_message_at = now(), followups_sent = 0, followup_at = NULL WHERE id = $1`, [conv.id]);
     // Si la lleva una persona, solo se avisa que el cliente escribió.
     if (conv.status !== 'bot') await db.query(`UPDATE athena_conversations SET attention = true WHERE id = $1 AND status = 'humano'`, [conv.id]);
+  }
+  // Athena fue la última en escribir, pero respondía a un mensaje anterior: el cliente escribió mientras ella preparaba o enviaba
+  // esa respuesta. Ese mensaje tiene su propio turno; si no, la pregunta queda perdida.
+  if (lastRole === 'athena' && athenaAfter && conv.status === 'bot') {
+    const missed = await engine.unansweredAt(conv.id);
+    if (missed) { lastRole = 'cliente'; lastCustomerAt = missed; }
   }
   // Solo se responde si el cliente fue el último en escribir, hace poco, y el modo en vivo sigue encendido.
   if (quiet || !s.live_enabled || conv.status !== 'bot' || lastRole !== 'cliente' || !lastCustomerAt) return 0;
@@ -913,6 +923,7 @@ type SweepOutcome = 'tomado' | 'persona' | 'limite' | 'nada';
 /** ¿El mensaje es solo un «ok», «gracias», «listo» o un emoji de visto bueno? */
 const ACK_WORDS = new Set(['a', 'ah', 'ahh', 'ok', 'okey', 'okay', 'oki', 'okis', 'vale', 'listo', 'bueno', 'dale', 'perfecto', 'gracias', 'muchas', 'mil', 'bien', 'de', 'acuerdo', 'entendido', 'si', 'super', 'genial', 'igualmente', 'bendiciones', 'amen', 'con', 'gusto']);
 export function onlyAck(text: string): boolean {
+  if (engine.asks(text)) return false;
   const words = text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-zñ\s]/g, ' ').split(/\s+/).filter(Boolean);
   if (!words.length) return /\p{Extended_Pictographic}/u.test(text);
   return words.length <= 6 && words.every((w) => ACK_WORDS.has(w));
@@ -1089,10 +1100,11 @@ export async function sweepWaiting(): Promise<number> {
       `SELECT c.line_id, c.external_id, w.id::text AS msg
          FROM athena_conversations c
          JOIN athena_lines l ON l.id = c.line_id AND l.live_enabled AND l.shadow_enabled AND l.pancake_token IS NOT NULL
-         CROSS JOIN LATERAL (SELECT m.id, m.role, m.created_at FROM athena_messages m WHERE m.conversation_id = c.id AND m.role <> 'sistema' ORDER BY m.created_at DESC, m.id DESC LIMIT 1) w
+         CROSS JOIN LATERAL (SELECT m.id, m.created_at FROM athena_messages m WHERE m.conversation_id = c.id AND m.role = 'cliente' ORDER BY m.created_at DESC, m.id DESC LIMIT 1) w
         WHERE c.is_live AND c.status = 'bot' AND c.external_id IS NOT NULL AND c.hold_until IS NULL AND c.quiet_at IS NULL
           AND (c.reply_lock IS NULL OR c.reply_lock < now()) AND c.last_message_at > now() - interval '3 hours'
-          AND w.role = 'cliente' AND w.created_at < now() - interval '45 seconds' AND w.created_at > now() - ($1::bigint * interval '1 millisecond')
+          AND w.created_at < now() - interval '45 seconds' AND w.created_at > now() - ($1::bigint * interval '1 millisecond')
+          AND ${engine.UNANSWERED('c.id', 'w.created_at')}
         ORDER BY w.created_at LIMIT 40`,
       [LIVE_BACKLOG_MS],
     );

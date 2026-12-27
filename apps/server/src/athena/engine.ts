@@ -794,8 +794,12 @@ function inOrder<T>(key: string, fn: () => Promise<T>): Promise<T> {
 const ACK_WORDS = new Set(('gracias muchas mil muchisimas ok okey oki okay listo vale dale perfecto bueno buenisimo super si de nada bendiciones igualmente amen genial ' +
   'excelente entendido chevere que dios le te lo la bendiga pague y a usted ti tu muy amable feliz dia noche noches tarde tardes buenas buen igual ' +
   'tambien hasta luego pronto saludos abrazo besos un una gracia graciass grax thanks thank you').split(' '));
+/** ¿Trae algún signo de pregunta? Un «?» o un «❓» sueltos también son una pregunta: el cliente está reclamando una respuesta. */
+export const asks = (text: string) => /[?¿\u2753\u2754\u2049]/.test(text);
+/** ¿Son solo signos de pregunta («?», «???», «❓»)? El cliente insiste en algo que ya escribió y no le han respondido. */
+export const onlyAsks = (text: string) => asks(text) && !/[\p{L}\p{N}]/u.test(text);
 export function isAck(text: string): boolean {
-  if (text.length > 70) return false;
+  if (text.length > 70 || asks(text)) return false;
   const words = text.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z\s]/g, ' ').split(/\s+/).filter(Boolean);
   // Solo emojis o signos («👍», «🙏❤️», «!!»): también es un cierre.
   if (!words.length) return text.trim().length > 0 && !/\[(foto|audio|video)/i.test(text);
@@ -805,15 +809,58 @@ export function isAck(text: string): boolean {
 const FAREWELL = /(con gusto|cualquier cosa|lind[oa] d[ií]a|feliz d[ií]a|feliz (tarde|noche)|a la orden|que est[eé]s? (muy )?bien|un abrazo|quedo atenta|estoy pendiente|para servirte|fue un gusto)/i;
 
 /**
+ * SQL: el mensaje del cliente `w` (su último) se quedó sin turno. Se cumple si nadie le respondió después y también si lo único
+ * que hay después es de Athena pero respondía a un mensaje anterior: el cliente escribió mientras ella preparaba o enviaba.
+ * Cada respuesta (y cada vez que Athena decide callar) guarda en meta.turn la hora del mensaje que atendió: con eso se sabe.
+ * `conv` es la expresión con la conversación y `at` la hora del mensaje. Los 50 ms cubren el ajuste de hora de los mensajes del mismo instante.
+ */
+export const UNANSWERED = (conv: string, at: string) => `(
+  NOT EXISTS (SELECT 1 FROM athena_messages x WHERE x.conversation_id = ${conv} AND x.meta ? 'turn' AND (x.meta->>'turn')::timestamptz >= ${at} - interval '50 milliseconds')
+  AND NOT EXISTS (SELECT 1 FROM athena_messages x WHERE x.conversation_id = ${conv} AND x.created_at > ${at}
+        AND (x.role = 'persona' OR (x.role = 'athena' AND NOT (x.meta ? 'turn' OR x.meta ? 'images' OR x.meta ? 'videos' OR x.meta ? 'followup')))))`;
+
+/** La hora del último mensaje del cliente, si se quedó sin turno. null = ya está atendido. */
+export async function unansweredAt(conversationId: string): Promise<Date | null> {
+  const { rows } = await db.query<{ at: Date }>(
+    `SELECT w.created_at AS at FROM (SELECT created_at FROM athena_messages WHERE conversation_id = $1 AND role = 'cliente' ORDER BY created_at DESC, id DESC LIMIT 1) w WHERE ${UNANSWERED('$1', 'w.created_at')}`,
+    [conversationId],
+  );
+  return rows[0] ? new Date(rows[0].at) : null;
+}
+
+/** Hasta qué mensaje del cliente ha atendido Athena en este chat. */
+async function answeredUntil(conversationId: string): Promise<number> {
+  const { rows } = await db.query<{ at: Date | null }>(`SELECT max((meta->>'turn')::timestamptz) AS at FROM athena_messages WHERE conversation_id = $1 AND meta ? 'turn'`, [conversationId]);
+  return rows[0]?.at ? new Date(rows[0].at).getTime() : 0;
+}
+
+interface Seen { role: string; at: Date; /** Respuesta a un turno, fotos o retoma: ninguna demuestra que Athena leyó lo que el cliente escribió justo antes. */ blind: boolean }
+const BLIND = `(meta ? 'turn' OR meta ? 'images' OR meta ? 'videos' OR meta ? 'followup') AS blind`;
+/**
+ * Los mensajes en el orden en que Athena los vio: lo que el cliente escribió mientras ella respondía a otra cosa va después de esa
+ * respuesta, que no lo tuvo en cuenta. Si no, parece que ya se lo contestó. `rows` va del más viejo al más nuevo.
+ */
+export function asSeen<T extends Seen>(rows: T[], until: number): { rows: T[]; crossed: boolean } {
+  if (!until) return { rows, crossed: false };
+  let i = rows.length;
+  while (i > 0 && (rows[i - 1].role === 'athena' ? rows[i - 1].blind : rows[i - 1].role === 'cliente' && new Date(rows[i - 1].at).getTime() > until + 50)) i--;
+  const tail = rows.slice(i);
+  const first = tail.findIndex((r) => r.role === 'cliente');
+  const crossed = first >= 0 && tail.slice(first).some((r) => r.role === 'athena');
+  return crossed ? { rows: [...rows.slice(0, i), ...tail.filter((r) => r.role === 'athena'), ...tail.filter((r) => r.role === 'cliente')], crossed } : { rows, crossed };
+}
+
+/**
  * El cliente solo vuelve a agradecer («gracias», «ok», un emoji) y Athena ya se despidió: no se repite la despedida.
  * El primer «gracias» sí se responde; el segundo, el tercero… ya no.
  */
 async function onlyThanksAgain(c: Conversation): Promise<boolean> {
-  const rows = (await db.query<{ role: string; body: string; photos: boolean }>(
-    `SELECT role, body, (meta ? 'photos' OR meta ? 'photoIds' OR meta ? 'images' OR meta ? 'videos') AS photos FROM athena_messages
+  const recent = (await db.query<Seen & { body: string; photos: boolean }>(
+    `SELECT role, body, created_at AS at, ${BLIND}, (meta ? 'photos' OR meta ? 'photoIds' OR meta ? 'images' OR meta ? 'videos') AS photos FROM athena_messages
       WHERE conversation_id = $1 AND role <> 'sistema' AND created_at >= coalesce($2::timestamptz, '-infinity'::timestamptz) ORDER BY created_at DESC, id DESC LIMIT 12`,
     [c.id, c.live_from],
   )).rows;
+  const rows = asSeen(recent.reverse(), await answeredUntil(c.id)).rows.reverse();
   let i = 0;
   while (i < rows.length && rows[i].role === 'cliente') {
     if (rows[i].photos || !isAck(rows[i].body)) return false;
@@ -892,7 +939,7 @@ export function handleInbound(companyId: string, conversationId: string, text: s
           const stored = await db.query<{ id: string; mime: string; data: string }>(`SELECT id, mime, data FROM athena_chat_images WHERE company_id = $1 AND id = ANY($2::uuid[])`, [companyId, recent]);
           for (const t of history) if (t.photoIds?.length) t.photos = t.photoIds.flatMap((id) => stored.rows.filter((r) => r.id === id).map((r) => ({ mime: r.mime, data: r.data })));
         }
-        const state = `Teléfono del cliente: ${c.phone}\nDatos guardados: ${JSON.stringify(c.draft)}\n${c.order_code ? `Pedido ya creado: ${c.order_code}` : 'Aún no hay pedido creado.'}${await adState(c)}`;
+        const state = `Teléfono del cliente: ${c.phone}\nDatos guardados: ${JSON.stringify(c.draft)}\n${c.order_code ? `Pedido ya creado: ${c.order_code}` : 'Aún no hay pedido creado.'}${await adState(c)}${pendingState(history, false)}`;
         out = await askAI(companyId, k, model, history, state, tools, await catalogRefs(companyId, history, c.line_id));
       } else {
         out = await replyWithScript(k, text, first, tools);
@@ -980,6 +1027,15 @@ async function waitingForPerson(c: Conversation): Promise<boolean> {
   return last?.role === 'athena' && promisesAnswer(last.body);
 }
 
+/** Líneas del estado para lo que quedó sin responder: lo que el cliente escribió mientras Athena contestaba, o un «?» suelto. */
+function pendingState(history: Turn[], crossed: boolean): string {
+  const last = history.at(-1);
+  let out = '';
+  if (crossed) out += '\nLo último que escribió el cliente llegó mientras le enviabas tu mensaje anterior: todavía no se lo has respondido. Respóndelo ahora, sin repetirle lo que ya le dijiste.';
+  if (last?.role === 'cliente' && onlyAsks(last.body)) out += '\nEl cliente mandó solo un signo de pregunta: no está agradeciendo ni despidiéndose, está esperando una respuesta. Busca en la conversación lo que preguntó o pidió y quedó sin responder, aunque lo haya escrito sin signos, y respóndelo. Si no hay nada pendiente, pregúntale qué duda tiene. No te despidas.';
+  return out;
+}
+
 /** Línea del estado que le dice a Athena que este cliente ya compró antes de esta conversación. */
 function boughtState(c: Conversation): string {
   if (!c.prior_sale_at || c.order_code) return '';
@@ -1038,10 +1094,11 @@ export function liveReply(companyId: string, conversationId: string, at: Date): 
         return false;
       }
       const tools = toolsFor(c, hermes, k.canCreateOrders, priceFloor(k.products), form, k.categories, k.shippingCost, k.assistantName, k.shippingCostBogota ?? null, saleRules(k));
-      const history = (await db.query(`SELECT role, body, meta->'photos' AS photos FROM athena_messages WHERE conversation_id = $1 AND role <> 'sistema' AND created_at >= coalesce($2::timestamptz, '-infinity'::timestamptz) ORDER BY created_at, id`, [c.id, c.live_from])).rows as Turn[];
+      const said = (await db.query<Seen & Turn>(`SELECT role, body, meta->'photos' AS photos, created_at AS at, ${BLIND} FROM athena_messages WHERE conversation_id = $1 AND role <> 'sistema' AND created_at >= coalesce($2::timestamptz, '-infinity'::timestamptz) ORDER BY created_at, id`, [c.id, c.live_from])).rows;
+      const { rows: history, crossed } = asSeen(said, await answeredUntil(c.id));
       // Si el cliente lleva un rato esperando (el barrido por turnos, un chat que se le pasó a Athena), que lo note y se disculpe.
       const late = began - at.getTime() >= LATE_REPLY_MS ? `\nEl cliente escribió hace ${waitedFor(began - at.getTime())} y nadie le había respondido: empieza con una disculpa breve por la demora y sigue con lo que preguntó.` : '';
-      const state = `Teléfono del cliente: ${c.phone || 'no disponible'}\nDatos guardados: ${JSON.stringify(c.draft)}\n${c.order_code ? `Pedido ya registrado: ${c.order_code}` : 'Aún no hay pedido creado.'}${await adState(c)}${late}${boughtState(c)}`;
+      const state = `Teléfono del cliente: ${c.phone || 'no disponible'}\nDatos guardados: ${JSON.stringify(c.draft)}\n${c.order_code ? `Pedido ya registrado: ${c.order_code}` : 'Aún no hay pedido creado.'}${await adState(c)}${late}${pendingState(history, crossed)}${boughtState(c)}`;
       let reply = '';
       try {
         const asked = Date.now();

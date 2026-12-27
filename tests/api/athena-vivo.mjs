@@ -19,7 +19,7 @@ createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
   const chunks = [];
   req.on('data', (d) => chunks.push(d));
-  req.on('end', () => {
+  req.on('end', async () => {
     const reply = (status, json) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(json)); };
     if (url.searchParams.get('page_access_token') !== TOKEN) return reply(401, { success: false });
     const m = /^\/(v1|v2)\/pages\/([^/]+)\/(users|upload_contents|tags|conversations|conversations\/([^/]+)\/(messages|unread|tags))$/.exec(url.pathname);
@@ -38,6 +38,8 @@ createServer((req, res) => {
     // Envío: Pancake lo acepta y después lo devuelve en la lectura como mensaje de la página, con otro identificador.
     const body = JSON.parse(Buffer.concat(chunks).toString() || '{}');
     // WhatsApp rechaza por un momento los textos de este chat (lo que se vio en producción: fotos sí, texto no).
+    // Un envío que se demora (muchas fotos): mientras tanto el cliente puede escribir otra cosa.
+    if (slowSend[conv]) { const at = slowSend[conv]; delete slowSend[conv]; await wait(400); write(conv, at, null); await wait(400); }
     if (body.message && failText[conv] > 0) { failText[conv]--; failed.push(conv); return reply(200, { success: false, message_code: 'waba_1999667' }); }
     const id = `out_${++seq}`;
     sent.push({ conv, id, ...body });
@@ -52,7 +54,7 @@ const write = (conv, message, staff, at = new Date()) => {
   updated[conv] = new Date();
 };
 const sentTo = (conv) => sent.filter((s) => s.conv === conv);
-const failText = {}; const failed = [];
+const failText = {}; const failed = []; const slowSend = {};
 
 // ── Google imitado ──
 const HOME = 'FORMULARIO-PAIS-DE-PRUEBA-0001';
@@ -94,6 +96,7 @@ createServer((req, res) => {
       : /sin motivo/i.test(said) ? tool('pasar_a_humano', { motivo: ' - ' })
       : /momentico/i.test(said) ? msg([{ type: 'text', text: 'Dame un momentico y ya te confirmo 😊' }], 'end_turn')
       : /lleg[oó] roto/i.test(said) ? tool('pasar_a_humano', { motivo: 'El cliente ya compró y reclama: el pedido le llegó roto' })
+      : /todo perfecto/i.test(said) ? msg([{ type: 'text', text: 'Con gusto, Indira.\n\nCualquier cosa me escribes 😊' }], 'end_turn')
       : /asesor/i.test(said) ? tool('pasar_a_humano', { motivo: 'El cliente pide una persona' })
       : /fotos/i.test(said) ? tool('enviar_fotos', { producto: 'Camisetas Básicas' })
       : /pedido para (bogot|medell)/i.test(said) ? tool('guardar_datos', { nombre: 'Ana Ruiz', productos: '5 camisetas', total: 99900, categoria: 'camisetas basicas', entrega: 'domicilio', ciudad: /bogot/i.test(said) ? 'Bogotá' : 'Medellín', direccion: 'carrera 15 # 20-19', barrio: 'Centro' })
@@ -255,6 +258,65 @@ await poll();
 d = await conv(c1.id);
 check('al apagar la opción vuelve lo normal: si la vendedora responde, Athena se aparta', r.json.liveOverStaff === false && d.conversation.status === 'humano' && sentTo(C1).at(-1).message === 'RESPUESTA a: y cuánto demora?', [d.conversation.status, sentTo(C1).at(-1)]);
 check('guardar el horario no cambia esa opción', (await call('PUT', '/api/athena/live', adm, { enabled: true })).json.liveOverStaff === false);
+
+// ── El cliente escribe mientras Athena responde a otra cosa ──
+// Caso real (26 de diciembre): la clienta preguntó «Vienen con medias sierto» mientras salía la despedida, y después mandó «❓».
+{
+  const talk = (b) => b.messages.filter((m) => typeof m.content === 'string' && !m.content.startsWith('<estado>')).map((m) => m.content);
+  const stateOf = (b) => b.messages.at(-1).content;
+  const texts = (id) => sentTo(id).filter((s) => s.message).map((s) => s.message);
+  const until = async (ok) => { for (let i = 0; i < 40 && !ok(); i++) { await poll(); await wait(200); } };
+  const BYE = 'Con gusto, Indira.\n\nCualquier cosa me escribes 😊';
+
+  const I1 = `${PAGE}_573005550001`;
+  write(I1, 'Está todo perfecto, lo espero despacio', null);
+  const first = poll();
+  await wait(700);
+  write(I1, 'Vienen con medias sierto', null);
+  await first;
+  await until(() => texts(I1).length >= 2);
+  const asked = seen.find((b) => talk(b).at(-1) === 'Vienen con medias sierto');
+  check('la pregunta que llega mientras Athena se despide recibe su propia respuesta', texts(I1).join('|') === `${BYE}|RESPUESTA a: Vienen con medias sierto`, texts(I1));
+  check('y la IA la lee después de la despedida, sabiendo que quedó sin responder', Boolean(asked) && talk(asked).at(-2) === BYE && /llegó mientras le enviabas tu mensaje anterior/.test(stateOf(asked)), asked?.messages);
+  await poll(); await poll();
+  const i1 = await conv((await byPhone('3005550001', 'bot'))?.id);
+  check('se responde una sola vez y la despedida de varios renglones no se toma por una persona', texts(I1).length === 2 && !i1.messages.some((m) => m.role === 'persona'), [texts(I1), i1.messages.map((m) => [m.role, m.body])]);
+
+  const I2 = `${PAGE}_573005550002`;
+  write(I2, 'Está todo perfecto', null);
+  await until(() => texts(I2).length >= 1);
+  write(I2, '❓', null);
+  await until(() => texts(I2).length >= 2);
+  const mark = seen.find((b) => talk(b).at(-1) === '❓');
+  check('un «❓» después de la despedida se responde', texts(I2).length === 2 && /solo un signo de pregunta/.test(mark ? stateOf(mark) : ''), [texts(I2), mark?.messages]);
+
+  const I3 = `${PAGE}_573005550003`;
+  slowSend[I3] = 'Para saber si envían x6 unidades?';
+  write(I3, 'mándame las fotos', null);
+  await until(() => texts(I3).length >= 2);
+  check('lo que pregunta mientras salen las fotos también se responde', texts(I3).at(-1) === 'RESPUESTA a: Para saber si envían x6 unidades?' && texts(I3).length === 2, texts(I3));
+
+  const I4 = `${PAGE}_573005550004`;
+  slowSend[I4] = 'Muchas gracias';
+  write(I4, 'Está todo perfecto', null);
+  await until(() => texts(I4).length >= 1);
+  await poll(); await poll();
+  write(I4, 'ok gracias', null);
+  await poll(); await poll();
+  check('un «gracias», cruzado con la despedida o después de ella, sigue sin repetirla', texts(I4).join('|') === BYE, texts(I4));
+
+  // Si una persona ya le contestó lo que se cruzó, Athena no vuelve sobre eso.
+  const I5 = `${PAGE}_573005550005`;
+  write(I5, 'Está todo perfecto, lo espero despacio', null);
+  const fifth = poll();
+  await wait(700);
+  write(I5, 'Vienen con medias sierto', null);
+  await wait(300);
+  write(I5, 'Sí, trae 12 pares', 'Carolina');
+  await fifth;
+  await poll(); await poll();
+  check('si una persona ya contestó lo que se cruzó, Athena no lo responde otra vez', !texts(I5).some((t) => t.includes('medias')), texts(I5));
+}
 
 // ── Pasa a una persona ──
 r = await call('PUT', `/api/athena/lines/${(await call('GET', '/api/athena/lines', adm)).json.lines[0].id}`, adm, { handoffTag: 'Atención' });

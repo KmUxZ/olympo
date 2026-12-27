@@ -224,6 +224,9 @@ function adLinkIn(attachments: unknown): string {
   return '';
 }
 
+/** Un texto como lo deja la lectura de Pancake: sin etiquetas, en un solo renglón y recortado. */
+export const flatText = (raw: string) => raw.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 1000);
+
 /** Últimos mensajes de una conversación (hasta 30), del más antiguo al más reciente. `null` si no se pudo consultar. */
 export async function listMessages(ch: Channel, conversation: string): Promise<RemoteMessage[] | null> {
   try {
@@ -238,7 +241,7 @@ export async function listMessages(ch: Channel, conversation: string): Promise<R
       const raw = typeof m.original_message === 'string' && m.original_message ? m.original_message : typeof m.message === 'string' ? m.message : '';
       out.push({
         id: String(m.id).slice(0, 200),
-        text: raw.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 1000),
+        text: flatText(raw),
         at: parseDate(m.inserted_at),
         sender: staff ? 'equipo' : 'cliente',
         staffName: from.admin_name ? String(from.admin_name).slice(0, 80) : undefined,
