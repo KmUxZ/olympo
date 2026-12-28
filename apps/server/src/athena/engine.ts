@@ -376,7 +376,11 @@ export async function athenaChannel(c: { company_id: string; line_id: string | n
 async function flagUnread(c: Conversation): Promise<void> {
   try {
     const ch = await athenaChannel(c);
-    if (ch && c.external_id) await pancake.markUnreadId(ch, c.external_id);
+    if (!ch || !c.external_id) return;
+    await pancake.markUnreadId(ch, c.external_id);
+    // Con la etiqueta de la línea, el equipo encuentra en Pancake los chats que le tocan filtrando por ella.
+    const tag = (await db.query<{ handoff_tag: string }>(`SELECT handoff_tag FROM athena_lines WHERE company_id = $1 AND ($2::uuid IS NULL OR id = $2) ORDER BY created_at LIMIT 1`, [c.company_id, c.line_id])).rows[0]?.handoff_tag?.trim();
+    if (tag) await pancake.addTagByName(ch, c.external_id, tag);
   } catch {
     // sin red: la bandeja de Athena ya la muestra
   }

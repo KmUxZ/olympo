@@ -31,7 +31,7 @@ export function LinesSection({ canEdit, pages, lines, problems, reload }: { canE
 function LineCard({ line, problem, canEdit, pages, products, open, onChanged, onCancel }: { problem?: string; line: Line | null; canEdit: boolean; pages: string[]; products: { id: string; name: string }[]; open: boolean; onChanged: () => Promise<void>; onCancel?: () => void }) {
   const [f, setF] = useState({
     name: line?.name ?? '', pageId: line?.pageId ?? '', token: '', dailyLimit: line?.dailyLimit ?? 50, enabled: line?.enabled ?? true, liveEnabled: line?.liveEnabled ?? false,
-    from: line?.liveFrom ?? '', to: line?.liveTo ?? '', overStaff: line?.liveOverStaff ?? false, formPages: line?.formPages ?? [] as string[], skipHermes: line?.skipHermes ?? false, quietTag: line?.quietTag ?? '', adsOnly: line?.adsOnly ?? false, onlyProducts: line?.onlyProducts ?? [] as string[],
+    from: line?.liveFrom ?? '', to: line?.liveTo ?? '', overStaff: line?.liveOverStaff ?? false, formPages: line?.formPages ?? [] as string[], skipHermes: line?.skipHermes ?? false, quietTag: line?.quietTag ?? '', handoffTag: line?.handoffTag ?? '', adsOnly: line?.adsOnly ?? false, onlyProducts: line?.onlyProducts ?? [] as string[],
     sweep: (line?.sweepTimes ?? []).join(', '),
   });
   const [busy, setBusy] = useState(false);
@@ -68,7 +68,7 @@ function LineCard({ line, problem, canEdit, pages, products, open, onChanged, on
   function save() {
     if (!sweepTimes) { setError('Escribe las horas del barrido así: 06:00, 10:00, 14:00'); return; }
     if (f.liveEnabled && !line?.liveEnabled && !window.confirm(`Athena va a responderles de verdad a los clientes de «${f.name || f.pageId}» por WhatsApp y a registrar las ventas. Toma los chats nuevos desde ahora y los de las últimas 2 horas que nadie ha respondido. ¿La enciendes?`)) return;
-    const body = { name: f.name.trim(), pageId: f.pageId.trim(), ...(f.token.trim() ? { token: f.token.trim() } : {}), dailyLimit: f.dailyLimit, enabled: f.enabled || f.liveEnabled, liveEnabled: f.liveEnabled, from: f.from, to: f.to, overStaff: f.overStaff, formPages: f.formPages, skipHermes: f.skipHermes, quietTag: f.quietTag.trim(), adsOnly: f.adsOnly, onlyProducts: f.onlyProducts, sweepTimes };
+    const body = { name: f.name.trim(), pageId: f.pageId.trim(), ...(f.token.trim() ? { token: f.token.trim() } : {}), dailyLimit: f.dailyLimit, enabled: f.enabled || f.liveEnabled, liveEnabled: f.liveEnabled, from: f.from, to: f.to, overStaff: f.overStaff, formPages: f.formPages, skipHermes: f.skipHermes, quietTag: f.quietTag.trim(), handoffTag: f.handoffTag.trim(), adsOnly: f.adsOnly, onlyProducts: f.onlyProducts, sweepTimes };
     void run(() => (line ? api('PUT', `/api/athena/lines/${line.id}`, body) : api('POST', '/api/athena/lines', body)), line ? 'Cambios guardados.' : 'Línea conectada.');
   }
   function remove() {
@@ -123,6 +123,9 @@ function LineCard({ line, problem, canEdit, pages, products, open, onChanged, on
             <Field label="Hasta" hint="Vacío = todo el día."><input type="time" value={f.to} onChange={(e) => set('to', e.target.value)} /></Field>
             <Field label="No responder a chats con la etiqueta" hint="Opcional. Ej.: venta. Athena no les escribe; si es un reclamo, lo deja en «Te toca».">
               <input value={f.quietTag} maxLength={60} placeholder="Etiqueta de Pancake" style={{ width: 200 }} onChange={(e) => set('quietTag', e.target.value)} />
+            </Field>
+            <Field label="Etiqueta al pasar a una persona" hint="Opcional. Ej.: Atención. Cuando Athena le pasa un chat al equipo, le pone esta etiqueta en Pancake para que lo encuentren filtrando por ella. Créala antes en Pancake.">
+              <input value={f.handoffTag} maxLength={60} placeholder="Etiqueta de Pancake" style={{ width: 200 }} onChange={(e) => set('handoffTag', e.target.value)} />
             </Field>
             <Field label="Barrido de chats sin responder" hint="Horas en que Athena retoma los chats donde el cliente lleva más de 30 minutos esperando y nadie le contestó (hasta 23 horas atrás). Ej.: 06:00, 10:00, 14:00, 18:00, 22:00. Vacío = sin barrido.">
               <input value={f.sweep} maxLength={120} placeholder="06:00, 10:00, 14:00" style={{ width: 260 }} onChange={(e) => set('sweep', e.target.value)} />
