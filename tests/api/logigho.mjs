@@ -251,9 +251,17 @@ d = await get(o2.id);
 check('anular: el pedido vuelve a confirmado, sin guía, y queda para avisarle al cliente', r.status === 200 && d.order.status === 'confirmado' && d.order.trackingNumber === '' && d.order.guideState === 'anulada' && d.order.attention === true, [r.json, d.order]);
 r = await guide(o2.id);
 check('después de anular se puede generar otra, distinta', r.status === 200 && r.json.state === 'creada' && r.json.guide !== g2, r.json);
+const r2guide = r.json.guide;
 [...shipments.values()].find((s) => s.numeroGuia === (r.json.guide)).bloqueada = true;
 r = await call('POST', `/api/hermes/orders/${o2.id}/guide/cancel`, sup, {});
 check('si la transportadora ya la movió, no se anula y se explica', r.status === 400 && /ya no se puede anular/.test(r.json.error?.message ?? '') && (await get(o2.id)).order.status === 'despachado', r.json);
+// El soporte de LogiGho la anula por fuera: ahí sí se libera el pedido, sin volver a pedir la anulación.
+{ const sh = [...shipments.values()].find((x) => x.numeroGuia === (r2guide)); sh.estado = 'ANULADA'; }
+r = await call('POST', `/api/hermes/orders/${o2.id}/guide/cancel`, sup, {});
+d = await get(o2.id);
+check('si LogiGho ya la anuló por fuera, «Anular guía» libera el pedido y lo deja en confirmado', r.status === 200 && d.order.status === 'confirmado' && d.order.trackingNumber === '' && d.order.guideState === 'anulada', [r.json, d.order]);
+r = await guide(o2.id);
+check('y se le puede sacar la guía nueva', r.status === 200 && r.json.state === 'creada', r.json);
 
 // ───────── Entrega y devolución, según la plataforma de LogiGho ─────────
 const g1 = (await get(o1.id)).order.trackingNumber, g4 = (await get(o4.id)).order.trackingNumber;

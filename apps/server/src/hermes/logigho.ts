@@ -329,12 +329,21 @@ export async function cancelGuide(companyId: string, orderId: string, actor: str
   if (!op || op.driver !== 'logigho' || !o.operator_ref || o.guide_state !== 'creada') throw new GuideError('sin_guia', 'Este pedido no tiene una guía creada por LogiGho.');
   if (o.status !== 'despachado') throw new GuideError('estado', 'Solo se anula la guía de un pedido que aún no ha salido a reparto.');
   let res: { atCarrier: boolean };
-  try {
-    res = await api.cancelShipment(credentialsOf(op), o.operator_ref, comment);
-  } catch (err) {
-    if (err instanceof LogighoError) throw new GuideError('no_anulable', err.message);
-    throw err;
+  // Si ya la anularon por fuera (el soporte de LogiGho o la transportadora), no se pide otra vez: solo se libera el pedido.
+  const annulled = async () => (await api.getShipment(credentialsOf(op), o.operator_ref).catch(() => null))?.state === 'ANULADA';
+  let outside = false;
+  if (await annulled()) { res = { atCarrier: true }; outside = true; }
+  else {
+    try {
+      res = await api.cancelShipment(credentialsOf(op), o.operator_ref, comment);
+    } catch (err) {
+      // LogiGho dice que no se puede, pero puede que la anularan por fuera mientras tanto: se mira una vez más.
+      if (err instanceof LogighoError && (await annulled())) { res = { atCarrier: true }; outside = true; }
+      else if (err instanceof LogighoError) throw new GuideError('no_anulable', err.message);
+      else throw err;
+    }
   }
+  if (outside) comment = comment ? `${comment} (ya estaba anulada en LogiGho)` : 'ya estaba anulada en LogiGho';
   const guide = o.tracking_number;
   await db.query(
     `UPDATE hermes_orders SET status = 'confirmado', carrier = '', tracking_number = '', tracking_url = '', dispatched_at = NULL, guide_pdf_url = NULL, guide_pdf_at = NULL,
