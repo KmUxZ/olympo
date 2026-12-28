@@ -145,6 +145,18 @@ check('la línea muestra el último barrido', /retomó 1 chat/.test(saved.sweepS
 const before = sent.length;
 r = await call('POST', `/api/athena/lines/${line.id}/sweep`, sup);
 check('un segundo barrido no le vuelve a escribir a quien ya se le respondió', sent.length === before && r.json.taken === 0 && /no había chats esperando/.test(r.json.status), [r.json, sent.length - before]);
+// Una persona cierra el chat que esperaba (la bandeja queda en cero): el barrido no lo reabre ni lo retoma.
+r = await call('POST', `/api/athena/conversations/${fConv.id}/close`, sup);
+check('la supervisora cierra el chat', r.status < 300, r.json);
+const fBefore = sentTo(F).length;
+r = await call('POST', `/api/athena/lines/${line.id}/sweep`, sup);
+const fClosed = (await conv(fConv.id)).conversation ?? {};
+check('el barrido no reabre un chat cerrado si el cliente no volvió a escribir', fClosed.status === 'cerrada' && fClosed.attention === false && sentTo(F).length === fBefore, [fClosed.status, fClosed.attention, sentTo(F).length - fBefore]);
+// El visto se guarda en el servidor: lo ven todos los computadores que entran a la bandeja.
+r = await call('POST', `/api/athena/conversations/${fConv.id}/seen`, sup);
+const seenList = (await call('GET', '/api/athena/conversations?view=cerrada', adm)).json.conversations ?? [];
+check('abrir un chat lo deja visto para todos', r.status < 300 && Boolean(seenList.find((c) => c.id === fConv.id)?.seenAt), [r.status, seenList.find((c) => c.id === fConv.id)?.seenAt]);
+check('la vendedora no puede marcar vistos en la bandeja de Athena', (await call('POST', `/api/athena/conversations/${fConv.id}/seen`, await login('vendedora1'))).status === 403);
 
 // ── Si el cliente responde, Athena sigue la conversación ──
 write(A, 'Listo, quiero 5', null);

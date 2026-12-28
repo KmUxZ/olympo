@@ -134,7 +134,7 @@ export function athenaInboxRoutes(app: FastifyInstance): void {
     const { id } = parse(idParam, req.params);
     const c = await visibleConversation(req.ctx, id);
     assertMine(req.ctx, c);
-    await db.query(`UPDATE athena_conversations SET status = 'cerrada', attention = false WHERE id = $1`, [id]);
+    await db.query(`UPDATE athena_conversations SET status = 'cerrada', attention = false, closed_at = now() WHERE id = $1`, [id]);
     await engine.addMessage(c, 'sistema', `${req.ctx.name} cerró la conversación.`);
     return { ok: true };
   });

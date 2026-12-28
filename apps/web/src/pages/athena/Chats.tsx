@@ -9,7 +9,7 @@ import { fmtDateTime, fmtTime } from '../../lib/format';
 import { Badge, Empty, ErrorNote, Freshness, Loading } from '../../components/ui';
 import { Icon } from '../../components/Icon';
 
-interface Row { id: string; phone: string; customerName: string; isTest: boolean; isShadow: boolean; status: 'bot' | 'humano' | 'cerrada'; attention: boolean; handoffReason: string; takenBy: string; orderCode: string; lastMessageAt: string; lastBody: string | null; lastRole: string | null; saleProducts: string | null; saleTotal: number | null; saleCity: string | null; soldAt: string | null; lineId: string | null; lineName: string | null }
+interface Row { seenAt?: string | null; id: string; phone: string; customerName: string; isTest: boolean; isShadow: boolean; status: 'bot' | 'humano' | 'cerrada'; attention: boolean; handoffReason: string; takenBy: string; orderCode: string; lastMessageAt: string; lastBody: string | null; lastRole: string | null; saleProducts: string | null; saleTotal: number | null; saleCity: string | null; soldAt: string | null; lineId: string | null; lineName: string | null }
 interface Counts { shadow: number; persona: number; attention: number; bot: number; closed: number; orders: number; total: number; tests: number }
 interface Msg { id: string; role: 'cliente' | 'athena' | 'persona' | 'sistema'; body: string; sender: string; meta: { mode?: 'ia' | 'guion'; images?: string[]; videos?: string[]; photoIds?: string[]; sent?: boolean; sendError?: string }; createdAt: string }
 interface Detail {
@@ -48,8 +48,6 @@ export function reasonLabel(reason: string): string {
 }
 
 /** Conversaciones ya abiertas en este computador: así se distinguen las que nadie ha mirado. No cambia nada en Pancake. */
-const SEEN_KEY = 'athena.bandeja.vistos';
-function readSeen(): Record<string, string> { try { const v = JSON.parse(localStorage.getItem(SEEN_KEY) ?? '{}'); return v && typeof v === 'object' ? v : {}; } catch { return {}; } }
 const STATUS: Record<string, { label: string; tone: string }> = { bot: { label: 'La lleva Athena', tone: 'ok' }, humano: { label: 'La lleva una persona', tone: 'warn' }, cerrada: { label: 'Cerrada', tone: '' } };
 const DRAFT_LABEL: [string, string][] = [['nombre', 'Nombre'], ['productos', 'Productos'], ['total', 'Valor'], ['direccion', 'Dirección'], ['barrio', 'Barrio'], ['ciudad', 'Ciudad'], ['indicaciones', 'Indicaciones']];
 const LINES_KEY = 'athena.bandeja.lineas';
@@ -61,17 +59,12 @@ export function AthenaChats() {
   const [search, setSearch] = useState(() => new URLSearchParams(window.location.search).get('q') ?? '');
   // Abre en lo que necesita a alguien; si se llega buscando un cliente, en todas.
   const [view, setView] = useState(() => (search ? '' : 'espera'));
-  const [seen, setSeen] = useState<Record<string, string>>(readSeen);
+  // El visto queda en el servidor para que todos los computadores vean lo mismo; aquí solo se recuerda mientras llega la lista nueva.
+  const [seen, setSeen] = useState<Record<string, string>>({});
   const markSeen = (id: string, at: string) => {
-    setSeen((prev) => {
-      if (prev[id] === at) return prev;
-      const next = { ...prev, [id]: at };
-      // Solo se guardan las últimas 500: suficiente para la bandeja del día.
-      const keys = Object.keys(next);
-      if (keys.length > 500) for (const k of keys.slice(0, keys.length - 500)) delete next[k];
-      try { localStorage.setItem(SEEN_KEY, JSON.stringify(next)); } catch { /* sin almacenamiento */ }
-      return next;
-    });
+    if (seen[id] === at) return;
+    setSeen((prev) => ({ ...prev, [id]: at }));
+    void api('POST', `/api/athena/conversations/${id}/seen`).catch(() => undefined);
   };
   // Las líneas escogidas se recuerdan en este computador: al volver a la bandeja siguen las mismas.
   const [picked, setPicked] = useState<string[]>(() => { try { const v = JSON.parse(localStorage.getItem(LINES_KEY) ?? '[]'); return Array.isArray(v) ? v.filter((x) => typeof x === 'string') : []; } catch { return []; } });
@@ -203,7 +196,7 @@ export function AthenaChats() {
           </div>
           <div className="inbox-items">
             {!list.data ? <Loading /> : rows.length ? rows.map((c) => (
-              <button key={c.id} className={`inbox-item ${selected === c.id ? 'active' : ''} ${c.attention && seen[c.id] !== c.lastMessageAt ? 'unread' : ''}`} onClick={() => setSelected(c.id)}>
+              <button key={c.id} className={`inbox-item ${selected === c.id ? 'active' : ''} ${c.attention && seen[c.id] !== c.lastMessageAt && !(c.seenAt && c.seenAt >= c.lastMessageAt) ? 'unread' : ''}`} onClick={() => setSelected(c.id)}>
                 <span className={`chat-avatar ${c.attention ? 'ball-persona' : c.status === 'bot' ? 'ball-proceso' : 'ball-cliente'}`} aria-hidden="true">{initials(c.customerName || c.phone)}</span>
                 <span className="inbox-item-body">
                   <span className="inbox-item-top"><strong>{c.customerName || c.phone}</strong><time>{fmtTime(c.lastMessageAt)}</time></span>

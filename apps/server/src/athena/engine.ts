@@ -29,6 +29,7 @@ export interface Conversation {
   /** Conversación real leída de Pancake en modo sombra: Athena prepara respuestas pero no se envía nada. */
   is_shadow: boolean;
   status: 'bot' | 'humano' | 'cerrada';
+  closed_at?: Date | null;
   attention: boolean;
   /** Desde cuándo se vio en este chat la etiqueta de Pancake con la que Athena no responde. */
   quiet_at?: Date | null;

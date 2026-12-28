@@ -687,7 +687,8 @@ async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string, ado
     const openCase = returning && live && first && !quiet ? await recentCase(conv.id, 7) : '';
     let greetCase = false;
     if (openCase) {
-      const moved = await db.query(`UPDATE athena_conversations SET status = 'humano', attention = true, handoff_reason = $2 WHERE id = $1 AND status <> 'humano' RETURNING id`, [conv.id, openCase.slice(0, 300)]);
+      const moved = await db.query(`UPDATE athena_conversations SET status = 'humano', attention = true, handoff_reason = $2 WHERE id = $1 AND status <> 'humano'
+        AND (status <> 'cerrada' OR closed_at IS NULL OR closed_at < $3) RETURNING id`, [conv.id, openCase.slice(0, 300), first]);
       // El saludo sale una sola vez por caso: si ya se lo dijo después de pasarlo (aunque el chat haya vuelto a Athena
       // o lo hayan cerrado y reabierto), no se repite.
       const greeted = (await db.query(`SELECT 1 FROM athena_messages WHERE conversation_id = $1 AND role = 'athena' AND meta ? 'caseGreeting' AND created_at > now() - interval '7 days' LIMIT 1`, [conv.id])).rows.length > 0;
@@ -952,6 +953,8 @@ async function sweepChat(s: ShadowRow, ch: pancake.Channel, externalId: string, 
   if (lastTeam?.human && onlyAck(last.text ?? '')) return 'nada';
   const conv = (await db.query<engine.Conversation & { reply_lock: Date | null; handoff_reason: string }>(`SELECT * FROM athena_conversations WHERE company_id = $1 AND external_id = $2`, [s.company_id, externalId])).rows[0];
   if (conv?.quiet_at) return 'nada';
+  // Una persona lo cerró después del último mensaje del cliente: ya quedó atendido, el barrido no lo retoma ni lo reabre.
+  if (conv?.status === 'cerrada' && (!conv.closed_at || new Date(conv.closed_at).getTime() >= last.at!.getTime())) return 'nada';
   // Athena ya lo está respondiendo ahora mismo.
   if (conv?.reply_lock && new Date(conv.reply_lock).getTime() > Date.now()) return 'nada';
   // Athena lo dejó para una persona por un motivo (pidió un asesor, un reclamo, un fallo): no lo retoma sola.

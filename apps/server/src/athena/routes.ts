@@ -417,7 +417,7 @@ export function athenaRoutes(app: FastifyInstance): void {
     }
     const [list, counts] = await Promise.all([
       db.query(
-        `SELECT c.id, c.phone, c.customer_name AS "customerName", c.is_test AS "isTest", c.is_shadow AS "isShadow", c.is_live AS "isLive", c.line_id AS "lineId", (SELECT l.name FROM athena_lines l WHERE l.id = c.line_id) AS "lineName", c.status, c.attention, c.handoff_reason AS "handoffReason", c.taken_by AS "takenBy",
+        `SELECT c.id, c.phone, c.customer_name AS "customerName", c.is_test AS "isTest", c.is_shadow AS "isShadow", c.is_live AS "isLive", c.line_id AS "lineId", (SELECT l.name FROM athena_lines l WHERE l.id = c.line_id) AS "lineName", c.status, c.attention, c.seen_at AS "seenAt", c.handoff_reason AS "handoffReason", c.taken_by AS "takenBy",
                 c.order_code AS "orderCode", c.last_message_at AS "lastMessageAt", c.draft->>'productos' AS "saleProducts", (c.draft->>'total')::numeric AS "saleTotal", c.draft->>'ciudad' AS "saleCity",
                 (SELECT max(x.created_at) FROM athena_messages x WHERE x.conversation_id = c.id AND x.role = 'sistema' AND (x.body LIKE 'Athena registró la venta%' OR x.body LIKE 'Athena creó el pedido%')) AS "soldAt",
                 m.body AS "lastBody", m.role AS "lastRole"
@@ -812,11 +812,18 @@ export function athenaRoutes(app: FastifyInstance): void {
     return { ok: true };
   });
 
+  /** Alguien abrió el chat en la bandeja: queda visto para todos los que entran con la misma cuenta o empresa. */
+  app.post('/api/athena/conversations/:id/seen', guard('admin', 'supervisor'), async (req) => {
+    const { id } = parse(idParam, req.params);
+    await db.query(`UPDATE athena_conversations SET seen_at = now() WHERE id = $1 AND company_id = $2`, [id, req.ctx.companyId]);
+    return { ok: true };
+  });
+
   app.post('/api/athena/conversations/:id/close', guard('admin', 'supervisor'), async (req) => {
     const { id } = parse(idParam, req.params);
     const c = await engine.getConversation(req.ctx.companyId, id);
     if (!c) throw notFound('Conversación no encontrada.');
-    await db.query(`UPDATE athena_conversations SET status = 'cerrada', attention = false WHERE id = $1`, [id]);
+    await db.query(`UPDATE athena_conversations SET status = 'cerrada', attention = false, closed_at = now() WHERE id = $1`, [id]);
     await engine.addMessage(c, 'sistema', `${req.ctx.name} cerró la conversación.`);
     return { ok: true };
   });
