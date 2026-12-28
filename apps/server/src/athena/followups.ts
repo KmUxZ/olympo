@@ -40,7 +40,15 @@ export async function statsFor(companyId: string): Promise<{ sent: number; answe
   return rows[0] ?? { sent: 0, answered: 0 };
 }
 
-interface Candidate { id: string; sent: number; customer_at: Date; reply_at: Date | null; followup_at: Date | null; phone: string | null }
+interface Candidate { id: string; sent: number; customer_at: Date; reply_at: Date | null; followup_at: Date | null; phone: string | null; last_text: string | null }
+
+/** El cliente ya dijo que no («no gracias», «entonces no», «no me interesa»): no se le insiste con retomas. */
+export function declined(text: string | null | undefined): boolean {
+  const t = ` ${(text ?? '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9ñ ]+/g, ' ').replace(/\s+/g, ' ')} `;
+  return / no (gracias|grs|grx|muchas gracias|mil gracias|thanks)\b/.test(t)
+    || / no (me )?(interesa|intereza|sirve|conviene|llama la atencion)\b/.test(t)
+    || / (ya no|entonces no|asi no|mejor no|por ahora no|no por ahora|no de momento|no por el momento|no quiero|no lo quiero|no la quiero|no los quiero|no estoy interesad[ao]s?|no necesito|dejemoslo asi|dejalo asi|olvidalo)\b/.test(t);
+}
 
 /** Envía las retomas que ya tocan en una empresa. Devuelve cuántas salieron. */
 export async function sweepCompany(companyId: string, cfg: FollowConfig, timezone: string): Promise<number> {
@@ -49,13 +57,14 @@ export async function sweepCompany(companyId: string, cfg: FollowConfig, timezon
   const unit = unitMs();
   // Chats en vivo que lleva Athena, sin pedido, donde ella fue la última en escribir y el cliente sigue dentro de las 24 horas.
   const { rows } = await db.query<Candidate>(
-    `SELECT c.id, c.followups_sent AS sent, lc.at AS customer_at, la.at AS reply_at, c.followup_at, c.phone
+    `SELECT c.id, c.followups_sent AS sent, lc.at AS customer_at, la.at AS reply_at, c.followup_at, c.phone,
+            (SELECT m.body FROM athena_messages m WHERE m.conversation_id = c.id AND m.role = 'cliente' ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_text
        FROM athena_conversations c
        JOIN athena_lines l ON l.id = c.line_id AND l.live_enabled AND l.shadow_enabled
        CROSS JOIN LATERAL (SELECT max(m.created_at) AS at FROM athena_messages m WHERE m.conversation_id = c.id AND m.role = 'cliente') lc
        CROSS JOIN LATERAL (SELECT max(m.created_at) AS at FROM athena_messages m WHERE m.conversation_id = c.id AND m.role = 'athena' AND NOT (m.meta ? 'followup')) la
       WHERE c.company_id = $1 AND c.is_live AND NOT c.is_test AND c.status = 'bot' AND c.external_id IS NOT NULL
-        AND c.order_id IS NULL AND coalesce(c.order_code, '') = '' AND c.quiet_at IS NULL AND c.hold_until IS NULL
+        AND c.order_id IS NULL AND coalesce(c.order_code, '') = '' AND c.quiet_at IS NULL AND c.hold_until IS NULL
         AND c.followups_sent < $2 AND lc.at > $3 AND lc.at > $4
         AND (SELECT m.role FROM athena_messages m WHERE m.conversation_id = c.id AND m.role <> 'sistema' ORDER BY m.created_at DESC, m.id DESC LIMIT 1) = 'athena'
       ORDER BY lc.at LIMIT 200`,
@@ -74,6 +83,7 @@ export async function sweepCompany(companyId: string, cfg: FollowConfig, timezon
   let sent = 0;
   for (const c of rows) {
     if (tail(c.phone).length >= 7 && bought.has(tail(c.phone))) continue;
+    if (declined(c.last_text)) continue; // ya dijo que no
     const step = steps[c.sent];
     // El tiempo cuenta desde la última respuesta de Athena: si ella contestó tarde (el barrido, un chat retomado),
     // la retoma no sale enseguida detrás de su respuesta.
