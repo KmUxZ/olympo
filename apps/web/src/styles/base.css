@@ -796,3 +796,6 @@ details.menu > summary::-webkit-details-marker { display: none; }
 .thread-summary b { font-weight: 600; font-size: var(--text-sm, .9rem); max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .stream-event.quiet { opacity: .7; font-size: var(--text-xs); }
 .thread-head details.menu .menu-panel { left: 0; right: auto; }
+/* El menú «Guías» queda por encima de la tabla de pedidos (la tarjeta de la tabla crea su propia capa al pasar el mouse) */
+.orders-toolbar { position: relative; z-index: 20; }
+details.menu[open] { z-index: 50; }
