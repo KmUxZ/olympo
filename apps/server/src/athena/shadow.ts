@@ -979,8 +979,10 @@ async function sweepLine(s: ShadowRow, label: string): Promise<{ taken: number; 
   if (!aiReady()) return done(`${label}: la IA no está conectada.`);
   if ((await spendOf(s.company_id)).overBudget) return done(`${label}: no se hizo, ya se alcanzó el límite de gasto de la IA de hoy.`);
   const ch: pancake.Channel = { pageId: s.pancake_page_id, token: decryptSecret(s.pancake_token) };
-  const list = await pancake.listUpdatedConversations(ch, new Date(Date.now() - SWEEP_LOOKBACK_MS), new Date(), 20);
-  if (!list) return done(`${label}: Pancake no entregó la lista de chats.`);
+  const found = await pancake.listUpdatedConversations(ch, new Date(Date.now() - SWEEP_LOOKBACK_MS), new Date(), 20);
+  if (!found) return done(`${label}: Pancake no entregó la lista de chats.`);
+  // Primero el que lleva más tiempo esperando: así, si se llega al tope del día, no se queda por fuera el más viejo.
+  const list = [...found].sort((a, b) => (a.updatedAt?.getTime() ?? 0) - (b.updatedAt?.getTime() ?? 0));
   let taken = 0, forPerson = 0, limit = false, next = 0;
   const worker = async () => {
     while (next < list.length && !limit) {
@@ -1027,17 +1029,43 @@ export async function sweepNow(companyId: string, lineId: string): Promise<{ ok:
   return { ok: true, taken: r.taken, status: r.status };
 }
 
+/**
+ * ¿Le toca un barrido a la línea? A las horas de barrido, al empezar su horario y cuando se prende Athena en ella
+ * (lo que haya pasado más recién y todavía no se haya barrido). Fuera del horario en que Athena toma chats, no.
+ */
+export function sweepDue(
+  s: { sweep_times?: string[]; live_from?: string | null; live_to?: string | null; live_since?: Date | null; sweep_done_at?: Date | null; timezone: string },
+  now = new Date(),
+): { at: Date; label: string } | null {
+  const from = s.live_from ?? '', to = s.live_to ?? '';
+  const opens = from && to && from !== to ? [from] : [];
+  const scheduled = lastSweepSlot([...(s.sweep_times ?? []), ...opens], s.timezone, now);
+  const done = s.sweep_done_at ? new Date(s.sweep_done_at).getTime() : 0;
+  const turnedOn = s.live_since && new Date(s.live_since).getTime() > done && new Date(s.live_since).getTime() <= now.getTime() ? new Date(s.live_since) : null;
+  const at = [scheduled, turnedOn].filter((d): d is Date => Boolean(d)).sort((a, b) => b.getTime() - a.getTime())[0] ?? null;
+  if (!at || done >= at.getTime()) return null;
+  if (!inLiveWindow(from, to, s.timezone, now)) return null;
+  const hhmm = hhmmOf(s.timezone, at);
+  const label = at === turnedOn ? 'Barrido al prender Athena' : opens.some((o) => o.padStart(5, '0') === hhmm) && !(s.sweep_times ?? []).some((t) => t.padStart(5, '0') === hhmm) ? `Barrido al empezar el horario (${hhmm})` : `Barrido de las ${hhmm}`;
+  return { at, label };
+}
+
 /** Tarea de cada minuto: las líneas a las que les llegó la hora de un barrido lo hacen, una sola vez aunque haya varios servidores. */
 export async function shiftSweep(): Promise<void> {
   if (!aiReady()) return;
-  const { rows } = await db.query<ShadowRow>(`${LINE_SELECT} AND l.live_enabled AND l.shadow_enabled AND cardinality(l.sweep_times) > 0`);
+  // Además de las horas de barrido, cada línea barre al empezar su horario y cuando se prende Athena en ella:
+  // primero los clientes que quedaron esperando, después lo nuevo.
+  const { rows } = await db.query<ShadowRow>(
+    `${LINE_SELECT} AND l.live_enabled AND l.shadow_enabled AND (cardinality(l.sweep_times) > 0 OR (l.live_from <> '' AND l.live_from <> l.live_to) OR l.live_since > coalesce(l.sweep_done_at, 'epoch'))`,
+  );
   for (const s of rows) {
-    const slot = lastSweepSlot(s.sweep_times ?? [], s.timezone);
-    if (!slot || (s.sweep_done_at && new Date(s.sweep_done_at).getTime() >= slot.getTime())) continue;
+    const due = sweepDue(s);
+    if (!due) continue;
+    const slot = due.at;
     const claim = await db.query(`UPDATE athena_lines SET sweep_done_at = now() WHERE id = $1 AND (sweep_done_at IS NULL OR sweep_done_at < $2) RETURNING id`, [s.id, slot]);
     // Si el servidor estuvo apagado a esa hora, ese barrido se da por perdido: el siguiente lo cubre.
     if (!claim.rows.length || Date.now() - slot.getTime() > 60 * 60_000) continue;
-    void runSweep(s, `Barrido de las ${hhmmOf(s.timezone, slot)}`);
+    void runSweep(s, due.label);
   }
 }
 
