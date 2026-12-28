@@ -70,7 +70,9 @@ createServer((req, res) => {
 }).listen(4192, '127.0.0.1');
 
 // ── IA imitada ──
-const seen = [];
+const seen = []; let aiDown = false; let downAfterTool = false;
+/** Lo que pasa en el chat mientras la IA prepara la respuesta a ese texto. */
+const meanwhile = {};
 createServer((req, res) => {
   let body = '';
   req.on('data', (d) => (body += d));
@@ -78,6 +80,8 @@ createServer((req, res) => {
     const b = JSON.parse(body || '{}');
     // El último turno del historial llega como un bloque marcado para la caché: aquí se lee como texto, igual que los demás.
     for (const m of b.messages ?? []) if (Array.isArray(m.content) && m.content.length === 1 && m.content[0].type === 'text') { m.cached = Boolean(m.content[0].cache_control); m.content = m.content[0].text; }
+    // La cuenta de la IA se quedó sin saldo o llegó a su tope de gasto.
+    if (aiDown) { res.statusCode = 400; res.setHeader('content-type', 'application/json'); return res.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'You have reached your specified API usage limits.' } })); }
     seen.push(b);
     const msg = (content, stop) => ({ id: 'msg_test', type: 'message', role: 'assistant', model: 'claude-haiku-5-5', content, stop_reason: stop, stop_sequence: null, usage: { input_tokens: 100, output_tokens: 20 } });
     const tool = (name, input) => msg([{ type: 'tool_use', id: `toolu_${seen.length}`, name, input }], 'tool_use');
@@ -85,12 +89,14 @@ createServer((req, res) => {
     res.setHeader('content-type', 'application/json');
     // El filtro de reclamos (chats con la etiqueta de venta): no es una respuesta al cliente.
     if (JSON.stringify(b.system ?? '').includes('filtro del equipo')) return res.end(JSON.stringify(msg([{ type: 'text', text: /dañad|devoluci/i.test(last.content.split('</chat>')[0].split('\n').filter((l) => l.startsWith('Cliente:')).at(-1) ?? '') ? 'RECLAMO: el pedido llegó dañado' : 'NO' }], 'end_turn')));
+    if (Array.isArray(last.content) && last.content[0]?.type === 'tool_result' && downAfterTool) { seen.pop(); res.statusCode = 400; return res.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'You have reached your specified API usage limits.' } })); }
     if (Array.isArray(last.content) && last.content[0]?.type === 'tool_result') return res.end(JSON.stringify(msg([{ type: 'text', text: `RESULTADO: ${last.content[0].content}` }], 'end_turn')));
     const said = b.messages.filter((x) => x.role === 'user' && typeof x.content === 'string' && !x.content.startsWith('<estado>')).at(-1)?.content ?? '';
     if (typeof last.content === 'string' && last.content.includes('Indicación del equipo') && /registra la venta/i.test(last.content)) return res.end(JSON.stringify(tool('crear_pedido', {})));
     // Una IA que no acepta las marcas de caché en los mensajes: rechaza la consulta que las trae.
     if (/rechaza la caché/i.test(said) && b.messages.some((m) => m.cached)) { res.statusCode = 400; return res.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'cache_control no aceptado' } })); }
     if (/despacio/i.test(said)) await wait(1500);
+    if (meanwhile[said]) { const act = meanwhile[said]; delete meanwhile[said]; act(); await wait(300); }
     const out = /^s[ií]$/i.test(said.trim()) ? tool('crear_pedido', {})
       : /nota interna/i.test(said) ? msg([{ type: 'text', text: '<bienvenida producto="Camisetas Básicas">\nHola, bienvenido 😊\n¿En qué ciudad te ubicas? 📍\n</bienvenida>\n\n---\n\nNota para el equipo: por error llamé a pasar_a_humano con un motivo inválido, así que la conversación quedó transferida.' }], 'end_turn')
       : /sin motivo/i.test(said) ? tool('pasar_a_humano', { motivo: ' - ' })
@@ -269,11 +275,8 @@ check('guardar el horario no cambia esa opción', (await call('PUT', '/api/athen
   const BYE = 'Con gusto, Indira.\n\nCualquier cosa me escribes 😊';
 
   const I1 = `${PAGE}_573005550001`;
-  write(I1, 'Está todo perfecto, lo espero despacio', null);
-  const first = poll();
-  await wait(700);
-  write(I1, 'Vienen con medias sierto', null);
-  await first;
+  meanwhile['Está todo perfecto, lo espero mañana'] = () => write(I1, 'Vienen con medias sierto', null);
+  write(I1, 'Está todo perfecto, lo espero mañana', null);
   await until(() => texts(I1).length >= 2);
   const asked = seen.find((b) => talk(b).at(-1) === 'Vienen con medias sierto');
   check('la pregunta que llega mientras Athena se despide recibe su propia respuesta', texts(I1).join('|') === `${BYE}|RESPUESTA a: Vienen con medias sierto`, texts(I1));
@@ -307,15 +310,57 @@ check('guardar el horario no cambia esa opción', (await call('PUT', '/api/athen
 
   // Si una persona ya le contestó lo que se cruzó, Athena no vuelve sobre eso.
   const I5 = `${PAGE}_573005550005`;
-  write(I5, 'Está todo perfecto, lo espero despacio', null);
-  const fifth = poll();
-  await wait(700);
-  write(I5, 'Vienen con medias sierto', null);
-  await wait(300);
-  write(I5, 'Sí, trae 12 pares', 'Carolina');
-  await fifth;
+  meanwhile['Está todo perfecto, espero el pedido'] = () => { write(I5, 'Vienen con medias sierto', null); setTimeout(() => write(I5, 'Sí, trae 12 pares', 'Carolina'), 50); };
+  write(I5, 'Está todo perfecto, espero el pedido', null);
+  await until(() => texts(I5).length >= 1);
   await poll(); await poll();
-  check('si una persona ya contestó lo que se cruzó, Athena no lo responde otra vez', !texts(I5).some((t) => t.includes('medias')), texts(I5));
+  check('si una persona ya contestó lo que se cruzó, Athena no lo responde otra vez', texts(I5).length === 1 && !texts(I5).some((t) => t.includes('medias')), texts(I5));
+}
+
+// ── La IA falla: el cliente sigue esperando ──
+// Caso real (28 de diciembre): se llegó al tope de gasto de la IA, y al devolverle los chats Athena no les escribía.
+{
+  const texts = (id) => sentTo(id).filter((s) => s.message).map((s) => s.message);
+  const until = async (ok) => { for (let i = 0; i < 40 && !ok(); i++) { await poll(); await wait(200); } };
+  const give = async (id) => call('POST', `/api/athena/conversations/${id}/takeover`, sup, { human: false });
+  const F1 = `${PAGE}_573005550011`, F2 = `${PAGE}_573005550012`, F3 = `${PAGE}_573005550013`, F4 = `${PAGE}_573005550014`;
+  aiDown = true;
+  for (const id of [F1, F2, F4]) write(id, '¡Hola! Quiero más información', null);
+  for (let i = 0; i < 40 && !(await byPhone('3005550014', 'persona')); i++) { await poll(); await wait(200); }
+  const f1 = await byPhone('3005550011', 'persona'), f2 = await byPhone('3005550012', 'persona'), f4 = await byPhone('3005550014', 'persona');
+  check('si la IA falla no se le escribe nada al cliente y el chat pasa a una persona', Boolean(f1 && f2 && f4) && [F1, F2, F4].every((id) => texts(id).length === 0), [f1, f2, f4]);
+  await give(f1.id);
+  await wait(800);
+  await poll(); await poll();
+  let df = await conv(f1.id);
+  check('si se devuelve mientras la IA sigue caída, vuelve a la persona sin quedarse reintentando', df.conversation.status === 'humano' && df.messages.filter((m) => /no pudo preparar la respuesta/.test(m.body)).length === 2, [df.conversation.status, df.messages.map((m) => m.body)]);
+  aiDown = false;
+  await poll(); await poll();
+  check('al volver la IA, el chat que está con una persona no lo toma sola', [F1, F2, F4].every((id) => texts(id).length === 0), [F1, F2, F4].map(texts));
+  await give(f1.id);
+  for (let i = 0; i < 40 && !texts(F1).length; i++) await wait(200);
+  await poll(); await poll();
+  check('al devolvérselo, Athena le responde el mensaje que se quedó sin respuesta, una sola vez', texts(F1).join('|') === 'RESPUESTA a: ¡Hola! Quiero más información', texts(F1));
+  await call('POST', `/api/athena/conversations/${f2.id}/message`, sup, { body: 'Hola, soy Greycel, con gusto te cuento' });
+  await give(f2.id);
+  await wait(800);
+  await poll(); await poll();
+  check('si una persona ya le contestó, al devolverlo Athena no le repite', texts(F2).join('|') === 'Hola, soy Greycel, con gusto te cuento', texts(F2));
+
+  // La venta alcanzó a registrarse y la IA falló antes de confirmársela al cliente: no se registra dos veces.
+  write(F3, 'soy de cartagena, carrera 15 # 20-19 barrio Remanso', null);
+  await until(() => texts(F3).length >= 1);
+  const sales = posts.length;
+  downAfterTool = true;
+  write(F3, 'sí', null);
+  for (let i = 0; i < 40 && !(await byPhone('3005550013', 'persona')); i++) { await poll(); await wait(200); }
+  downAfterTool = false;
+  const f3 = await byPhone('3005550013', 'persona');
+  const once = posts.length - sales;
+  await give(f3?.id);
+  for (let i = 0; i < 40 && texts(F3).length < 2; i++) await wait(200);
+  await poll(); await poll();
+  check('si falló justo después de registrar la venta, al retomarlo no la registra otra vez', Boolean(f3) && once === 1 && posts.length - sales === 1 && texts(F3).length === 2, [once, posts.length - sales, texts(F3), (await conv(f3?.id)).messages?.map((m) => [m.role, m.body])]);
 }
 
 // ── Pasa a una persona ──

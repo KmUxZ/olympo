@@ -809,13 +809,20 @@ export function isAck(text: string): boolean {
 const FAREWELL = /(con gusto|cualquier cosa|lind[oa] d[ií]a|feliz d[ií]a|feliz (tarde|noche)|a la orden|que est[eé]s? (muy )?bien|un abrazo|quedo atenta|estoy pendiente|para servirte|fue un gusto)/i;
 
 /**
+ * SQL: la fila `x` cierra un turno, o sea que Athena respondió o decidió callar. Las notas de un turno que falló (la IA no respondió,
+ * se acabó el gasto del día, la línea sin productos) también guardan la hora del mensaje, pero ese cliente sigue esperando:
+ * si alguien le devuelve el chat o el barrido lo retoma, se le responde. Se reconocen por el texto, así valen también las ya guardadas.
+ */
+const CLOSED_TURN = `(x.meta ? 'turn' AND NOT (x.role = 'sistema' AND (x.body LIKE 'Athena no pudo preparar la respuesta%' OR x.body LIKE 'Athena no respondió%')))`;
+
+/**
  * SQL: el mensaje del cliente `w` (su último) se quedó sin turno. Se cumple si nadie le respondió después y también si lo único
  * que hay después es de Athena pero respondía a un mensaje anterior: el cliente escribió mientras ella preparaba o enviaba.
  * Cada respuesta (y cada vez que Athena decide callar) guarda en meta.turn la hora del mensaje que atendió: con eso se sabe.
  * `conv` es la expresión con la conversación y `at` la hora del mensaje. Los 50 ms cubren el ajuste de hora de los mensajes del mismo instante.
  */
 export const UNANSWERED = (conv: string, at: string) => `(
-  NOT EXISTS (SELECT 1 FROM athena_messages x WHERE x.conversation_id = ${conv} AND x.meta ? 'turn' AND (x.meta->>'turn')::timestamptz >= ${at} - interval '50 milliseconds')
+  NOT EXISTS (SELECT 1 FROM athena_messages x WHERE x.conversation_id = ${conv} AND ${CLOSED_TURN} AND (x.meta->>'turn')::timestamptz >= ${at} - interval '50 milliseconds')
   AND NOT EXISTS (SELECT 1 FROM athena_messages x WHERE x.conversation_id = ${conv} AND x.created_at > ${at}
         AND (x.role = 'persona' OR (x.role = 'athena' AND NOT (x.meta ? 'turn' OR x.meta ? 'images' OR x.meta ? 'videos' OR x.meta ? 'followup')))))`;
 
@@ -830,7 +837,7 @@ export async function unansweredAt(conversationId: string): Promise<Date | null>
 
 /** Hasta qué mensaje del cliente ha atendido Athena en este chat. */
 async function answeredUntil(conversationId: string): Promise<number> {
-  const { rows } = await db.query<{ at: Date | null }>(`SELECT max((meta->>'turn')::timestamptz) AS at FROM athena_messages WHERE conversation_id = $1 AND meta ? 'turn'`, [conversationId]);
+  const { rows } = await db.query<{ at: Date | null }>(`SELECT max((x.meta->>'turn')::timestamptz) AS at FROM athena_messages x WHERE x.conversation_id = $1 AND ${CLOSED_TURN}`, [conversationId]);
   return rows[0]?.at ? new Date(rows[0].at).getTime() : 0;
 }
 
@@ -1063,7 +1070,7 @@ export function liveReply(companyId: string, conversationId: string, at: Date): 
     // Se mira ahora mismo si la línea sigue en vivo: una lectura que venía en curso cuando la apagaron no debe responder.
     if (c.line_id && !(await db.query(`SELECT 1 FROM athena_lines WHERE id = $1 AND live_enabled`, [c.line_id])).rows.length) return false;
     const turn = at.toISOString();
-    const done = await db.query(`SELECT 1 FROM athena_messages WHERE conversation_id = $1 AND meta->>'turn' = $2 LIMIT 1`, [c.id, turn]);
+    const done = await db.query(`SELECT 1 FROM athena_messages x WHERE x.conversation_id = $1 AND x.meta->>'turn' = $2 AND ${CLOSED_TURN} LIMIT 1`, [c.id, turn]);
     if (done.rows.length) return false;
     const lock = await db.query(`UPDATE athena_conversations SET reply_lock = now() + interval '3 minutes' WHERE id = $1 AND (reply_lock IS NULL OR reply_lock < now()) RETURNING id`, [c.id]);
     if (!lock.rows.length) return false;
