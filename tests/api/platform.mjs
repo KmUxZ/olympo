@@ -87,5 +87,17 @@ check('una empresa no puede poner llaves', (await call('PUT', `/api/platform/com
 check('sin llave de administrador no se crean espacios', (await call('POST', `/api/platform/companies/${bId}/ai-workspace`, plat)).status === 400);
 check('quitar la llave deja a la empresa con la general', (await call('DELETE', `/api/platform/companies/${bId}/ai-key`, plat)).status === 200);
 
+// Hoja de cobro de IA: enlace privado solo para la plataforma
+check('enlace de cobro: ni la supervisora ni otra empresa lo ven', (await call('GET', '/api/platform/ai-billing-link', sup)).status === 403 && (await call('GET', '/api/platform/ai-billing-link', b)).status === 403);
+{
+  const link = (await call('GET', '/api/platform/ai-billing-link', plat)).json?.url ?? '';
+  const t = new URL(link).searchParams.get('t') ?? '';
+  const raw = async (q) => { const r = await fetch(`${BASE}/api/billing/ai.csv${q}`); return { status: r.status, text: await r.text() }; };
+  check('enlace de cobro: la plataforma lo recibe con clave', /\/api\/billing\/ai\.csv\?t=[0-9a-f]{40}$/.test(link), link);
+  check('sin clave o con clave falsa no da datos', (await raw('')).status === 404 && (await raw('?t=' + '0'.repeat(40))).status === 404);
+  const ok = await raw('?t=' + t);
+  check('con la clave da el CSV por día y empresa', ok.status === 200 && ok.text.startsWith('dia,empresa,llave,usd,respuestas'), ok.text.slice(0, 120));
+}
+
 console.log(failures ? `\n${failures} FALLOS` : '\nTODO OK');
 process.exit(failures ? 1 : 0);

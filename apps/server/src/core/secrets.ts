@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { config } from '../config.ts';
@@ -37,4 +37,15 @@ export function decryptSecret(stored: string): string {
   const decipher = createDecipheriv('aes-256-gcm', key(), Buffer.from(iv, 'base64'));
   decipher.setAuthTag(Buffer.from(tag, 'base64'));
   return Buffer.concat([decipher.update(Buffer.from(data, 'base64')), decipher.final()]).toString('utf8');
+}
+
+/** Clave fija derivada del secreto del servidor para un uso (p. ej. un enlace privado). No se guarda: siempre da la misma. */
+export function signedToken(purpose: string): string {
+  return createHmac('sha256', key()).update(`olympo:${purpose}`).digest('hex').slice(0, 40);
+}
+/** Compara una clave recibida con la de ese uso sin dar pistas por el tiempo de respuesta. */
+export function checkSignedToken(purpose: string, given: unknown): boolean {
+  const want = Buffer.from(signedToken(purpose));
+  const got = Buffer.from(typeof given === 'string' ? given : '');
+  return got.length === want.length && timingSafeEqual(got, want);
 }

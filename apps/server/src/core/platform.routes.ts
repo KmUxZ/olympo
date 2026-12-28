@@ -8,7 +8,7 @@ import { audit, auditBy, badRequest, forbidden, guard, guardPlatform, notFound, 
 import type { Ctx } from './http.ts';
 import { hashPassword, tempPassword } from './security.ts';
 import { adminReady, costByWorkspace, createWorkspace, hintOf, looksLikeKey, testKey } from './ai-keys.ts';
-import { encryptSecret } from './secrets.ts';
+import { checkSignedToken, encryptSecret, signedToken } from './secrets.ts';
 
 const idParam = z.object({ id: z.uuid() });
 /** Productos que hoy existen y se pueden activar. */
@@ -58,6 +58,32 @@ async function measuredSpend(from: Date): Promise<Map<string, number>> {
 
 export function platformRoutes(app: FastifyInstance): void {
   // ---------- Llaves de IA por empresa: separan lo que gasta el chatbot de cada cliente ----------
+  // ---------- Gasto de IA por día y empresa, para la hoja de cobro (Google Sheets lo lee con IMPORTDATA) ----------
+  // Solo el dueño de la plataforma ve el enlace; el enlace lleva una clave fija derivada del secreto del servidor.
+  app.get('/api/platform/ai-billing-link', guardPlatform(), async (req) => {
+    const host = String(req.headers['x-forwarded-host'] ?? req.headers.host ?? '');
+    const proto = String(req.headers['x-forwarded-proto'] ?? 'https').split(',')[0];
+    return { url: `${proto}://${host}/api/billing/ai.csv?t=${signedToken('ai-billing')}` };
+  });
+  app.get('/api/billing/ai.csv', async (req, reply) => {
+    if (!checkSignedToken('ai-billing', (req.query as { t?: unknown }).t)) throw notFound('No encontrado.'); // como los webhooks: sin pistas
+    const { rows } = await db.query<{ dia: string; empresa: string; llave: string; usd: string; respuestas: string }>(
+      `WITH x AS (
+         SELECT company_id, created_at, (meta->>'cost')::numeric AS usd, 1 AS n FROM athena_messages WHERE created_at >= now() - interval '180 days' AND meta ? 'cost'
+         UNION ALL SELECT company_id, created_at, cost, 0 FROM athena_lesson_runs WHERE created_at >= now() - interval '180 days'
+         UNION ALL SELECT company_id, created_at, cost, 0 FROM athena_ai_spend WHERE created_at >= now() - interval '180 days')
+       SELECT to_char((x.created_at AT TIME ZONE 'America/Bogota')::date, 'YYYY-MM-DD') AS dia, c.name AS empresa,
+              CASE WHEN k.key_hint IS NOT NULL AND x.created_at >= k.updated_at THEN 'propia' ELSE 'general' END AS llave,
+              round(sum(x.usd), 4)::text AS usd, sum(x.n)::text AS respuestas
+         FROM x JOIN core_companies c ON c.id = x.company_id LEFT JOIN core_ai_keys k ON k.company_id = c.id
+        WHERE NOT c.is_demo GROUP BY 1, 2, 3 ORDER BY 1, 2, 3`,
+    );
+    const q = (v: string) => `"${v.replace(/"/g, '""')}"`;
+    const csv = ['dia,empresa,llave,usd,respuestas', ...rows.map((r) => [r.dia, q(r.empresa), r.llave, r.usd, r.respuestas].join(','))].join('\n');
+    reply.header('content-type', 'text/csv; charset=utf-8').header('cache-control', 'no-store');
+    return csv;
+  });
+
   app.get('/api/platform/ai-keys', guardPlatform(), async () => {
     const now = new Date();
     const month = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
