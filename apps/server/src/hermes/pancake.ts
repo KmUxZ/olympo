@@ -149,6 +149,24 @@ export async function markUnreadId(ch: Channel, conversation: string): Promise<b
   }
 }
 
+/**
+ * Le pone a una conversación la etiqueta de Pancake con ese nombre (sin distinguir mayúsculas ni tildes). La etiqueta
+ * tiene que existir en la página: no se crea. `false` si no existe o Pancake no respondió.
+ */
+export async function addTagByName(ch: Channel, conversation: string, name: string): Promise<boolean> {
+  const plain = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
+  try {
+    const list = await request(ch, 'GET', '/tags');
+    const tags: { id?: unknown; text?: unknown }[] = Array.isArray(list.json?.tags) ? list.json.tags : [];
+    const tag = tags.find((t) => typeof t?.text === 'string' && plain(t.text) === plain(name));
+    if (list.status !== 200 || tag?.id == null) return false;
+    const { status, json } = await request(ch, 'POST', `/conversations/${encodeURIComponent(conversation)}/tags`, { action: 'add', tag_id: String(tag.id) });
+    return status === 200 && json?.success !== false;
+  } catch {
+    return false;
+  }
+}
+
 /** Deja la conversación como no leída en Pancake, para que el equipo la vea resaltada en su bandeja. `false` si no se pudo. */
 export async function markUnread(ch: Channel, phone: string): Promise<boolean> {
   try {

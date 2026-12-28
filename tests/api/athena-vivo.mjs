@@ -14,7 +14,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 // ── Pancake imitado ──
 const PAGE = 'waba_tienda', TOKEN = 'tok-vivo-1234567890';
 const stamp = (d = new Date()) => d.toISOString().replace('Z', '000'); // como Pancake: UTC, sin zona
-const convs = {}; const updated = {}; const tagsOf = {}; const sent = []; const unread = []; let uploads = 0; let seq = 0; const uploadNames = [];
+const convs = {}; const updated = {}; const tagsOf = {}; const sent = []; const unread = []; const tagged = []; let uploads = 0; let seq = 0; const uploadNames = [];
 createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
   const chunks = [];
@@ -22,9 +22,10 @@ createServer((req, res) => {
   req.on('end', () => {
     const reply = (status, json) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(json)); };
     if (url.searchParams.get('page_access_token') !== TOKEN) return reply(401, { success: false });
-    const m = /^\/(v1|v2)\/pages\/([^/]+)\/(users|upload_contents|conversations|conversations\/([^/]+)\/(messages|unread))$/.exec(url.pathname);
+    const m = /^\/(v1|v2)\/pages\/([^/]+)\/(users|upload_contents|tags|conversations|conversations\/([^/]+)\/(messages|unread|tags))$/.exec(url.pathname);
     if (!m || m[2] !== PAGE) return reply(404, { success: false });
     if (m[3] === 'users') return reply(200, { success: true, users: [] });
+    if (m[3] === 'tags') return reply(200, { success: true, tags: [{ id: 11, text: 'Venta' }, { id: 12, text: 'Atencion' }] });
     if (m[3] === 'upload_contents') { uploads++; uploadNames.push(/filename="([^"]+)"/.exec(Buffer.concat(chunks).toString('latin1'))?.[1] ?? ''); return reply(200, { success: true, id: `content_${uploads}`, attachment_type: 'PHOTO' }); }
     if (m[3] === 'conversations') {
       const since = Number(url.searchParams.get('since')) * 1000;
@@ -32,6 +33,7 @@ createServer((req, res) => {
     }
     const conv = decodeURIComponent(m[4]);
     if (m[5] === 'unread') { unread.push(conv); return reply(200, { success: true }); }
+    if (m[5] === 'tags') { tagged.push({ conv, ...JSON.parse(Buffer.concat(chunks).toString() || '{}') }); return reply(200, { success: true }); }
     if (req.method === 'GET') return reply(200, { success: true, messages: convs[conv] ?? [] });
     // Envío: Pancake lo acepta y después lo devuelve en la lectura como mensaje de la página, con otro identificador.
     const body = JSON.parse(Buffer.concat(chunks).toString() || '{}');
@@ -255,10 +257,14 @@ check('al apagar la opción vuelve lo normal: si la vendedora responde, Athena s
 check('guardar el horario no cambia esa opción', (await call('PUT', '/api/athena/live', adm, { enabled: true })).json.liveOverStaff === false);
 
 // ── Pasa a una persona ──
+r = await call('PUT', `/api/athena/lines/${(await call('GET', '/api/athena/lines', adm)).json.lines[0].id}`, adm, { handoffTag: 'Atención' });
+check('la línea guarda la etiqueta que se pone al pasar un chat', r.status === 200 && r.json.handoffTag === 'Atención', r.json);
 const C2 = `${PAGE}_573001113344`;
 write(C2, 'quiero hablar con un asesor', null);
 await poll();
 const c2 = await byPhone('3001113344', 'persona');
+for (let i = 0; i < 20 && !tagged.some((t) => t.conv === C2); i++) await wait(150);
+check('al pasarlo, le pone en Pancake la etiqueta de la línea (sin importar la tilde)', tagged.some((t) => t.conv === C2 && t.action === 'add' && t.tag_id === '12'), tagged);
 check('cuando Athena pasa el chat a una persona, se despide, lo deja en «Te esperan» y no leído en Pancake', Boolean(c2) && c2.attention === true && sentTo(C2).length === 1 && sentTo(C2)[0].message.startsWith('RESULTADO: Conversación pasada') && unread.includes(C2), [c2, sentTo(C2), unread]);
 write(C2, 'hola?', null);
 await poll();
