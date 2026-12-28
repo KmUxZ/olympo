@@ -454,7 +454,7 @@ export async function deliverQueued(): Promise<void> {
   }
 }
 
-type Queued = { id: string; company_id: string; order_id: string | null; phone: string; body: string; delivery: { mode: string; templateId?: string; params?: Record<string, string>; link?: string; image?: string; fallback?: { template: string; templateId: string; params: Record<string, string> } } | null; attempts: number };
+type Queued = { id: string; company_id: string; order_id: string | null; phone: string; body: string; delivery: { mode: string; templateId?: string; params?: Record<string, string>; link?: string; image?: string; direct?: boolean; guide?: string; fallback?: { template: string; templateId: string; params: Record<string, string> } } | null; attempts: number };
 
 /**
  * La foto de la guía: se saca del PDF del operador y se manda como imagen.
@@ -484,7 +484,8 @@ async function deliverGuidePhoto(ch: pancake.Channel, m: Queued): Promise<pancak
 async function deliverPhotoTemplate(ch: pancake.Channel, m: Queued): Promise<pancake.SendResult> {
   const d = m.delivery!;
   const again = m.attempts + 1 < MAX_ATTEMPTS;
-  const img = m.order_id ? await guideImage(m.order_id) : { ok: false as const, retry: false, error: 'sin pedido' };
+  // Las guías desde el PDF de la carga ya traen su foto guardada: no hay que pedírsela al operador.
+  const img = d.direct ? { ok: true as const } : m.order_id ? await guideImage(m.order_id) : { ok: false as const, retry: false, error: 'sin pedido' };
   let why = img.ok ? '' : img.error;
   if (img.ok) {
     const res = await pancake.sendTemplate(ch, m.phone, d.templateId!, d.params ?? {}, d.image);
@@ -506,7 +507,20 @@ async function deliverOne(m: Queued): Promise<void> {
   if (!claim.rows.length) return;
   const ch = await channelOf(m.company_id);
   let res: pancake.SendResult;
-  if (ch.driver !== 'pancake' || !ch.channel) res = { ok: false, error: 'El canal de WhatsApp se desactivó antes de enviar este mensaje' };
+  // `direct`: lo pidió una persona (guías desde el PDF de la carga). Sale aunque Hermes esté en modo simulado.
+  if (m.delivery?.direct && m.delivery.guide && ch.channel) {
+    // Alguien pudo mandársela a mano: se mira el chat justo antes. Si no se puede leer, se intenta un par de veces más.
+    const chat = await pancake.listMessages(ch.channel, pancake.conversationId(ch.channel.pageId, m.phone));
+    if (chat?.some((x) => x.sender === 'equipo' && x.text.includes(m.delivery!.guide!))) {
+      await db.query(`UPDATE hermes_messages SET status = 'omitido', error = 'No se envió: el cliente ya tenía esta guía en el chat' WHERE id = $1`, [m.id]);
+      return;
+    }
+    if (!chat && m.attempts < 2) {
+      await db.query(`UPDATE hermes_messages SET attempts = attempts + 1, next_attempt_at = now() + interval '20 seconds', error = 'Reintentando: no se pudo leer el chat' WHERE id = $1`, [m.id]);
+      return;
+    }
+  }
+  if ((ch.driver !== 'pancake' && !m.delivery?.direct) || !ch.channel) res = { ok: false, error: 'El canal de WhatsApp se desactivó antes de enviar este mensaje' };
   else if (m.delivery?.mode === 'guia_foto') res = await deliverGuidePhoto(ch.channel, m);
   else if (m.delivery?.mode === 'plantilla' && m.delivery.templateId && m.delivery.image) res = await deliverPhotoTemplate(ch.channel, m);
   else if (m.delivery?.mode === 'plantilla' && m.delivery.templateId) res = await pancake.sendTemplate(ch.channel, m.phone, m.delivery.templateId, m.delivery.params ?? {});

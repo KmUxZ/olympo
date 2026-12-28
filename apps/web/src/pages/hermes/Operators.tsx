@@ -7,6 +7,7 @@ import { ago, downloadCsv, fmtDateTime } from '../../lib/format';
 import { sheetFileText } from '../../lib/xlsx';
 import { Badge, Empty, ErrorNote, Field, FormModal, Loading, Modal } from '../../components/ui';
 import { CARRIER_LABEL as CARRIER_NAME, carrierLabel, parseColumns, storeForLine } from './sheet';
+import { openPdf, pdfTexts } from './guidePdf';
 
 export interface Operator { logigho?: LogighoConfig | null; accountStore?: string | null; accountError?: string | null; accountErrorAt?: string | null; id: string; name: string; carrier: string; driver: string; active: boolean; toDispatch: number; onTheWay: number; webhookUrl: string | null; lastEventAt: string | null; unmatched: number; hasAccount: boolean; accountEmail: string }
 interface OperatorEvent { id: string; at: string; externalRef: string; guideNumber: string; stateName: string; phone: string; result: string; code: string | null }
@@ -438,18 +439,7 @@ type Row = Record<string, string>;
 interface PdfMiss { page: number; guide: string; name: string; city: string; value: number | null; detail: string; candidates: string[] }
 
 /** Texto de cada página de un PDF, con la misma librería que usa la hoja de etiquetas. */
-async function pdfPages(file: File): Promise<string[]> {
-  const url = '/api/hermes/pdfjs/pdf.mjs';
-  const lib = await import(/* @vite-ignore */ url);
-  lib.GlobalWorkerOptions.workerSrc = '/api/hermes/pdfjs/pdf.worker.mjs';
-  const doc = await lib.getDocument({ data: new Uint8Array(await file.arrayBuffer()), verbosity: 0 }).promise;
-  const pages: string[] = [];
-  for (let i = 1; i <= doc.numPages; i++) {
-    const content = await (await doc.getPage(i)).getTextContent();
-    pages.push(content.items.map((x: { str?: string }) => x.str ?? '').join(' | '));
-  }
-  return pages;
-}
+const pdfPages = async (file: File): Promise<string[]> => pdfTexts(await openPdf(file));
 
 interface GuidePreview { index: number; ok: boolean; phone: string; trackingNumber: string; customerName: string; code: string | null; detail: string; carrier: string }
 

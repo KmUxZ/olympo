@@ -44,7 +44,11 @@ export function trackRoutes(app: FastifyInstance): void {
       `SELECT o.id FROM hermes_orders o JOIN core_companies c ON c.id = o.company_id WHERE o.track_token = $1 AND c.status = 'active' AND c.products ? 'hermes'`,
       [token],
     )).rows[0];
-    if (!o) return none(404);
+    if (!o) {
+      // Guía que se cargó por fuera de Hermes: la foto se guardó al enviarla (guide-send.ts).
+      const p = (await db.query<{ jpeg: Buffer }>(`SELECT jpeg FROM hermes_guide_photos WHERE token = $1 AND created_at > now() - interval '15 days'`, [token])).rows[0];
+      return p ? reply.header('content-type', 'image/jpeg').header('cache-control', 'private, max-age=600').send(p.jpeg) : none(404);
+    }
     const img = await guideImage(o.id);
     if (!img.ok) return none(img.retry ? 503 : 404);
     return reply.header('content-type', 'image/jpeg').header('cache-control', 'private, max-age=600').send(Buffer.from(img.data, 'base64'));

@@ -31,6 +31,7 @@ export const SUITES = [
   { name: 'logigho', kind: 'api', file: 'logigho.mjs', what: 'Guías creadas por LogiGho: conectar, generar, consultar y anular', env: { LOGIGHO_TRACK_HOURS: '0.001', HERMES_CLIENT_HOURS: '0-24', HERMES_GUIA_QUIETA_DIAS: '0.00005', HOKO_PDF_TEST_ORIGIN: 'http://127.0.0.1:4193' } },
   { name: 'guia-pdf', kind: 'api', file: 'pdf.mjs', what: 'Enlace al PDF de la guía y cuenta de Hoko' },
   { name: 'guia-foto', kind: 'api', file: 'guia-foto.mjs', what: 'La guía llega como foto en el chat; si no se puede, llega el enlace', env: { HOKO_PDF_TEST_ORIGIN: 'http://127.0.0.1:4191' } },
+  { name: 'guias-envio', kind: 'api', file: 'guias-envio.mjs', what: 'Envío de guías desde el PDF y el Excel de la carga: cruce, foto, sin repetir y solo administradores' },
   { name: 'oficina', kind: 'api', file: 'office2.mjs', what: 'Bandeja de pedidos en oficina' },
   { name: 'descarga-hoko', kind: 'api', file: 'export.mjs', what: 'Archivo de carga masiva para Hoko' },
   { name: 'pancake', kind: 'api', file: 'pancake2.mjs', what: 'WhatsApp por Pancake: cola, plantillas, lectura de respuestas' },
