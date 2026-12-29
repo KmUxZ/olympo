@@ -1,0 +1,55 @@
+/*
+ * ESTILO PREMIUM (rediseño 2026-12, propuesta «Original pulido»).
+ * Se carga después del tema Olimpo y solo cambia la forma: letra del sistema (San Francisco en Apple,
+ * Segoe UI Variable en Windows), botones en píldora, títulos grandes y apretados, tarjetas más redondeadas.
+ * Los colores (celeste de Olimpo, modo claro y oscuro) siguen viniendo de tokens.css y olimpo.css.
+ */
+:root {
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", Inter, system-ui, sans-serif;
+  --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI Variable Display", "Segoe UI", Inter, system-ui, sans-serif;
+  --radius-sm: 12px;
+  --radius-md: 20px;
+  --radius-pill: 980px;
+}
+body { -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; letter-spacing: -0.011em; text-rendering: optimizeLegibility; }
+
+/* El logotipo conserva su letra de marca. */
+:root[data-theme] .logo-word, .logo-word, .splash-word, :root[data-theme] .switcher-name strong { font-family: "Montserrat Variable", var(--font-display); }
+
+/* Títulos: grandes, finos y apretados. */
+:root[data-theme] h1, :root[data-theme] h2, :root[data-theme] h3 { font-weight: 600; letter-spacing: -0.022em; }
+:root[data-theme] h1 { font-size: 2rem; line-height: 1.1; letter-spacing: -0.028em; }
+:root[data-theme] .hero h1 { font-size: 2.5rem; line-height: 1.05; font-weight: 600; letter-spacing: -0.032em; }
+:root[data-theme] .hero.compact h1 { font-size: 2.125rem; line-height: 1.08; }
+:root[data-theme] .hero p { font-size: 0.9375rem; line-height: 1.45; }
+@media (max-width: 720px) {
+  :root[data-theme] h1, :root[data-theme] .hero.compact h1 { font-size: 1.75rem; }
+  :root[data-theme] .hero h1 { font-size: 2rem; }
+}
+
+/* Botones en píldora. */
+:root[data-theme] .btn { border-radius: var(--radius-pill); padding: 8px 18px; font-weight: 500; letter-spacing: -0.005em; }
+:root[data-theme] .btn.sm { padding: 5px 13px; }
+:root[data-theme] .btn.lg { padding: 12px 26px; }
+:root[data-theme] .btn.primary { font-weight: 600; }
+:root[data-theme] .btn.ghost { padding: 4px 8px; }
+:root[data-theme] .btn-download { border-radius: var(--radius-pill); }
+
+/* Pestañas y filtros también en píldora. */
+:root[data-theme] .tabs { border-radius: var(--radius-pill); padding: 4px; }
+:root[data-theme] .tabs button { border-radius: var(--radius-pill); padding: 7px 16px; font-weight: 500; }
+:root[data-theme] .chips button { border-radius: var(--radius-pill); }
+
+/* Campos suaves y redondeados. */
+:root[data-theme] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), :root[data-theme] select, :root[data-theme] textarea { border-radius: 12px; }
+
+/* Tarjetas y cabeceras más redondeadas y aireadas. */
+:root[data-theme] .card { border-radius: var(--radius-md); }
+:root[data-theme] .card > .table-wrap:first-child, :root[data-theme] .card.table-wrap { border-radius: var(--radius-md); }
+:root[data-theme] .hero { border-radius: 24px; }
+:root[data-theme] .modal { border-radius: 22px; }
+:root[data-theme] .nav a { border-radius: 12px; }
+
+/* Números grandes, finos. */
+:root[data-theme] .stat b, :root[data-theme] .hero-kpi b, :root[data-theme] .inbox-count b { font-weight: 600; letter-spacing: -0.025em; }
+:root[data-theme] .badge { font-weight: 500; padding: 3px 10px; }

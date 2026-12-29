@@ -10,6 +10,7 @@ import { api } from './lib/api';
 import '@fontsource-variable/montserrat/wght.css';
 import './styles/base.css';
 import './styles/olimpo.css';
+import './styles/premium.css';
 import { applyTheme, preferredTheme } from './lib/theme';
 
 // Cada pantalla se descarga cuando se abre: así la primera carga trae solo el marco y la pantalla de entrada.
