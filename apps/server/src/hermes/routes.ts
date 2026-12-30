@@ -742,6 +742,17 @@ export function hermesRoutes(app: FastifyInstance): void {
     await auditBy(req.ctx, { action: 'hermes.repetidos_cancelados', entityType: 'empresa', entityId: req.ctx.companyId, summary: `Canceló ${cancelled} pedidos repetidos sin avisar al cliente`, metadata: { cancelled } });
     return { cancelled, customers: rows.filter((r) => Number(r.n) === 1).length };
   });
+  /** Envía «Datos del pedido» a los pedidos indicados que no los recibieron (por ejemplo, subidos antes de tener la plantilla). */
+  app.post('/api/hermes/orders/send-details', guard('admin'), async (req) => {
+    const { ids } = parse(z.object({ ids: z.array(z.uuid()).min(1).max(500) }), req.body);
+    let queued = 0, skipped = 0;
+    for (const id of ids) {
+      const o = await bot.getOrder(req.ctx.companyId, id);
+      if (o && !['cancelado', 'devuelto', 'entregado'].includes(o.status) && (await bot.sendOrderDetails(o))) queued++; else skipped++;
+    }
+    await auditBy(req.ctx, { action: 'hermes.datos_pedido_enviados', entityType: 'empresa', entityId: req.ctx.companyId, summary: `Envió los datos del pedido a ${queued} cliente(s)`, metadata: { queued, skipped } });
+    return { queued, skipped };
+  });
   app.post('/api/hermes/guides/resend-photo', guard('admin', 'supervisor'), async (req) => {
     const { rows } = await db.query<{ id: string }>(`SELECT o.id FROM hermes_orders o WHERE o.company_id = $1 AND o.dispatched_at >= now() - interval '7 days' AND ${bot.MISSING_GUIDE_PHOTO} ORDER BY o.dispatched_at LIMIT 2000`, [req.ctx.companyId]);
     let queued = 0, skipped = 0;

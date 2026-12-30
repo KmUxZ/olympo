@@ -587,6 +587,17 @@ export async function startConfirmation(o: Order): Promise<void> {
   await logEvent(o, 'confirmacion_enviada', 'Se pidió confirmación al cliente');
 }
 
+/** Le manda al cliente los datos de su pedido (sin pedirle que confirme), si no los recibió ya. Devuelve si quedó en cola. */
+export async function sendOrderDetails(o: Order): Promise<boolean> {
+  const sent = await db.query(`SELECT 1 FROM hermes_messages WHERE order_id = $1 AND direction = 'out' AND template IN ('hermes_pedido_recibido', 'hermes_confirmacion') AND status <> 'fallido' LIMIT 1`, [o.id]);
+  if (sent.rows.length) return false;
+  const { templates } = await channelOf(o.company_id);
+  if (!templates.hermes_pedido_recibido && !isWindowOpen(o)) return false;
+  const res = await send(o, MESSAGES.pedido_recibido(o, await companyName(o.company_id), await agentName(o.company_id)));
+  if (res.ok) await logEvent(o, 'confirmacion_enviada', 'Se le enviaron los datos del pedido al cliente');
+  return res.ok;
+}
+
 export async function confirm(o: Order, actor = 'Cliente'): Promise<void> {
   if (o.status !== 'por_confirmar') return;
   await patch(o, { status: 'confirmado', awaiting: null, attention: false, attention_reason: '', confirmed_at: new Date().toISOString() });
