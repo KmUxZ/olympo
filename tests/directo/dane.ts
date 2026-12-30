@@ -7,6 +7,9 @@ check('municipio con el departamento pegado', daneCode('ESPINAL/TOLIMA'), '73268
 check('nombre de uso común', daneCode('Cali'), '76001000');
 check('nombre corto del oficial', daneCode('Cúcuta'), '54001000');
 check('Bogotá como la escribe la lista del equipo', daneCode('BOGOTA/CUNDINAMARCA'), '11001000');
+check('Bogotá en Cundinamarca con el código delante', daneCode('11001000/BOGOTÁ/CUNDINAMARCA'), '11001000');
+check('Soacha con el código delante sigue siendo Soacha', daneCode('25754000/SOACHA/CUNDINAMARCA'), '25754000');
+check('Soacha con Bogotá escrito después sigue siendo Soacha', daneCode('SOACHA/BOGOTA/CUNDINAMARCA'), '25754000');
 check('municipio repetido sin departamento: no se adivina', daneCode('Buenavista'), null);
 check('municipio repetido con el departamento pegado', daneCode('BUENAVISTA/CORDOBA'), '23079000');
 check('corregimiento con el departamento pegado', daneCode('CHICORAL/TOLIMA'), '73268001');

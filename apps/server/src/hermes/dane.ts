@@ -69,6 +69,9 @@ export function daneCode(rawCity: string, rawDepartment = ''): string | null {
   let department = norm(rawDepartment).replace(/^BOGOTA.*$/, 'BOGOTA D C');
   if (!department) department = tail;
   if (!department) department = norm(findCity(rawCity)?.department ?? '').replace(/^BOGOTA.*$/, 'BOGOTA D C');
+  // «11001000/BOGOTÁ/CUNDINAMARCA»: la lista del equipo pone Bogotá en Cundinamarca, y no hay otro municipio que se llame así.
+  // Cuenta lo primero que no sea el código: «SOACHA/BOGOTÁ/CUNDINAMARCA» sigue siendo Soacha.
+  if (department === 'CUNDINAMARCA' && /^BOGOTA( D ?C)?$/.test(parts.find((p) => !/^\d+$/.test(p)) ?? '')) return '11001000';
   const pick = (found: Place[]): Place | null => {
     if (found.length === 1) return found[0];
     if (!found.length || !department) return null;
