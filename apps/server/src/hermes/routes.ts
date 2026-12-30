@@ -487,6 +487,7 @@ export function hermesRoutes(app: FastifyInstance): void {
       z.discriminatedUnion('action', [
         z.object({ action: z.literal('confirmar') }),
         z.object({ action: z.literal('cancelar'), reason: z.string().trim().min(2).max(200) }),
+        z.object({ action: z.literal('repetido') }),
         z.object({ action: z.literal('despachar'), carrier: z.string().trim().min(2).max(60), trackingNumber: z.string().trim().min(3).max(60), trackingUrl: z.url().max(300).regex(/^https?:\/\//i, 'el enlace debe empezar por http:// o https://').or(z.literal('')).default(''), operatorId: z.uuid().nullable().optional(), operatorRef: z.string().trim().max(120).default('') }),
         z.object({ action: z.literal('en_reparto') }),
         z.object({ action: z.literal('novedad'), type: z.enum(INCIDENT_TYPES), description: z.string().trim().max(300).default('') }),
@@ -508,6 +509,16 @@ export function hermesRoutes(app: FastifyInstance): void {
         await bot.cancel(o, b.reason, ctx.name);
         await auditBy(ctx, { action: 'hermes.pedido_cancelado', entityType: 'pedido', entityId: id, summary: `Canceló el pedido ${o.code}: ${b.reason}` });
         break;
+      case 'repetido': {
+        // Copia de un pedido que sigue en pie: se cancela sin escribirle al cliente.
+        need(['por_confirmar', 'confirmado', 'novedad']);
+        if (o.tracking_number || (await db.query(`SELECT 1 FROM hermes_orders WHERE id = $1 AND coalesce(guide_state, '') IN ('creando', 'incierta', 'creada')`, [id])).rows.length) throw badRequest('Este pedido ya tiene guía: anúlala primero.', 'tiene_guia');
+        const reason = 'Pedido repetido: la misma venta se subió más de una vez';
+        await db.query(`UPDATE hermes_orders SET status = 'cancelado', awaiting = NULL, attention = false, attention_reason = '', cancelled_at = now(), cancel_reason = $2, updated_at = now() WHERE id = $1`, [id, reason]);
+        await bot.logEvent(o, 'cancelado', `${reason} (sin aviso al cliente)`, ctx.name);
+        await auditBy(ctx, { action: 'hermes.pedido_repetido', entityType: 'pedido', entityId: id, summary: `Canceló ${o.code} como repetido sin avisar al cliente` });
+        break;
+      }
       case 'despachar':
         need(['confirmado']);
         if (b.operatorId) {
