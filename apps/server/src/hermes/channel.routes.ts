@@ -18,6 +18,7 @@ async function view(companyId: string) {
   const { rows } = await db.query(`SELECT driver, pancake_page_id, pancake_token IS NOT NULL AS has_token, webhook_key, templates, poll_at, poll_status FROM hermes_settings WHERE company_id = $1`, [companyId]);
   const r = rows[0];
   const templates: Record<string, string> = r?.templates ?? {};
+  const connected = Boolean(r?.pancake_page_id && r?.has_token);
   const missing = [
     ...(r?.pancake_page_id && r?.has_token ? [] : ['Conectar la página de Pancake']),
     ...REQUIRED.filter((t) => !templates[t.key]).map((t) => `Plantilla «${t.title}»`),
@@ -29,6 +30,7 @@ async function view(companyId: string) {
     webhookUrl: r?.webhook_key ? `${publicUrl()}/api/hermes/webhook/pancake/${r.webhook_key}` : null,
     templates,
     missing,
+    connected,
     poll: { at: (r?.poll_at as Date | null) ?? null, status: (r?.poll_status as string) ?? '' },
     queued: Number((await db.query(`SELECT count(*)::int AS n FROM hermes_messages WHERE company_id = $1 AND status = 'en_cola'`, [companyId])).rows[0].n),
     catalog: bot.TEMPLATES.map(({ sample: _s, ...t }) => t),
@@ -72,7 +74,8 @@ export function channelRoutes(app: FastifyInstance): void {
     const b = parse(z.object({ active: z.boolean() }), req.body);
     if (b.active) {
       const v = await view(ctx.companyId);
-      if (v.missing.length) throw badRequest(`Antes de activar falta: ${v.missing.join('; ')}.`, 'canal_incompleto');
+      // Solo se exige la página conectada: sin plantillas se escribe como texto a quien escribió en las últimas 24 horas.
+      if (!v.connected) throw badRequest('Antes de activar falta: Conectar la página de Pancake.', 'canal_incompleto');
     }
     // Al activar se anota el momento: los mensajes anteriores son historia de esa conversación y no se procesan.
     await db.query(

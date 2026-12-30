@@ -6,7 +6,7 @@ import { ago } from '../../lib/format';
 import { Badge, ErrorNote, Field, Loading } from '../../components/ui';
 
 interface Template { key: string; title: string; required: boolean; when: string; text: string; buttons: string[] }
-interface Channel { driver: string; pageId: string; hasToken: boolean; webhookUrl: string | null; templates: Record<string, string>; missing: string[]; catalog: Template[]; poll: { at: string | null; status: string }; queued: number }
+interface Channel { driver: string; pageId: string; hasToken: boolean; webhookUrl: string | null; templates: Record<string, string>; missing: string[]; connected: boolean; catalog: Template[]; poll: { at: string | null; status: string }; queued: number }
 
 function Copy({ text, label = 'Copiar' }: { text: string; label?: string }) {
   const [done, setDone] = useState(false);
@@ -154,7 +154,7 @@ export function ChannelCard({ onChanged }: { onChanged?: () => void }) {
         {live ? (
           <div className="alert ok">Hermes está escribiendo a los clientes por WhatsApp. Si necesitas detenerlo, vuelve al modo simulado: los pedidos siguen su curso dentro de la plataforma.</div>
         ) : data.missing.length ? (
-          <div className="alert info">Para activar falta: {data.missing.join('; ')}.</div>
+          <div className="alert info">{data.connected ? <>Puedes activar ya. Sin plantillas, Hermes solo le escribe a clientes que escribieron en las últimas 24 horas. Faltan: {data.missing.join('; ')}.</> : <>Para activar falta: {data.missing.join('; ')}.</>}</div>
         ) : (
           <div className="alert info">Todo listo. Antes de activar, prueba cada plantilla obligatoria con tu número.</div>
         )}
@@ -162,7 +162,7 @@ export function ChannelCard({ onChanged }: { onChanged?: () => void }) {
           <button className="btn primary" disabled={busy || !dirty}>{busy ? 'Guardando…' : 'Guardar y comprobar'}</button>
           {live
             ? <button type="button" className="btn" disabled={busy} onClick={() => activate(false)}>Volver al modo simulado</button>
-            : <button type="button" className="btn" disabled={busy || dirty || data.missing.length > 0} onClick={() => activate(true)}>Activar envío real</button>}
+            : <button type="button" className="btn" disabled={busy || dirty || !data.connected} onClick={() => activate(true)}>Activar envío real</button>}
         </div>
       </div>
     </form>
