@@ -15,7 +15,7 @@ type Key = 'como' | 'pedidos' | 'ia';
 const TITLE: Record<Key, string> = { como: 'Cómo responde', pedidos: 'Pedidos y envíos', ia: 'Consumo de IA' };
 /** Qué campos del guardado general pertenecen a cada sección: sirve para avisar qué hay pendiente en las demás. */
 const FIELDS: Record<Key, (keyof S)[]> = {
-  como: ['assistantName', 'tone', 'businessAbout', 'extraRules', 'welcomeMessage', 'dataRequest', 'replyWaitSeconds'],
+  como: ['assistantName', 'tone', 'businessAbout', 'extraRules', 'welcomeMessage', 'dataRequest', 'replyWaitSeconds', 'audioToHuman'],
   pedidos: ['shippingCost', 'shippingCostBogota', 'noCoverage', 'homeOnly', 'noCoverageMessage', 'homeOnlyMessage', 'prepayFrom', 'shippingPolicy', 'paymentPolicy', 'orderDestination', 'formHomeUrl', 'formOfficeUrl', 'formHomeSheetUrl', 'formOfficeSheetUrl', 'formSeller', 'formPage', 'createOrders'],
   ia: ['model', 'boostEnabled', 'boostDailyLimit', 'dailyBudgetUsd'],
 };
@@ -113,6 +113,10 @@ export function AthenaSettings() {
               <Field label="Reglas" hint="Lo que no debe prometer, cuándo pasar a una persona, cambios y garantías.">
                 <textarea rows={8} maxLength={10000} value={f.extraRules} onChange={(e) => set('extraRules', e.target.value)} placeholder="Ej.: No prometas resultados médicos. Si preguntan por ventas al por mayor, pasa a una persona." />
               </Field>
+              <label className="check">
+                <input type="checkbox" checked={!!f.audioToHuman} onChange={(e) => set('audioToHuman', e.target.checked)} /> Pasar los audios de una a un asesor
+              </label>
+              <p className="small muted" style={{ margin: 0 }}>Cuando el cliente mande un audio, Athena no le responde y el chat queda para una persona. Apagado, Athena le pide que lo escriba.</p>
             </div>
             <div className="subsection">
               <h4>Mensajes fijos</h4>

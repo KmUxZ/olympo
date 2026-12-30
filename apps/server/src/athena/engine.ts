@@ -85,6 +85,8 @@ export async function settingsOf(companyId: string) {
     prepayFrom: r.prepay_from == null ? null : Number(r.prepay_from),
     /** Modelo dinámico: en los turnos difíciles responde un modelo más capaz. Tope de turnos al día. */
     boostEnabled: (r.boost_enabled as boolean) ?? false,
+    /** Un cliente que manda un audio pasa de una a una persona, sin pedirle que lo escriba. */
+    audioToHuman: (r.audio_to_human as boolean) ?? false,
     boostDailyLimit: Number(r.boost_daily_limit ?? 50) || 50,
     orderDestination: ((r.order_destination as string) === 'formulario' ? 'formulario' : 'hermes') as 'hermes' | 'formulario',
     formHomeUrl: (r.form_home_url as string) ?? '',
@@ -223,7 +225,7 @@ export async function knowledgeOf(companyId: string, lineId: string | null = nul
       assistantName: s.assistantName, companyName: company.name, about: s.businessAbout, tone: s.tone, shipping: s.shippingPolicy, payment: s.paymentPolicy, rules: s.extraRules, lessons: lessons.rows.map((l) => (l.situation ? `${l.situation.replace(/[.:]+$/, '')}: ${l.lesson}` : l.lesson)), dataRequest: s.dataRequest, welcome: s.welcomeMessage,
       canCreateOrders: s.createOrders && (s.orderDestination === 'formulario' ? Boolean(form) : hermes), products: products.rows, faqs: faqs.rows,
       orderMode: s.orderDestination, categories, officePickup: Boolean(form?.officeId), shippingCost: s.shippingCost, shippingCostBogota: s.shippingCostBogota,
-      noCoverage: placesOf(s.noCoverage), homeOnly: placesOf(s.homeOnly), prepayFrom: s.prepayFrom, noCoverageMessage: s.noCoverageMessage, homeOnlyMessage: s.homeOnlyMessage,
+      noCoverage: placesOf(s.noCoverage), homeOnly: placesOf(s.homeOnly), prepayFrom: s.prepayFrom, noCoverageMessage: s.noCoverageMessage, homeOnlyMessage: s.homeOnlyMessage, audioToHuman: s.audioToHuman,
     },
   };
 }
@@ -836,6 +838,18 @@ export async function unansweredAt(conversationId: string): Promise<Date | null>
   return rows[0] ? new Date(rows[0].at) : null;
 }
 
+const AUDIO = '[Audio]';
+const AUDIO_REASON = 'El cliente mandó un audio: escúchalo y respóndele';
+/** ¿Entre lo que el cliente tiene sin respuesta hay un audio, y la empresa quiere que esos los atienda una persona? */
+async function audioForPerson(c: Conversation): Promise<boolean> {
+  if (!(await settingsOf(c.company_id)).audioToHuman) return false;
+  const { rows } = await db.query(
+    `SELECT 1 FROM athena_messages w WHERE w.conversation_id = $1 AND w.role = 'cliente' AND w.body = $2 AND w.created_at >= coalesce($3::timestamptz, '-infinity'::timestamptz) AND ${UNANSWERED('$1', 'w.created_at')} LIMIT 1`,
+    [c.id, AUDIO, c.live_from],
+  );
+  return rows.length > 0;
+}
+
 /** Hasta qué mensaje del cliente ha atendido Athena en este chat. */
 async function answeredUntil(conversationId: string): Promise<number> {
   const { rows } = await db.query<{ at: Date | null }>(`SELECT max((x.meta->>'turn')::timestamptz) AS at FROM athena_messages x WHERE x.conversation_id = $1 AND ${CLOSED_TURN}`, [conversationId]);
@@ -936,6 +950,10 @@ export function handleInbound(companyId: string, conversationId: string, text: s
       return { answered: false, mode: 'cierre' };
     }
     const { k, model, hermes, form } = await knowledgeOf(companyId, c.line_id);
+    if (k.audioToHuman && text.trim() === AUDIO) {
+      await handoff(c, AUDIO_REASON);
+      return { answered: false, mode: 'persona' };
+    }
     const tools = toolsFor(c, hermes, k.canCreateOrders, priceFloor(k.products), form, k.categories, k.shippingCost, k.assistantName, k.shippingCostBogota ?? null, saleRules(k));
     try {
       let out;
@@ -976,6 +994,18 @@ export function shadowReply(companyId: string, conversationId: string, at: Date)
     if (done.rows.length) return false;
     (c as Conversation & { shadowClock?: { t: number } }).shadowClock = { t: at.getTime() + 1 };
     const { k, model, boost, hermes, form } = await knowledgeOf(companyId, c.line_id);
+    if (k.audioToHuman) {
+      // Los mensajes seguidos del cliente que forman este turno: desde lo último que escribió el equipo o que ya tuvo su sugerencia.
+      const voice = await db.query(
+        `SELECT 1 FROM athena_messages w WHERE w.conversation_id = $1 AND w.role = 'cliente' AND w.body = $3 AND w.created_at <= $2
+            AND NOT EXISTS (SELECT 1 FROM athena_messages x WHERE x.conversation_id = $1 AND x.role IN ('persona', 'athena') AND x.created_at > w.created_at AND x.created_at <= $2) LIMIT 1`,
+        [c.id, at, AUDIO],
+      );
+      if (voice.rows.length) {
+        await handoff(c, AUDIO_REASON);
+        return false;
+      }
+    }
     const tools = toolsFor(c, hermes, k.canCreateOrders, priceFloor(k.products), form, k.categories, k.shippingCost, k.assistantName, k.shippingCostBogota ?? null, saleRules(k));
     // Las sugerencias anteriores de Athena no cuentan como historia: nunca se le enviaron al cliente.
     const history = (await db.query(`SELECT role, body, meta->'photos' AS photos FROM athena_messages WHERE conversation_id = $1 AND role IN ('cliente', 'persona') AND created_at <= $2 ORDER BY created_at, id`, [c.id, at])).rows as Turn[];
@@ -1086,6 +1116,12 @@ export function liveReply(companyId: string, conversationId: string, at: Date): 
       }
       if (await thanksAfterHermes(c)) {
         await addMessage(c, 'sistema', 'El cliente solo agradeció el mensaje de Hermes (guía o despacho): Athena no responde.', '', { turn });
+        return false;
+      }
+      if (await audioForPerson(c)) {
+        // No se le escribe nada al cliente ni se consulta la IA: el chat queda para que una persona escuche el audio.
+        await addMessage(c, 'sistema', 'El cliente mandó un audio: Athena no le responde y deja el chat para una persona.', '', { turn });
+        await handoff(c, AUDIO_REASON);
         return false;
       }
       if ((await spendOf(companyId)).overBudget) {

@@ -49,8 +49,8 @@ createServer((req, res) => {
   });
 }).listen(4199, '127.0.0.1');
 /** Alguien escribe en la conversación real. `staff` = nombre de la persona del equipo, o nada si es el cliente. */
-const write = (conv, message, staff, at = new Date()) => {
-  (convs[conv] ??= []).unshift({ id: `m_${++seq}`, message, inserted_at: stamp(at), from: staff ? { admin_id: 'u1', admin_name: staff } : { id: 'cliente', name: 'Cliente' } });
+const write = (conv, message, staff, at = new Date(), attachments = undefined) => {
+  (convs[conv] ??= []).unshift({ id: `m_${++seq}`, message, attachments, inserted_at: stamp(at), from: staff ? { admin_id: 'u1', admin_name: staff } : { id: 'cliente', name: 'Cliente' } });
   updated[conv] = new Date();
 };
 const sentTo = (conv) => sent.filter((s) => s.conv === conv);
@@ -742,6 +742,45 @@ await poll();
 const told = (text) => seen.filter((b) => JSON.stringify(b.messages).includes(text)).map((b) => JSON.stringify(b.messages)).join(' ');
 check('al cliente que un vendedor ya le había confirmado un pedido, Athena lo recibe sabiendo que ya compró', /Este cliente YA COMPRÓ: se le confirmó un pedido hace [23] días/.test(told('el pedido todavía nada')), told('el pedido todavía nada').slice(-700));
 check('y al que solo había preguntado, lo atiende como cliente nuevo', told('otra vez de las camisetas').length > 0 && !/YA COMPRÓ/.test(told('otra vez de las camisetas')), told('otra vez de las camisetas').slice(-500));
+
+// ── Audios: apagado Athena pide que lo escriban; con «Pasar los audios de una a un asesor» el chat pasa a una persona en silencio ──
+{
+  const nota = [{ type: 'audio', url: 'https://content.pancake.test/nota' }];
+  const now = async () => (await call('GET', '/api/athena/settings', adm)).json.settings;
+  const byPhone = async (id) => (await call('GET', `/api/athena/conversations?q=${id.slice(-10)}`, sup)).json.conversations.find((c) => c.phone.endsWith(id.slice(-10)));
+  const say = async (id, text, att) => { write(id, text, null, new Date(), att); await wait(1100); await poll(); };
+  const A1 = `${PAGE}_573004440901`, A2 = `${PAGE}_573004440902`, A3 = `${PAGE}_573004440903`;
+  check('el ajuste de los audios viene apagado', (await now()).audioToHuman === false, await now());
+  await say(A1, null, nota);
+  check('apagado, Athena responde el audio como siempre', sentTo(A1).length === 1 && (await byPhone(A1))?.status === 'bot', sentTo(A1));
+  check('y su instrucción es pedir que lo escriban', JSON.stringify(seen.at(-1).system).includes('no puedes escuchar audios'));
+  r = await call('PUT', '/api/athena/settings', adm, { ...(await now()), audioToHuman: true });
+  check('se enciende', r.status === 200 && (await now()).audioToHuman === true, r.json);
+  const { audioToHuman: _a, ...viejo } = await now();
+  await call('PUT', '/api/athena/settings', adm, viejo);
+  check('guardar los ajustes sin ese dato no lo apaga', (await now()).audioToHuman === true);
+  await say(A1, 'hola de nuevo');
+  check('un audio que ya se había respondido no pasa el chat', sentTo(A1).length === 2 && (await byPhone(A1)).status === 'bot', sentTo(A1));
+  const asked = seen.length;
+  await say(A2, null, nota);
+  let a2 = await byPhone(A2);
+  check('encendido, el audio pasa el chat a una persona y le explica por qué', a2?.status === 'humano' && a2.attention === true && /audio/.test(a2.handoffReason ?? ''), a2);
+  check('sin escribirle nada al cliente ni gastar IA', sentTo(A2).length === 0 && seen.length === asked, [sentTo(A2), seen.length - asked]);
+  for (let i = 0; i < 20 && !(unread.includes(A2) && tagged.some((t) => t.conv === A2)); i++) await wait(150);
+  check('y queda sin leer y con la etiqueta de la línea en Pancake', unread.includes(A2) && tagged.some((t) => t.conv === A2 && t.action === 'add'), [unread, tagged]);
+  await say(A2, 'sigues ahí?');
+  check('Athena no se mete mientras lo lleva la persona', sentTo(A2).length === 0, sentTo(A2));
+  write(A3, 'precio de las camisetas?', null); await say(A3, null, nota);
+  check('texto y audio seguidos: también pasa a una persona', (await byPhone(A3))?.status === 'humano' && sentTo(A3).length === 0, [await byPhone(A3), sentTo(A3)]);
+  write(A2, 'Hola, ya escuché tu audio', 'Carolina'); await wait(1100); await poll();
+  await call('POST', `/api/athena/conversations/${a2.id}/takeover`, sup, { human: false });
+  await say(A2, 'listo, gracias por la ayuda con las camisetas');
+  a2 = await byPhone(A2);
+  check('cuando el equipo lo devuelve, Athena sigue normal aunque haya un audio viejo', a2.status === 'bot' && sentTo(A2).length === 1, [a2, sentTo(A2)]);
+  const test = (await call('POST', '/api/athena/simulate', sup, { text: '[Audio]' })).json;
+  check('en el chat de prueba también', test.mode === 'persona' && test.answered === false, test);
+  await call('PUT', '/api/athena/settings', adm, { ...(await now()), audioToHuman: false });
+}
 
 const sentC3 = sentTo(C3).length;
 r = await call('PUT', '/api/athena/live', adm, { enabled: false, from: '', to: '' });

@@ -213,6 +213,17 @@ await poll();
 d = await conv((await shadowList()).conversations.find((c) => c.phone.endsWith('3001110101')).id);
 check('una nota de voz le llega a Athena como «[Audio]» y la regla le dice que pida el mensaje por escrito', d.messages[0].body === '[Audio]' && d.messages.at(-1).body.includes('SUGERENCIA para: [Audio]') && JSON.stringify(seen.at(-1).system).includes('no puedes escuchar audios'), d.messages);
 
+{
+  const cfg = (await call('GET', '/api/athena/settings', adm)).json.settings;
+  await call('PUT', '/api/athena/settings', adm, { ...cfg, audioToHuman: true });
+  const CB = `${PAGE}_573001110102`;
+  write(CB, null, null, new Date(), [{ type: 'audio', url: 'https://content.pancake.test/nota' }]);
+  await poll();
+  d = await conv((await shadowList()).conversations.find((c) => c.phone.endsWith('3001110102')).id);
+  check('con los audios para un asesor, en sombra anota que lo habría pasado y no sugiere respuesta', !d.messages.some((m) => m.role === 'athena') && d.messages.some((m) => m.role === 'sistema' && /habría pasado.*audio/.test(m.body)), d.messages);
+  await call('PUT', '/api/athena/settings', adm, { ...cfg, audioToHuman: false });
+}
+
 // ── Un mismo producto vendido desde varias páginas: la venta se anota con la página del anuncio ──
 await call('PUT', '/api/athena/shadow', adm, { pageId: PAGE, enabled: true, dailyLimit: 50 });
 const formPages = (await call('GET', '/api/athena/forms', adm)).json.pages.filter((x) => x.toLowerCase() !== 'tienda 35');

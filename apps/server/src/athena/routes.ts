@@ -97,6 +97,8 @@ export function athenaRoutes(app: FastifyInstance): void {
         model: z.enum(MODELS),
         /** Modelo dinámico: subir a un modelo más capaz en los turnos difíciles, y cuántos turnos al día como máximo. */
         boostEnabled: z.boolean().optional(),
+        /** Pasar los audios de una a un asesor. */
+        audioToHuman: z.boolean().optional(),
         boostDailyLimit: z.number().int().min(1).max(5000).optional(),
         createOrders: z.boolean(),
         orderDestination: z.enum(['hermes', 'formulario']).optional(),
@@ -158,6 +160,7 @@ export function athenaRoutes(app: FastifyInstance): void {
       [req.ctx.companyId, b.noCoverage ?? prev.noCoverage, b.homeOnly ?? prev.homeOnly, b.prepayFrom === undefined ? prev.prepayFrom : b.prepayFrom]);
     await db.query(`UPDATE athena_settings SET no_coverage_message = $2, home_only_message = $3 WHERE company_id = $1`,
       [req.ctx.companyId, b.noCoverageMessage ?? prev.noCoverageMessage, b.homeOnlyMessage ?? prev.homeOnlyMessage]);
+    await db.query(`UPDATE athena_settings SET audio_to_human = $2 WHERE company_id = $1`, [req.ctx.companyId, b.audioToHuman ?? prev.audioToHuman]);
     shadow.forgetReplyWait();
     await auditBy(req.ctx, { action: 'athena.ajustes', entityType: 'empresa', entityId: req.ctx.companyId, summary: `Cambió los ajustes de Athena (las ventas van a ${dest === 'formulario' ? 'el formulario de Google' : 'Hermes'})` });
     return { ok: true };
