@@ -137,8 +137,8 @@ export function ImportModal({ onClose, onImported }: { onClose: () => void; onIm
         {result ? (
           <>
             <div className={`alert ${result.created.length ? 'ok' : 'warn'}`} role="status">
-              {result.created.some((c) => !c.retried) && <><strong>{result.created.filter((c) => !c.retried).length.toLocaleString('es-CO')} pedido(s) creados.</strong> Hermes ya le pidió la confirmación a cada cliente. </>}
-              {result.created.some((c) => c.retried) && <strong>{result.created.filter((c) => c.retried).length.toLocaleString('es-CO')} pedido(s) corregidos para reintentar su guía. </strong>}
+              {result.created.some((c) => !c.retried) && <><strong>{result.created.filter((c) => !c.retried).length.toLocaleString('es-CO')} pedido(s) creados.</strong> </>}
+              {result.created.some((c) => c.retried) && <strong>{result.created.filter((c) => c.retried).length.toLocaleString('es-CO')} pedido(s) que ya existían: se siguió con esos mismos, sin crear copias. </strong>}
               {!result.created.length && <strong>No se creó ni se corrigió ningún pedido.</strong>}
               {result.skipped.length > 0 && ` ${result.skipped.length} fila(s) se omitieron.`}
             </div>
@@ -206,7 +206,7 @@ export function ImportModal({ onClose, onImported }: { onClose: () => void; onIm
             <div className="row">
               <div className="grow">
                 <strong style={{ fontSize: 'var(--text-lg)' }}>{preview.valid} de {preview.total} filas listas{retryCount ? '' : ' para crear'}</strong>
-                {retryCount > 0 && <div className="small"><strong>{retryCount.toLocaleString('es-CO')} corrigen pedidos que ya existen</strong> (traen su código Hermes) y se les reintenta la guía{newCount ? `; ${newCount.toLocaleString('es-CO')} son pedidos nuevos` : ''}.</div>}
+                {retryCount > 0 && <div className="small"><strong>{retryCount.toLocaleString('es-CO')} ya están en Hermes sin guía</strong>: se sigue con esos mismos pedidos, sin crear copias{newCount ? `; ${newCount.toLocaleString('es-CO')} son pedidos nuevos` : ''}.</div>}
                 {freeCount > 0 && <div className="small" style={{ color: 'var(--warn, #b7791f)' }}><strong>{freeCount.toLocaleString('es-CO')} pedido(s) en $0 salen como pagados, sin cobro al cliente.</strong> Revisa que de verdad estén pagados o sean cambios antes de crearlos.</div>}
                 <div className="small muted">Las que tienen problemas no se crearán; puedes corregirlas en tu hoja y volver a importarlas.</div>
               </div>

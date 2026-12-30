@@ -79,4 +79,28 @@ const ceroId = r.json.created?.[0]?.id;
 const ceroOrder = ceroId ? (await call('GET', `/api/hermes/orders/${ceroId}`, sup)).json.order : null;
 check('al crearla queda como pagada y en $0', r.status === 200 && ceroOrder?.payment === 'pagado' && Number(ceroOrder?.total) === 0, [r.status, r.json, ceroOrder && { payment: ceroOrder.payment, total: ceroOrder.total }]);
 
+// La misma hoja subida otra vez: se sigue con los pedidos que ya están, sin copias ni avisos de más.
+const hoja = [good('Repite Uno', '3002000091', { seller: 'Athena' }), good('Repite Dos', '3002000092', { seller: 'Athena' })];
+r = await call('POST', '/api/hermes/import/preview', sup, { rows: hoja });
+check('«Athena» como vendedora no saca aviso', r.json.rows?.length === 2 && r.json.rows.every((x) => x.ok && !x.warnings.some((w) => /vendedora/.test(w))), r.json);
+r = await call('POST', '/api/hermes/import/preview', sup, { rows: [good('Otra Persona', '3002000093', { seller: 'Zutana Perencejo' })] });
+check('una vendedora que no existe sí avisa', r.json.rows[0].warnings.some((w) => w.includes('Zutana Perencejo')), r.json);
+r = await call('POST', '/api/hermes/import', sup, { rows: hoja });
+const primeros = r.json.created.map((c) => c.id);
+check('la primera subida crea los dos', primeros.length === 2 && r.json.created.every((c) => !c.retried), r.json);
+const cuantos = async () => (await call('GET', '/api/hermes/orders?limit=300', sup)).json.orders.length;
+const antes = await cuantos();
+r = await call('POST', '/api/hermes/import/preview', sup, { rows: hoja });
+check('al revisar la misma hoja reconoce los pedidos y no avisa duplicado', r.json.rows.every((x) => x.ok && x.retryCode && !x.warnings.some((w) => /duplicado/.test(w))), r.json);
+r = await call('POST', '/api/hermes/import', sup, { rows: hoja });
+check('subirla otra vez no crea copias', r.json.created.length === 2 && r.json.created.every((c, i) => c.retried && c.id === primeros[i]) && (await cuantos()) === antes, [r.json, antes]);
+r = await call('POST', '/api/hermes/import/preview', sup, { rows: [good('Repite Uno', '3002000091', { products: '1 crema', total: '50.000' })] });
+check('mismo teléfono con otro producto sigue avisando duplicado', !r.json.rows[0].retryCode && r.json.rows[0].warnings.some((w) => /duplicado/.test(w)), r.json);
+const otro = good('Repite Uno', '3002000091', { products: '1 crema', total: '50.000' });
+await call('POST', '/api/hermes/import', sup, { rows: [otro] });
+r = await call('POST', '/api/hermes/import/preview', sup, { rows: [otro] });
+check('si el pedido que ya existe espera revisión, lo dice y no pide su guía', !!r.json.rows[0].retryCode && r.json.rows[0].guide === false && r.json.rows[0].warnings.some((w) => /esperando revisión/.test(w)), r.json);
+r = await call('POST', '/api/hermes/import/preview', sup, { rows: [hoja[0], hoja[0]] });
+check('dos filas iguales no apuntan al mismo pedido', !!r.json.rows[0].retryCode && !r.json.rows[1].retryCode && r.json.rows[1].warnings.length > 0, r.json);
+
 console.log(f ? `\n${f} FALLOS` : '\nTODO OK'); process.exit(f ? 1 : 0);

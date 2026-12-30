@@ -12,9 +12,29 @@ const reply = (id, b) => call('POST', `/api/hermes/orders/${id}/simulate-reply`,
 const outs = (d) => d.messages.filter((m) => m.direction === 'out');
 const base = { reminderMinutes: [30, 180], escalateMinutes: 360, botName: 'Valentina', noReplyAction: 'persona' };
 let s = (await call('GET', '/api/hermes/settings', adm)).json.settings;
-check('por defecto la confirmación es obligatoria', s.confirmationMode === 'obligatoria', s);
+check('por defecto se envían los datos, sin exigir respuesta', s.confirmationMode === 'informativa', s);
 check('modo inventado se rechaza', (await call('PUT', '/api/hermes/settings', adm, { ...base, confirmationMode: 'otra' })).status === 400);
-check('guardar sin el modo no lo cambia', (await call('PUT', '/api/hermes/settings', adm, base)).status === 200 && (await call('GET', '/api/hermes/settings', adm)).json.settings.confirmationMode === 'obligatoria');
+check('guardar sin el modo no lo cambia', (await call('PUT', '/api/hermes/settings', adm, base)).status === 200 && (await call('GET', '/api/hermes/settings', adm)).json.settings.confirmationMode === 'informativa');
+
+// Pedirle confirmación al cliente solo lo activa quien opera OLYMPO («admin»); el administrador de una empresa no
+const made = await call('POST', '/api/users', adm, { name: 'Admin Cliente', email: 'admin2@demo.olympo.test', role: 'admin' });
+const cli = (await call('POST', '/api/auth/login', null, { email: 'admin2@demo.olympo.test', password: made.json.tempPassword })).cookie;
+await call('POST', '/api/auth/change-password', cli, { current: made.json.tempPassword, next: 'clave-de-prueba-123' });
+const mode = async () => (await call('GET', '/api/hermes/settings', adm)).json.settings.confirmationMode;
+const save = (who, confirmationMode, extra = {}) => call('PUT', '/api/hermes/settings', who, { ...base, ...extra, confirmationMode });
+const missing = async () => (await call('GET', '/api/hermes/channel', adm)).json.missing.join(' ');
+let r = await save(cli, 'obligatoria');
+check('el administrador de una empresa no puede pedir confirmación', r.status === 403 && r.json.error.code === 'sin_permiso' && (await mode()) === 'informativa', r);
+check('sí puede dejar de enviar los datos', (await save(cli, 'ninguna')).status === 200 && (await mode()) === 'ninguna');
+check('y volver a enviarlos', (await save(cli, 'informativa')).status === 200 && (await mode()) === 'informativa');
+check('sin pedir confirmación, esa plantilla no hace falta y la de los datos sí', /Datos del pedido/.test(await missing()) && !/Confirmación del pedido|Recordatorio de confirmación/.test(await missing()), await missing());
+check('quien opera OLYMPO sí la activa', (await save(adm, 'obligatoria')).status === 200 && (await mode()) === 'obligatoria');
+check('pidiendo confirmación, su plantilla vuelve a hacer falta', /Confirmación del pedido/.test(await missing()) && !/Datos del pedido/.test(await missing()), await missing());
+const z = await order('Zoe Cero', '3006660099');
+let dz = await get(z.id);
+check('con ella activada, el pedido espera al cliente', dz.order.status === 'por_confirmar' && outs(dz)[0].template === 'hermes_confirmacion', dz.order.status);
+check('si ya se la activaron, la empresa puede guardar sus otros ajustes', (await save(cli, 'obligatoria', { botName: 'Camila' })).status === 200 && (await mode()) === 'obligatoria');
+check('la empresa la puede quitar, pero no volver a ponerla', (await save(cli, 'informativa')).status === 200 && (await save(cli, 'obligatoria')).status === 403 && (await mode()) === 'informativa');
 
 // Informativa
 check('guarda el modo informativo', (await call('PUT', '/api/hermes/settings', adm, { ...base, confirmationMode: 'informativa' })).status === 200);

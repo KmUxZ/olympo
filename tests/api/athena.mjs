@@ -142,7 +142,7 @@ if (!AI) {
   d = await conv(id);
   check('crea el pedido en Hermes', /^H-\d+$/.test(d.conversation.orderCode) && lastBot(d).body.includes('pedido quedó creado') && d.messages.some((m) => m.role === 'sistema' && m.body.includes(d.conversation.orderCode)), d.conversation);
   const orders = (await call('GET', '/api/hermes/orders', sup)).json.orders;
-  check('el pedido existe en Hermes con origen Athena y pide confirmación', orders.length === 1 && orders[0].source === 'athena' && orders[0].phone === '573005551234' && Number(orders[0].total) === 180000 && orders[0].status === 'por_confirmar' && orders[0].customerName === 'Laura Gómez', orders[0]);
+  check('el pedido existe en Hermes con origen Athena y nace confirmado, sin pedirle respuesta al cliente', orders.length === 1 && orders[0].source === 'athena' && orders[0].phone === '573005551234' && Number(orders[0].total) === 180000 && orders[0].status === 'confirmado' && orders[0].customerName === 'Laura Gómez', orders[0]);
   const n = seen.length;
   await call('POST', '/api/athena/inbound', adm, { phone: '3005551234', text: 'sí' });
   check('no crea un segundo pedido en la misma conversación', (await call('GET', '/api/hermes/orders', sup)).json.orders.length === 1 && seen.length > n);

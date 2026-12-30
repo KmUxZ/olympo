@@ -11,7 +11,7 @@ const mk = async (name: string, phone: string) => {
 };
 const get = async (id: string) => (await db.query(`SELECT * FROM hermes_orders WHERE id = $1`, [id])).rows[0];
 const age = (id: string, minutes: number) => db.query(`UPDATE hermes_orders SET last_outbound_at = now() - ($2 || ' minutes')::interval WHERE id = $1`, [id, String(minutes)]);
-const setMode = (mode: string) => db.query(`INSERT INTO hermes_settings (company_id, reminder_minutes, escalate_minutes, no_reply_action) VALUES ($1, '[30]'::jsonb, 60, $2) ON CONFLICT (company_id) DO UPDATE SET reminder_minutes = '[30]'::jsonb, escalate_minutes = 60, no_reply_action = $2`, [companyId, mode]);
+const setMode = (mode: string) => db.query(`INSERT INTO hermes_settings (company_id, reminder_minutes, escalate_minutes, no_reply_action, confirmation_mode) VALUES ($1, '[30]'::jsonb, 60, $2, 'obligatoria') ON CONFLICT (company_id) DO UPDATE SET reminder_minutes = '[30]'::jsonb, escalate_minutes = 60, no_reply_action = $2, confirmation_mode = 'obligatoria'`, [companyId, mode]);
 const msgs = async (id: string) => (await db.query(`SELECT direction, template, body FROM hermes_messages WHERE order_id = $1 ORDER BY created_at`, [id])).rows;
 
 // Modo por defecto: pasa a una persona
@@ -59,6 +59,31 @@ const d = await mk('Dani Cuatro', '3007770004');
 await bot.handleInbound(companyId, '3007770004', { payload: 'CORREGIR', text: 'Corregir datos' });
 await age(d, 500); await bot.runReminders();
 check('esperando dirección: no se confirma solo', (await get(d)).status === 'por_confirmar');
+
+// La empresa deja de pedir confirmación: los que quedaron esperando siguen su camino, sin escribirles
+const e1 = await mk('Eva Cinco', '3007770005'), e2 = await mk('Fabio Seis', '3007770006'), e3 = await mk('Gina Siete', '3007770007');
+await db.query(`UPDATE hermes_orders SET customer_risk = 'alto' WHERE id = $1`, [e2]);
+await db.query(`UPDATE hermes_orders SET bot_paused = true WHERE id = $1`, [e3]);
+const n1 = (await msgs(e1)).length;
+await bot.runReminders();
+check('mientras se pide confirmación, sigue esperando', (await get(e1)).status === 'por_confirmar');
+await db.query(`UPDATE hermes_settings SET confirmation_mode = 'informativa' WHERE company_id = $1`, [companyId]);
+await bot.runReminders();
+o = await get(e1);
+check('al dejar de pedirla, el que esperaba queda confirmado de una vez', o.status === 'confirmado' && o.awaiting === null && o.reminders_sent === 0, o);
+check('y no se le escribe', (await msgs(e1)).length === n1, await msgs(e1));
+o = await get(e2);
+check('con riesgo alto lo revisa una persona', o.status === 'por_confirmar' && o.attention === true && /riesgo alto/.test(o.attention_reason), o);
+check('el que tiene el bot en pausa no se toca', (await get(e3)).status === 'por_confirmar');
+
+// Con WhatsApp real y sin la plantilla de los datos, nunca sale la que pide confirmar
+const { encryptSecret } = await import('../../apps/server/src/core/secrets.ts');
+await db.query(`UPDATE hermes_settings SET driver = 'pancake', pancake_page_id = 'waba_prueba', pancake_token = $2, templates = '{"hermes_confirmacion": "tpl_conf"}'::jsonb WHERE company_id = $1`, [companyId, encryptSecret('token-de-prueba')]);
+const g = await mk('Hugo Ocho', '3007770008');
+const sentG = (await db.query(`SELECT template, status, error FROM hermes_messages WHERE order_id = $1`, [g])).rows;
+o = await get(g);
+check('sin la plantilla de los datos no se le pide confirmar', o.status === 'confirmado' && o.attention === false && sentG.length === 1 && sentG[0].template === 'hermes_pedido_recibido' && sentG[0].status === 'omitido', [o, sentG]);
+check('y el historial no dice que se le enviaron', (await db.query(`SELECT 1 FROM hermes_events WHERE order_id = $1 AND type = 'confirmacion_enviada'`, [g])).rows.length === 0);
 
 console.log(f ? `\n${f} FALLARON` : '\nTODO OK');
 await db.close();

@@ -87,13 +87,13 @@ const INCIDENT_REASON: Record<string, string> = {
  */
 export const TEMPLATES: { key: string; title: string; required: boolean; when: string; text: string; buttons: string[]; sample: Record<string, string> }[] = [
   {
-    key: 'hermes_confirmacion', title: 'Confirmación del pedido', required: true, when: 'Al crear el pedido.',
+    key: 'hermes_confirmacion', title: 'Confirmación del pedido', required: true, when: 'Al crear el pedido, solo si el cliente debe confirmar.',
     text: 'Hola {{customer_name}} 👋 Soy {{agent_name}} de {{company}}.\n\n¡Gracias por tu compra! Estos son los datos de tu pedido {{order_code}}:\n\n🛍️ Productos: {{items}}\n📍 Dirección: {{address}}\n💵 {{payment}}\n\n¿Me confirmas que todo está bien para despacharlo?',
     buttons: ['Confirmar pedido', 'Corregir datos', 'Cancelar'],
     sample: { customer_name: 'Laura', agent_name: 'Valentina', order_code: 'H-000123', company: 'Mi Tienda', items: '2 fajas talla M', payment: 'Total a pagar al recibir: $120.000', address: 'Calle 10 # 5-20, barrio Centro, Cali' },
   },
   {
-    key: 'hermes_pedido_recibido', title: 'Datos del pedido, sin exigir respuesta', required: false, when: 'Al crear el pedido, cuando la confirmación no es obligatoria. Si está aprobada, se usa en lugar de «Confirmación del pedido».',
+    key: 'hermes_pedido_recibido', title: 'Datos del pedido, sin exigir respuesta', required: false, when: 'Al crear el pedido. Sin esta plantilla, el cliente no recibe los datos de su pedido.',
     text: 'Hola {{customer_name}} 👋 Soy {{agent_name}} de {{company}}.\n\n¡Gracias por tu compra! Ya estamos preparando tu pedido {{order_code}}:\n\n🛍️ Productos: {{items}}\n📍 Dirección: {{address}}\n💵 {{payment}}\n\nSi todo está bien no tienes que hacer nada: te escribo apenas lo despachemos. Si hay algo por corregir, avísame aquí.',
     buttons: ['Corregir datos', 'Cancelar'],
     sample: { customer_name: 'Laura', agent_name: 'Valentina', order_code: 'H-000123', company: 'Mi Tienda', items: '2 fajas talla M', payment: 'Total a pagar al recibir: $120.000', address: 'Calle 10 # 5-20, barrio Centro, Cali' },
@@ -294,7 +294,7 @@ export function normalizePhone(raw: string): string {
 export async function settingsOf(companyId: string): Promise<{ driver: string; reminderMinutes: number[]; escalateMinutes: number; botName: string; noReplyAction: 'persona' | 'confirmar'; confirmationMode: 'obligatoria' | 'informativa' | 'ninguna' }> {
   const { rows } = await db.query(`SELECT driver, reminder_minutes, escalate_minutes, bot_name, no_reply_action, confirmation_mode FROM hermes_settings WHERE company_id = $1`, [companyId]);
   const r = rows[0];
-  return { driver: r?.driver ?? 'simulado', reminderMinutes: r?.reminder_minutes ?? [30, 180], escalateMinutes: r?.escalate_minutes ?? 360, botName: r?.bot_name ?? '', noReplyAction: r?.no_reply_action === 'confirmar' ? 'confirmar' : 'persona', confirmationMode: r?.confirmation_mode === 'informativa' || r?.confirmation_mode === 'ninguna' ? r.confirmation_mode : 'obligatoria' };
+  return { driver: r?.driver ?? 'simulado', reminderMinutes: r?.reminder_minutes ?? [30, 180], escalateMinutes: r?.escalate_minutes ?? 360, botName: r?.bot_name ?? '', noReplyAction: r?.no_reply_action === 'confirmar' ? 'confirmar' : 'persona', confirmationMode: r?.confirmation_mode === 'obligatoria' || r?.confirmation_mode === 'ninguna' ? r.confirmation_mode : 'informativa' };
 }
 
 export async function getOrder(companyId: string, id: string): Promise<Order | null> {
@@ -575,11 +575,9 @@ export async function startConfirmation(o: Order): Promise<void> {
     await patch(o, { status: 'confirmado', awaiting: informs ? 'confirmacion' : null, confirmed_at: new Date().toISOString() });
     await logEvent(o, 'confirmado', informs ? 'Confirmado al crearlo: se le informa al cliente, sin esperar su respuesta' : 'Confirmado al crearlo: no se pide confirmación al cliente');
     if (!informs) return;
-    // Con su plantilla aprobada el mensaje no pide confirmar; si falta, sale el de confirmación de siempre.
-    const { driver, templates } = await channelOf(o.company_id);
-    const own = driver === 'simulado' || Boolean(templates.hermes_pedido_recibido);
-    await send(o, (own ? MESSAGES.pedido_recibido : MESSAGES.confirmacion)(o, await companyName(o.company_id), await agentName(o.company_id)));
-    await logEvent(o, 'confirmacion_enviada', 'Se le enviaron los datos del pedido al cliente');
+    // Nunca sale el mensaje que pide confirmar: sin la plantilla de los datos, el aviso queda anotado como no enviado.
+    const res = await send(o, MESSAGES.pedido_recibido(o, await companyName(o.company_id), await agentName(o.company_id)));
+    if (res.ok && !res.error) await logEvent(o, 'confirmacion_enviada', 'Se le enviaron los datos del pedido al cliente');
     return;
   }
   await patch(o, { awaiting: 'confirmacion' });
@@ -606,9 +604,9 @@ export async function confirm(o: Order, actor = 'Cliente'): Promise<void> {
 }
 
 /** El cliente no respondió y la empresa eligió seguir: se confirma sin escribirle (no confirmó nada, no hay qué agradecerle). */
-async function confirmBySilence(o: Order): Promise<void> {
+async function confirmBySilence(o: Order, detail = 'Confirmado automáticamente: el cliente no respondió a los avisos'): Promise<void> {
   await patch(o, { status: 'confirmado', awaiting: null, confirmed_at: new Date().toISOString() });
-  await logEvent(o, 'confirmado', 'Confirmado automáticamente: el cliente no respondió a los avisos');
+  await logEvent(o, 'confirmado', detail);
 }
 
 const CANCELLED_BY_CUSTOMER = 'El cliente canceló el pedido: no lo despaches y, si ya tiene guía, anúlala';
@@ -1005,7 +1003,13 @@ async function remindersPass(): Promise<void> {
   await officeReminders();
   const { rows } = await db.query(`SELECT * FROM hermes_orders WHERE status = 'por_confirmar' AND awaiting = 'confirmacion' AND NOT attention AND NOT bot_paused`);
   for (const o of rows as Order[]) {
-    const { reminderMinutes, escalateMinutes, botName, noReplyAction } = await settingsOf(o.company_id);
+    const { reminderMinutes, escalateMinutes, botName, noReplyAction, confirmationMode } = await settingsOf(o.company_id);
+    if (confirmationMode !== 'obligatoria') {
+      // Se creó cuando había que confirmar y la empresa ya no lo pide: sigue su camino, sin recordatorios.
+      if ((o as unknown as { customer_risk?: string }).customer_risk === 'alto') await setAttention(o, 'Cliente con riesgo alto de devolución: llamar antes de despachar');
+      else await confirmBySilence(o, 'Confirmado automáticamente: ya no se le pide confirmación al cliente');
+      continue;
+    }
     const since = (Date.now() - (o.last_outbound_at ?? o.created_at).getTime()) / 60_000;
     if (o.reminders_sent < reminderMinutes.length) {
       if (since >= reminderMinutes[o.reminders_sent]) {

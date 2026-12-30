@@ -274,7 +274,7 @@ function ManageOrders() {
           onClose={() => setCreating(false)}
           onSaved={async (res) => {
             setCreating(false);
-            setNotice(res.possibleDuplicateOf ? `Pedido ${res.code} creado. Ojo: ese teléfono ya tenía abierto el pedido ${res.possibleDuplicateOf}.` : `Pedido ${res.code} creado. Hermes ya le pidió la confirmación al cliente.`);
+            setNotice(res.possibleDuplicateOf ? `Pedido ${res.code} creado. Ojo: ese teléfono ya tenía abierto el pedido ${res.possibleDuplicateOf}.` : `Pedido ${res.code} creado.`);
             await list.reload();
             setOpen(res.id);
           }}

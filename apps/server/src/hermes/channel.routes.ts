@@ -12,16 +12,19 @@ import { ingestConversation, pollCompany } from './inbound.ts';
 import { onPushForPage } from '../athena/shadow.ts';
 
 const KNOWN = new Set(bot.TEMPLATES.map((t) => t.key));
-const REQUIRED = bot.TEMPLATES.filter((t) => t.required);
+/** Las de pedir confirmación solo hacen falta si la empresa la pide; si no, la necesaria es la que lleva los datos del pedido. */
+const ASKS = new Set(['hermes_confirmacion', 'hermes_recordatorio']);
+const catalogFor = (asks: boolean) => bot.TEMPLATES.map((t) => ({ ...t, required: ASKS.has(t.key) ? asks : t.key === 'hermes_pedido_recibido' ? !asks : t.required }));
 
 async function view(companyId: string) {
   const { rows } = await db.query(`SELECT driver, pancake_page_id, pancake_token IS NOT NULL AS has_token, webhook_key, templates, poll_at, poll_status FROM hermes_settings WHERE company_id = $1`, [companyId]);
   const r = rows[0];
   const templates: Record<string, string> = r?.templates ?? {};
   const connected = Boolean(r?.pancake_page_id && r?.has_token);
+  const catalog = catalogFor((await bot.settingsOf(companyId)).confirmationMode === 'obligatoria');
   const missing = [
     ...(r?.pancake_page_id && r?.has_token ? [] : ['Conectar la página de Pancake']),
-    ...REQUIRED.filter((t) => !templates[t.key]).map((t) => `Plantilla «${t.title}»`),
+    ...catalog.filter((t) => t.required).filter((t) => !templates[t.key]).map((t) => `Plantilla «${t.title}»`),
   ];
   return {
     driver: (r?.driver as string) ?? 'simulado',
@@ -33,7 +36,7 @@ async function view(companyId: string) {
     connected,
     poll: { at: (r?.poll_at as Date | null) ?? null, status: (r?.poll_status as string) ?? '' },
     queued: Number((await db.query(`SELECT count(*)::int AS n FROM hermes_messages WHERE company_id = $1 AND status = 'en_cola'`, [companyId])).rows[0].n),
-    catalog: bot.TEMPLATES.map(({ sample: _s, ...t }) => t),
+    catalog: catalog.map(({ sample: _s, ...t }) => t),
   };
 }
 

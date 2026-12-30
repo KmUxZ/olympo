@@ -206,7 +206,23 @@ const importBody = z.object({ rows: z.array(importRow).min(1).max(300) });
 /** Convierte una fila de la hoja en un pedido, resolviendo la vendedora por nombre o correo. */
 type ImportOperator = { id: string; name: string; driver?: string; api_config?: LogighoConfig | null };
 /** Pedido al que apunta una fila reimportada, si todavía se puede corregir y pedirle la guía. */
-type RetryTarget = { id: string; code: string; status: string; operator_id: string | null; wanted_carrier: string };
+type RetryTarget = { id: string; code: string; status: string; operator_id: string | null; wanted_carrier: string; needsReview?: boolean };
+/**
+ * La misma hoja subida otra vez: pedido abierto, reciente y sin guía, con el mismo teléfono, valor y productos que la fila.
+ * Se sigue con ese pedido en vez de crear una copia. `used` evita que dos filas del archivo apunten al mismo.
+ */
+async function sameOrder(companyId: string, phone: string, items: OrderData['items'], used: Set<string>): Promise<RetryTarget | null> {
+  const total = items.reduce((n, i) => n + i.qty * i.price, 0);
+  const { rows } = await db.query<RetryTarget & { attention: boolean }>(
+    `SELECT id, code, status, operator_id, wanted_carrier, attention FROM hermes_orders
+      WHERE company_id = $1 AND phone = $2 AND total = $3 AND items = $4::jsonb AND status IN ('por_confirmar', 'confirmado')
+        AND tracking_number = '' AND coalesce(guide_state, '') NOT IN ('creando', 'incierta', 'creada') AND created_at > now() - interval '48 hours'
+      ORDER BY created_at, code`,
+    [companyId, phone, total, JSON.stringify(items)],
+  );
+  const o = rows.find((x) => !used.has(x.id));
+  return o ? { id: o.id, code: o.code, status: o.status, operator_id: o.operator_id, wanted_carrier: o.wanted_carrier ?? '', needsReview: o.attention } : null;
+}
 async function retryTarget(companyId: string, code: string): Promise<{ target?: RetryTarget; error?: string }> {
   const o = (await db.query<RetryTarget & { tracking_number: string; guide_state: string }>(
     `SELECT id, code, status, operator_id, wanted_carrier, tracking_number, guide_state FROM hermes_orders WHERE company_id = $1 AND upper(code) = upper($2)`,
@@ -281,7 +297,8 @@ async function rowToOrder(ctx: Ctx, row: z.infer<typeof importRow>, sellers: { i
     const key = row.seller.trim().toLowerCase();
     const found = sellers.find((s) => s.email.toLowerCase() === key || s.name.toLowerCase() === key) ?? sellers.find((s) => s.name.toLowerCase().includes(key));
     if (found) sellerUserId = found.id;
-    else warnings.push(`No se encontró la vendedora «${row.seller.trim()}»: el pedido quedará sin atribuir.`);
+    // «Athena» es el bot, no una persona del equipo: no hay a quién atribuirle el pedido ni nada que corregir en la hoja.
+    else if (key !== 'athena') warnings.push(`No se encontró la vendedora «${row.seller.trim()}»: el pedido quedará sin atribuir.`);
   }
   const parsed = orderBody.safeParse({
     customerName: row.customerName, phone: row.phone, address: row.address, neighborhood: row.neighborhood, city: row.city, notes: row.notes,
@@ -662,15 +679,19 @@ export function hermesRoutes(app: FastifyInstance): void {
     // La guía de LogiGho se puede pedir apenas se crea el pedido solo si nace confirmado (no espera la respuesta del cliente).
     const bornConfirmed = (await bot.settingsOf(ctx.companyId)).confirmationMode !== 'obligatoria';
     const seen = new Map<string, number>();
+    const used = new Set<string>();
     const out = [];
     for (const [index, row] of rows.entries()) {
       const r = await rowToOrder(ctx, row, sellers, operators);
       // Fila con el código de un pedido que ya existe: se corrige ese pedido y se le reintenta la guía, no se crea otro.
       const code = row.orderCode.trim();
       const found = code ? await retryTarget(ctx.companyId, code) : null;
-      const retry = found?.target ?? null;
+      // Sin código, pero es el mismo pedido que ya se subió y sigue sin guía: también se sigue con ese.
+      const retry = found?.target ?? (!code && r.order && r.pre?.duplicateOf ? await sameOrder(ctx.companyId, r.pre.phone, r.order.items, used) : null);
+      if (retry) used.add(retry.id);
       if (found?.error) r.errors.unshift(found.error);
-      if (retry) r.warnings = r.warnings.filter((w) => !w.includes(`pedido ${retry.code}`));
+      if (retry) r.warnings = r.warnings.filter((w) => !w.includes(`pedido ${retry.code}`) && (code || !w.startsWith('Posible duplicado')));
+      if (retry?.needsReview) r.warnings.push(`El pedido ${retry.code} está esperando revisión: míralo antes de generar su guía.`);
       if (retry && !r.operatorId) r.operatorId = retry.operator_id;
       if (retry && !r.carrier) r.carrier = retry.wanted_carrier;
       const phone = r.pre?.phone ?? bot.normalizePhone(row.phone);
@@ -679,7 +700,7 @@ export function hermesRoutes(app: FastifyInstance): void {
         if (seen.has(phone)) r.warnings.push(`El teléfono se repite en la fila ${seen.get(phone)! + 1} de este archivo.`);
         else seen.set(phone, index);
       }
-      out.push({ index, ok: r.errors.length === 0, errors: r.errors, warnings: r.warnings, order: r.order, pre: r.pre, document: r.document, operatorId: r.operatorId, store: r.store, carrier: r.carrier, free: r.free, retry, guide: (retry ? retry.status === 'confirmado' : bornConfirmed) && r.errors.length === 0 && operators.some((op) => op.id === r.operatorId && op.driver === 'logigho' && op.api_config), carrierName: CARRIER_NAMES[r.carrier] ?? r.carrier, operatorName: operators.find((op) => op.id === r.operatorId)?.name ?? '', storeName: r.store, customerName: row.customerName, phone, city: r.pre?.addressCheck.city?.name ?? row.city, address: r.pre?.fullAddress ?? row.address });
+      out.push({ index, ok: r.errors.length === 0, errors: r.errors, warnings: r.warnings, order: r.order, pre: r.pre, document: r.document, operatorId: r.operatorId, store: r.store, carrier: r.carrier, free: r.free, retry, guide: (retry ? retry.status === 'confirmado' && !retry.needsReview : bornConfirmed) && r.errors.length === 0 && operators.some((op) => op.id === r.operatorId && op.driver === 'logigho' && op.api_config), carrierName: CARRIER_NAMES[r.carrier] ?? r.carrier, operatorName: operators.find((op) => op.id === r.operatorId)?.name ?? '', storeName: r.store, customerName: row.customerName, phone, city: r.pre?.addressCheck.city?.name ?? row.city, address: r.pre?.fullAddress ?? row.address });
     }
     return out;
   }
@@ -830,7 +851,7 @@ export function hermesRoutes(app: FastifyInstance): void {
         if (r.document) await db.query(`UPDATE hermes_orders SET customer_document = $2 WHERE id = $1`, [r.retry.id, r.document]);
         if (r.store) await db.query(`UPDATE hermes_orders SET store_name = $2 WHERE id = $1`, [r.retry.id, r.store]);
         if (r.operatorId && r.operatorId !== r.retry.operator_id) await db.query(`UPDATE hermes_orders SET operator_id = $2 WHERE id = $1`, [r.retry.id, r.operatorId]);
-        created.push({ index: r.index, code: r.retry.code, id: r.retry.id, guide: r.guide, guideNote: '', retried: true });
+        created.push({ index: r.index, code: r.retry.code, id: r.retry.id, guide: r.guide, guideNote: r.retry.needsReview ? 'Está esperando revisión: míralo antes de generar la guía.' : '', retried: true });
         continue;
       }
       // Se vuelve a revisar justo antes de crear: una fila anterior del mismo lote puede haber abierto un pedido para ese teléfono.
@@ -1180,6 +1201,8 @@ export function hermesRoutes(app: FastifyInstance): void {
   app.put('/api/hermes/settings', guard('admin'), async (req) => {
     const b = parse(z.object({ reminderMinutes: z.array(z.number().int().min(5).max(2880)).max(4), escalateMinutes: z.number().int().min(15).max(4320), noReplyAction: z.enum(['persona', 'confirmar']).default('persona'), confirmationMode: z.enum(['obligatoria', 'informativa', 'ninguna']).optional(), botName: z.string().trim().max(30).regex(/^[\p{L} .'-]*$/u, 'el nombre solo puede llevar letras').default('') }), req.body);
     const before = await bot.settingsOf(req.ctx.companyId);
+    // Pedirle confirmación al cliente frena las guías: solo lo activa quien opera OLYMPO.
+    if (b.confirmationMode === 'obligatoria' && before.confirmationMode !== 'obligatoria' && !req.ctx.isPlatformAdmin) throw forbidden('Pedirle confirmación al cliente no está disponible por ahora.');
     await db.query(
       `INSERT INTO hermes_settings (company_id, reminder_minutes, escalate_minutes, bot_name, no_reply_action, confirmation_mode) VALUES ($1, $2::jsonb, $3, $4, $5, $6)
        ON CONFLICT (company_id) DO UPDATE SET reminder_minutes = EXCLUDED.reminder_minutes, escalate_minutes = EXCLUDED.escalate_minutes, bot_name = EXCLUDED.bot_name, no_reply_action = EXCLUDED.no_reply_action, confirmation_mode = EXCLUDED.confirmation_mode`,

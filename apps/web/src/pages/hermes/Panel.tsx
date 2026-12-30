@@ -142,7 +142,7 @@ function SettingsCard() {
   const [reminders, setReminders] = useState('');
   const [botName, setBotName] = useState('');
   const [noReply, setNoReply] = useState('persona');
-  const [mode, setMode] = useState('obligatoria');
+  const [mode, setMode] = useState('informativa');
   const [escalate, setEscalate] = useState(360);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -155,6 +155,9 @@ function SettingsCard() {
       setMode(settings.data.settings.confirmationMode);
     }
   }, [settings.data]);
+  // Pedirle confirmación al cliente frena las guías: solo la ve quien opera OLYMPO, o la empresa a la que ya se la activaron.
+  const canAsk = Boolean(me?.user.isPlatformAdmin) || settings.data?.settings.confirmationMode === 'obligatoria';
+  const asks = mode === 'obligatoria';
 
   async function save(e: FormEvent) {
     e.preventDefault();
@@ -189,29 +192,33 @@ function SettingsCard() {
           <input maxLength={30} value={botName} disabled={!isAdmin} onChange={(e) => setBotName(e.target.value)} placeholder="Ej.: Valentina" style={{ maxWidth: 320 }} />
         </Field>
         <Field
-          label="Confirmación del pedido"
+          label={canAsk ? 'Confirmación del pedido' : 'Mensaje al crear el pedido'}
           hint={mode === 'obligatoria' ? 'El pedido espera a que el cliente confirme antes de seguir.' : mode === 'informativa' ? 'El pedido queda confirmado al crearlo. Al cliente se le envían los datos y puede corregir o cancelar mientras no tenga guía, pero no tiene que responder.' : 'El pedido queda confirmado al crearlo y al cliente no se le escribe hasta que tenga guía.'}
         >
           <select value={mode} disabled={!isAdmin} onChange={(e) => setMode(e.target.value)} style={{ maxWidth: 420 }}>
-            <option value="obligatoria">El cliente debe confirmar</option>
-            <option value="informativa">Enviar los datos, sin exigir respuesta</option>
-            <option value="ninguna">No enviar mensaje de confirmación</option>
+            {canAsk && <option value="obligatoria">El cliente debe confirmar</option>}
+            <option value="informativa">{canAsk ? 'Enviar los datos, sin exigir respuesta' : 'Enviar los datos del pedido'}</option>
+            <option value="ninguna">{canAsk ? 'No enviar mensaje de confirmación' : 'No enviar mensaje'}</option>
           </select>
         </Field>
-        <div className="grid cols-2">
-          <Field label="Recordatorios de confirmación (minutos)" hint="Separados por comas. Cada uno cuenta desde el mensaje anterior. Ej.: 30, 180">
-            <input value={reminders} disabled={!isAdmin} onChange={(e) => setReminders(e.target.value)} />
-          </Field>
-          <Field label="Esperar tras el último recordatorio (minutos)" hint="Pasado este tiempo sin respuesta se aplica lo que elijas abajo.">
-            <input type="number" min={15} max={4320} value={escalate} disabled={!isAdmin} onChange={(e) => setEscalate(Number(e.target.value))} />
-          </Field>
-        </div>
-        <Field label="Si el cliente no responde" hint={noReply === 'confirmar' ? 'El pedido queda confirmado y listo para despachar, sin escribirle al cliente. Los clientes con riesgo alto de devolución siguen pasando a una persona. Si después el cliente pide corregir o cancelar, el pedido pasa a una persona.' : 'El pedido queda en «Por atender» para que alguien lo llame o lo cancele. No se despacha sin confirmación.'}>
-          <select value={noReply} disabled={!isAdmin} onChange={(e) => setNoReply(e.target.value)} style={{ maxWidth: 420 }}>
-            <option value="persona">Pasarlo a una persona</option>
-            <option value="confirmar">Confirmar el pedido automáticamente</option>
-          </select>
-        </Field>
+        {asks && (
+          <>
+            <div className="grid cols-2">
+              <Field label="Recordatorios de confirmación (minutos)" hint="Separados por comas. Cada uno cuenta desde el mensaje anterior. Ej.: 30, 180">
+                <input value={reminders} disabled={!isAdmin} onChange={(e) => setReminders(e.target.value)} />
+              </Field>
+              <Field label="Esperar tras el último recordatorio (minutos)" hint="Pasado este tiempo sin respuesta se aplica lo que elijas abajo.">
+                <input type="number" min={15} max={4320} value={escalate} disabled={!isAdmin} onChange={(e) => setEscalate(Number(e.target.value))} />
+              </Field>
+            </div>
+            <Field label="Si el cliente no responde" hint={noReply === 'confirmar' ? 'El pedido queda confirmado y listo para despachar, sin escribirle al cliente. Los clientes con riesgo alto de devolución siguen pasando a una persona. Si después el cliente pide corregir o cancelar, el pedido pasa a una persona.' : 'El pedido queda en «Por atender» para que alguien lo llame o lo cancele. No se despacha sin confirmación.'}>
+              <select value={noReply} disabled={!isAdmin} onChange={(e) => setNoReply(e.target.value)} style={{ maxWidth: 420 }}>
+                <option value="persona">Pasarlo a una persona</option>
+                <option value="confirmar">Confirmar el pedido automáticamente</option>
+              </select>
+            </Field>
+          </>
+        )}
         {isAdmin && <div><button className="btn primary">Guardar ajustes</button></div>}
       </div>
     </form>
