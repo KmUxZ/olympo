@@ -87,6 +87,22 @@ check('una empresa no puede poner llaves', (await call('PUT', `/api/platform/com
 check('sin llave de administrador no se crean espacios', (await call('POST', `/api/platform/companies/${bId}/ai-workspace`, plat)).status === 400);
 check('quitar la llave deja a la empresa con la general', (await call('DELETE', `/api/platform/companies/${bId}/ai-key`, plat)).status === 200);
 
+// Recargas y saldo de IA
+{
+  const p = `/api/platform/companies/${bId}/ai-topups`;
+  const balB = async () => (await call('GET', '/api/platform/ai-keys', plat)).json.companies.find((c) => c.id === bId).balance;
+  check('recargas: ni la supervisora ni la propia empresa las ven o las anotan', (await call('GET', p, b)).status === 403 && (await call('POST', p, b, { amountUsd: 5, paidOn: '2026-01-01' })).status === 403 && (await call('GET', p, sup)).status === 403);
+  check('sin recargas anotadas no hay saldo', (await balB()) === null);
+  check('una recarga de cero o con fecha futura se rechaza', (await call('POST', p, plat, { amountUsd: 0, paidOn: '2026-01-01' })).status === 400 && (await call('POST', p, plat, { amountUsd: 5, paidOn: '2099-01-01' })).status === 400);
+  const add = await call('POST', p, plat, { amountUsd: 14, paidOn: '2026-01-01' });
+  check('anotar una recarga da el saldo de una vez', add.status === 200 && add.json.balance.leftUsd === 14 && (await balB()).leftUsd === 14, JSON.stringify(add.json));
+  const topups = (await call('GET', p, plat)).json.topups;
+  check('la recarga queda en la lista con su fecha', topups.length === 1 && topups[0].amountUsd === 14 && topups[0].paidOn === '2026-01-01', JSON.stringify(topups));
+  const otherId = list.find((c) => c.id !== bId).id;
+  check('una recarga no se borra desde otra empresa', (await call('DELETE', `/api/platform/companies/${otherId}/ai-topups/${topups[0].id}`, plat)).status === 404);
+  check('borrar la recarga quita el saldo', (await call('DELETE', `${p}/${topups[0].id}`, plat)).status === 200 && (await balB()) === null);
+}
+
 // Hoja de cobro de IA: enlace privado solo para la plataforma
 check('enlace de cobro: ni la supervisora ni otra empresa lo ven', (await call('GET', '/api/platform/ai-billing-link', sup)).status === 403 && (await call('GET', '/api/platform/ai-billing-link', b)).status === 403);
 {

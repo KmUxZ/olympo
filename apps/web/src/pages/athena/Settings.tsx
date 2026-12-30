@@ -4,10 +4,11 @@ import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useAuth } from '../../auth';
 import { api, useApi } from '../../lib/api';
+import { fmtDate } from '../../lib/format';
 import { Badge, ErrorNote, Field, Loading, PageHero, Section } from '../../components/ui';
 import { AlertsCard, FollowupsCard, SpeedCard } from './settings/cards';
 import { LinesSection } from './settings/Lines';
-import { MODEL_LABEL, modelShort } from './settings/types';
+import { MODEL_LABEL, balanceText, balanceTone, modelShort } from './settings/types';
 import type { FormsCheck, Health, Line, S } from './settings/types';
 import { ViewSwitch, useAthenaView } from './view';
 
@@ -20,6 +21,7 @@ const FIELDS: Record<Key, (keyof S)[]> = {
   ia: ['model', 'boostEnabled', 'boostDailyLimit', 'dailyBudgetUsd'],
 };
 const money = (n: number) => `$${n.toLocaleString('es-CO')}`;
+const usd = (n: number) => `${n < 0 ? '-' : ''}US$${Math.abs(n).toFixed(2)}`;
 const same = (a: unknown, b: unknown) => (a ?? '') === (b ?? '');
 
 export function AthenaSettings() {
@@ -257,13 +259,20 @@ export function AthenaSettings() {
         </Section>
 
         <Section id="consumo-de-ia" title={TITLE.ia}
-          badge={pending('ia') ?? (!data.data.aiReady ? <Badge tone="warn">IA sin conectar</Badge> : spend?.overBudget ? <Badge tone="danger">Límite alcanzado</Badge> : <Badge tone="ok">Conectada</Badge>)}
-          summary={`${modelShort(f.model)} · ${spend ? `hoy US$${spend.spendTodayUsd.toFixed(2)}${spend.budgetUsd > 0 ? ` de US$${spend.budgetUsd.toFixed(2)}` : ' (sin límite)'}` : `límite diario ${f.dailyBudgetUsd ? `US$${f.dailyBudgetUsd}` : 'sin definir'}`}`}>
+          badge={pending('ia') ?? (!data.data.aiReady ? <Badge tone="warn">IA sin conectar</Badge> : spend?.overBudget ? <Badge tone="danger">Límite alcanzado</Badge> : spend?.balance && balanceTone(spend.balance) !== 'ok' ? <Badge tone={balanceTone(spend.balance)}>{spend.balance.leftUsd <= 0 ? 'Sin saldo' : 'Saldo bajo'}</Badge> : <Badge tone="ok">Conectada</Badge>)}
+          summary={`${modelShort(f.model)}${spend?.balance ? ` · saldo ${usd(spend.balance.leftUsd)}` : ''} · ${spend ? `hoy US$${spend.spendTodayUsd.toFixed(2)}${spend.budgetUsd > 0 ? ` de US$${spend.budgetUsd.toFixed(2)}` : ' (sin límite)'}` : `límite diario ${f.dailyBudgetUsd ? `US$${f.dailyBudgetUsd}` : 'sin definir'}`}`}>
           <p className="small muted" style={{ margin: 0 }}>
             {data.data.aiReady
               ? 'Athena responde con IA: entiende la pregunta, usa tu catálogo y reglas, y toma los datos del pedido.'
               : 'Mientras no se conecte, Athena funciona en modo básico: repite lo escrito en el catálogo y las políticas y pasa todo lo demás a una persona. La credencial la configura quien administra el servidor (variable ANTHROPIC_API_KEY); no se escribe en esta pantalla.'}
           </p>
+          {spend?.balance && (
+            <div className="subsection">
+              <h4>Saldo disponible</h4>
+              <p style={{ margin: 0 }}><strong style={{ fontSize: '1.4em' }}>{usd(spend.balance.leftUsd)}</strong>{' '}<Badge tone={balanceTone(spend.balance)}>{balanceText(spend.balance)}</Badge></p>
+              <p className="small muted" style={{ margin: 0 }}>Recargado {usd(spend.balance.loadedUsd)} desde el {fmtDate(`${spend.balance.since}T12:00:00`)} · gastado {usd(spend.balance.spentUsd)} · unos {usd(spend.balance.perDayUsd)} al día. Se calcula con lo que gasta Athena; si haces una recarga, avísale a quien administra OLYMPO para que la anote.</p>
+            </div>
+          )}
           {fields(<>
             <div className="subsection">
               <h4>Presupuesto</h4>

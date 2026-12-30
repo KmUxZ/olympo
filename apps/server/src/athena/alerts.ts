@@ -12,6 +12,8 @@ const isOutage = (key: string) => key.startsWith('linea:') || key === 'ia:caida'
 
 /** Mientras un aviso siga vigente, se repite como mucho cada tanto. */
 const REPEAT_MS = 3 * 60 * 60_000;
+/** El saldo que se acaba se avisa con días de anticipación: basta con recordarlo una vez al día. */
+const repeatOf = (key: string) => (key === 'saldo:bajo' || key === 'saldo:agotado' ? 24 * 60 * 60_000 : REPEAT_MS);
 
 interface AlertConfig { phones: string[]; lineId: string | null; templateId: string; state: Record<string, string> }
 
@@ -102,7 +104,7 @@ export async function checkCompany(companyId: string): Promise<number> {
   let status = cfg.status;
   for (const a of alerts) {
     const last = cfg.state[a.key] ? new Date(cfg.state[a.key]).getTime() : 0;
-    if (last && now - last < REPEAT_MS) { state[a.key] = cfg.state[a.key]; continue; }
+    if (last && now - last < repeatOf(a.key)) { state[a.key] = cfg.state[a.key]; continue; }
     const res = cfg.phones.length ? await notify(companyId, a.text, cfg) : { sent: 0, failed: 0, error: '' };
     const byTelegram = telegram && (await notifyTelegram(`🚨 OLYMPO · Athena${company ? ` · ${company}` : ''}\n${a.text}`));
     // Si no salió a nadie, no se da por enviado: se vuelve a intentar en la siguiente revisión.
