@@ -106,7 +106,7 @@ check('un tipo de clave inventado se rechaza', (await call('POST', '/api/setting
 const nov = (await call('POST', '/api/settings/mcp/keys', admin, { name: 'Novedades', days: 30, scope: 'novedades' })).json;
 const nc = await connect(nov.key);
 const ntools = (await nc.listTools()).tools;
-check('la clave de novedades solo ve lo suyo, y solo marcar se anuncia como que escribe', ntools.map((t) => t.name).sort().join() === 'novedades_buscar,novedades_listar,novedades_marcar_gestionadas' && ntools.every((t) => t.annotations?.readOnlyHint === (t.name !== 'novedades_marcar_gestionadas')), ntools.map((t) => t.name).join());
+check('la clave de novedades solo ve lo suyo, y solo marcar se anuncia como que escribe', ntools.map((t) => t.name).sort().join() === 'hoja_llenar_solicitudes,hoja_ver_solicitudes,novedades_buscar,novedades_listar,novedades_marcar_gestionadas' && ntools.every((t) => t.annotations?.readOnlyHint === !['novedades_marcar_gestionadas', 'hoja_llenar_solicitudes'].includes(t.name)), ntools.map((t) => t.name).join());
 const no = async (c, name) => c.callTool({ name, arguments: {} }).then((r) => r.isError === true, () => true);
 check('la clave de novedades no puede usar las generales, ni al revés', (await no(nc, 'hermes_resumen')) && (await no(client, 'novedades_listar')) && (await no(client, 'novedades_buscar')) && (await no(client, 'novedades_marcar_gestionadas')));
 const list = (await nc.callTool({ name: 'novedades_listar', arguments: {} })).structuredContent;
@@ -122,6 +122,7 @@ check('dice cuáles no encontró', f.guias_no_encontradas.join() === '9999999999
 check('por celular encuentra los pedidos del cliente', f.celulares_encontrados[0]?.buscado === '3004440911' && f.celulares_encontrados[0].pedidos.length === 5);
 const alien = (await nc.callTool({ name: 'novedades_buscar', arguments: { guias: ['240069690000'] } })).structuredContent;
 check('no encuentra guías de otra empresa', alien.guias_encontradas.length === 0 && alien.guias_no_encontradas.length === 1 && !JSON.stringify([list, f]).includes('H-777777'), JSON.stringify(alien));
+check('sin hoja conectada lo dice y no escribe', /no está conectada/.test((await nc.callTool({ name: 'hoja_ver_solicitudes', arguments: {} })).structuredContent.error));
 const mark = async (novedades, extra = {}) => (await nc.callTool({ name: 'novedades_marcar_gestionadas', arguments: { novedades, ...extra } })).structuredContent;
 const m1 = await mark([{ guia: '0240069693785', solucion: 'Entregar mañana en la tarde' }, { guia: '240069693783', solucion: 'Nada' }, { guia: '240069690000', solucion: 'De otra empresa' }]);
 check('marca la gestionada; las cerradas y las de otra empresa no', m1.marcadas.length === 1 && m1.marcadas[0].pedido === 'H-900010' && m1.no_se_pudo.length === 2 && /Ya no está en novedad/.test(m1.no_se_pudo[0].motivo), JSON.stringify(m1));

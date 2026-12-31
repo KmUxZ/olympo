@@ -1,26 +1,29 @@
 // Hermes · hoja de novedades de LogiGho: llena la columna «SOLICITUD» de las filas nuevas según lo que respondió el cliente.
+// Lo normal es que la persona lo pida desde su Claude, vea qué se pondría y lo apruebe (mcp/novelties.ts). También puede
+// llenarse solo cada 10 minutos, si se enciende con HOJA_NOVEDADES_MODO.
 // La hoja es de LogiGho: solo se escribe esa columna, solo donde está vacía y solo en la pestaña del mes. Nunca se borra ni
 // se cambia lo que ya tiene. Las devoluciones no se escriben solas: LogiGho actúa con lo que lee ahí y una persona las confirma.
-// Apagado si falta algo: HOJA_NOVEDADES_ID, HOJA_NOVEDADES_EMPRESA, GOOGLE_CUENTA_SERVICIO (el JSON) y HOJA_NOVEDADES_MODO:
-// «prueba» solo anota en el registro lo que pondría; «activo» escribe.
+// Apagado si falta HOJA_NOVEDADES_ID, HOJA_NOVEDADES_EMPRESA o GOOGLE_CUENTA_SERVICIO (el JSON). HOJA_NOVEDADES_MODO es solo
+// para el llenado solo: «prueba» anota en el registro lo que pondría; «activo» escribe; sin ella no corre.
 import { createSign } from 'node:crypto';
 import { db } from '../db/db.ts';
 import { NOVELTY_JOINS, requestOf } from './novelty.ts';
+import type { Request } from './novelty.ts';
 
 const tokenUrl = () => process.env.GOOGLE_TOKEN_URL ?? 'https://oauth2.googleapis.com/token';
 const sheetsUrl = () => (process.env.GOOGLE_SHEETS_URL ?? 'https://sheets.googleapis.com').replace(/\/+$/, '');
 const HEADER_ROWS = 5;
-/** La opción de la hoja lleva un espacio al final: se copia tal cual para que tome su color. */
-const VOLVER = 'VOLVER A OFRECER ';
+/** Las opciones tal como están en la lista de la hoja. La primera lleva un espacio al final: sin él no toma su color. */
+const OPTION: Record<Request, string> = { 'VOLVER A OFRECER': 'VOLVER A OFRECER ', 'DEVOLVER AL REMITENTE': 'DEVOLVER AL REMITENTE', 'CIERRE LOGÍSTICO': 'CIERRE LOGÍSTICO', PQR: 'PQR' };
 
-interface Config { id: string; company: string; email: string; key: string; write: boolean }
+interface Config { id: string; company: string; email: string; key: string; auto: '' | 'prueba' | 'activo' }
 function config(): Config | null {
   const { HOJA_NOVEDADES_ID: id, HOJA_NOVEDADES_EMPRESA: company, HOJA_NOVEDADES_MODO: mode, GOOGLE_CUENTA_SERVICIO: raw } = process.env;
-  if (!id || !company || !raw || (mode !== 'prueba' && mode !== 'activo')) return null;
+  if (!id || !company || !raw) return null;
   let account: { client_email?: string; private_key?: string };
   try { account = JSON.parse(raw); } catch { throw new Error('GOOGLE_CUENTA_SERVICIO no es un JSON válido.'); }
   if (!account.client_email || !account.private_key) throw new Error('GOOGLE_CUENTA_SERVICIO no trae el correo o la clave.');
-  return { id, company, email: account.client_email, key: account.private_key, write: mode === 'activo' };
+  return { id, company, email: account.client_email, key: account.private_key, auto: mode === 'prueba' || mode === 'activo' ? mode : '' };
 }
 
 let token = { value: '', until: 0, email: '' };
@@ -52,7 +55,8 @@ const clean = (s: unknown) => String(s ?? '').normalize('NFD').replace(/[\u0300-
 const letter = (i: number): string => (i < 26 ? '' : letter(Math.floor(i / 26) - 1)) + String.fromCharCode(65 + (i % 26));
 
 /** La pestaña del mes: la primera visible que tenga las columnas «# GUIA» y «SOLICITUD». */
-async function currentTab(c: Config): Promise<{ title: string; first: number; guide: number; request: number } | null> {
+interface Tab { title: string; first: number; guide: number; request: number }
+async function currentTab(c: Config): Promise<Tab> {
   const { sheets = [] } = await google<{ sheets?: { properties: { title: string; hidden?: boolean } }[] }>(c, '?fields=sheets.properties(title,hidden)');
   for (const { properties: { title, hidden } } of sheets) {
     if (hidden) continue;
@@ -60,10 +64,50 @@ async function currentTab(c: Config): Promise<{ title: string; first: number; gu
     const row = top.findIndex((r) => r.some((x) => clean(x) === '# GUIA') && r.some((x) => clean(x) === 'SOLICITUD'));
     if (row >= 0) return { title, first: row + 2, guide: top[row].findIndex((x) => clean(x) === '# GUIA'), request: top[row].findIndex((x) => clean(x) === 'SOLICITUD') };
   }
-  return null;
+  throw new Error('La hoja de novedades ya no tiene las columnas «# GUIA» y «SOLICITUD».');
 }
 
 const guideOf = (s: unknown) => String(s ?? '').replace(/\D/g, '').replace(/^0+/, '');
+
+export interface SheetRow { row: number; guide: string }
+/** Las filas con guía y sin solicitud. */
+async function emptyRows(c: Config, tab: Tab): Promise<SheetRow[]> {
+  const rows = await read(c, `${quote(tab.title)}!A${tab.first}:${letter(Math.max(tab.guide, tab.request))}`);
+  return rows.map((r, i) => ({ row: tab.first + i, guide: guideOf(r[tab.guide]), request: String(r[tab.request] ?? '').trim() }))
+    .filter((r) => r.guide.length >= 7 && !r.request).map(({ row, guide }) => ({ row, guide }));
+}
+
+/** Escribe solo donde la fila sigue teniendo esa guía y sigue vacía: se vuelve a leer justo antes. Devuelve lo que sí se escribió. */
+async function writeRows<T extends SheetRow & { request: Request }>(c: Config, tab: Tab, rows: T[]): Promise<T[]> {
+  const still = new Set((await emptyRows(c, tab)).map((r) => `${r.row}|${r.guide}`));
+  const fill = rows.filter((r) => still.has(`${r.row}|${r.guide}`));
+  if (fill.length) await google(c, '/values:batchUpdate', { valueInputOption: 'RAW', data: fill.map((r) => ({ range: `${quote(tab.title)}!${letter(tab.request)}${r.row}`, values: [[OPTION[r.request]]] })) });
+  return fill;
+}
+
+const noteOrder = (id: string, request: Request, actor: string) =>
+  db.query(`INSERT INTO hermes_events (company_id, order_id, type, detail, actor) SELECT company_id, id, 'solicitud_hoja', $2, $3 FROM hermes_orders WHERE id = $1`, [id, `Se puso «${request}» en la hoja de novedades de LogiGho`, actor]);
+
+/** La hoja conectada de una empresa, o null si no tiene. */
+const sheetFor = (company: string): Config | null => { const c = config(); return c && c.company === company ? c : null; };
+export const hasSheet = (company: string): boolean => sheetFor(company) !== null;
+
+/** Las filas nuevas sin solicitud, para que la persona vea qué se pondría. */
+export async function pendingRows(company: string): Promise<{ tab: string; rows: SheetRow[] }> {
+  const c = sheetFor(company);
+  if (!c) throw new Error('Esa empresa no tiene hoja de novedades conectada.');
+  const tab = await currentTab(c);
+  return { tab: tab.title, rows: await emptyRows(c, tab) };
+}
+
+/** Escribe las solicitudes que la persona aprobó. Devuelve las filas que sí se escribieron. */
+export async function writeApproved(company: string, rows: { row: number; guide: string; request: Request; orderId: string | null }[], actor: string): Promise<number[]> {
+  const c = sheetFor(company);
+  if (!c) throw new Error('Esa empresa no tiene hoja de novedades conectada.');
+  const done = await writeRows(c, await currentTab(c), rows);
+  for (const r of done) if (r.orderId) await noteOrder(r.orderId, r.request, actor);
+  return done.map((r) => r.row);
+}
 
 /** Las guías de la lista que hoy están en novedad y a las que hay que volver a ofrecer. */
 async function toOffer(company: string, guides: string[]): Promise<Map<string, string>> {
@@ -81,36 +125,25 @@ let running = false;
 export async function fillRequests(log: (line: string) => void = console.log): Promise<{ written: string[]; proposed: string[] }> {
   const none = { written: [], proposed: [] };
   const c = config();
-  if (!c || running) return none;
+  if (!c?.auto || running) return none;
   running = true;
   try {
     const tab = await currentTab(c);
-    if (!tab) throw new Error('La hoja de novedades ya no tiene las columnas «# GUIA» y «SOLICITUD».');
-    const last = letter(Math.max(tab.guide, tab.request));
-    const empty = async () => (await read(c, `${quote(tab.title)}!A${tab.first}:${last}`)).map((r, i) => ({ row: tab.first + i, guide: guideOf(r[tab.guide]), request: String(r[tab.request] ?? '').trim() }))
-      .filter((r) => r.guide.length >= 7 && !r.request);
-    const key = (r: { row: number; guide: string }) => `${tab.title}|${r.row}|${r.guide}`;
-    const seen = await empty();
+    const key = (r: SheetRow) => `${tab.title}|${r.row}|${r.guide}`;
+    const seen = await emptyRows(c, tab);
     const ready = seen.filter((r) => waiting.has(key(r)));
     waiting = new Set(seen.map(key));
     if (!ready.length) return none;
     const offer = await toOffer(c.company, [...new Set(ready.map((r) => r.guide))]);
-    let fill = ready.filter((r) => offer.has(r.guide));
+    const fill = ready.filter((r) => offer.has(r.guide));
     if (!fill.length) return none;
-    if (!c.write) {
+    if (c.auto === 'prueba') {
       log(`Hoja de novedades (prueba): pondría «VOLVER A OFRECER» en ${fill.map((r) => `fila ${r.row} (${r.guide})`).join(', ')}`);
       return { written: [], proposed: fill.map((r) => r.guide) };
     }
-    // Se vuelve a leer justo antes de escribir: si alguien la llenó, ordenó la hoja o movió la fila, esa no se toca.
-    const still = new Set((await empty()).map(key));
-    fill = fill.filter((r) => still.has(key(r)));
-    if (!fill.length) return none;
-    await google(c, '/values:batchUpdate', { valueInputOption: 'RAW', data: fill.map((r) => ({ range: `${quote(tab.title)}!${letter(tab.request)}${r.row}`, values: [[VOLVER]] })) });
-    for (const r of fill) {
-      waiting.delete(key(r));
-      await db.query(`INSERT INTO hermes_events (company_id, order_id, type, detail, actor) SELECT company_id, id, 'solicitud_hoja', 'Se puso «VOLVER A OFRECER» en la hoja de novedades de LogiGho', 'Hermes' FROM hermes_orders WHERE id = $1`, [offer.get(r.guide)]);
-    }
-    log(`Hoja de novedades: «VOLVER A OFRECER» en ${fill.length} filas`);
-    return { written: fill.map((r) => r.guide), proposed: [] };
+    const done = await writeRows(c, tab, fill.map((r) => ({ ...r, request: 'VOLVER A OFRECER' as const })));
+    for (const r of done) { waiting.delete(key(r)); await noteOrder(offer.get(r.guide)!, r.request, 'Hermes'); }
+    if (done.length) log(`Hoja de novedades: «VOLVER A OFRECER» en ${done.length} filas`);
+    return { written: done.map((r) => r.guide), proposed: [] };
   } finally { running = false; }
 }

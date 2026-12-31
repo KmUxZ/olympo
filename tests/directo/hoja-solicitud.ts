@@ -67,8 +67,28 @@ for (const x of writes) tabs[T][Number(x.range.split('!E')[1]) - 1][4] = x.value
 beforeSecondRead = null; const before = writes.length;
 await run(); await run();
 check('no vuelve a escribir, ni devoluciones, ni guías movidas o desconocidas', writes.length === before, writes);
+// ── Desde el Claude de la persona: ver, aprobar y escribir ──
+const { NOVELTY_TOOLS } = await import('../../apps/server/src/mcp/novelties.ts');
+const access = { scope: 'novedades', keyId: 'k', keyName: 'Novedades', companyId: company.id, companyName: company.name, timezone: 'America/Bogota', products: ['hermes'] } as never;
+const tool = async (name: string, args: object = {}) => { const t = NOVELTY_TOOLS.find((x) => x.name === name)!; return await t.run(access, t.input.parse(args) as never) as Record<string, any>; };
+delete process.env.HOJA_NOVEDADES_MODO;
+tabs[T].push(row('240000000001'));
+await run(); await run();
+check('sin modo no se llena solo', writes.length === before);
+const seen = await tool('hoja_ver_solicitudes');
+const at = (g: string) => seen.filas.find((x: { guia: string }) => x.guia === g);
+check('muestra las vacías con la solicitud sugerida y no escribe', seen.pestana === T && seen.filas_sin_solicitud === 5 && at('240000000001').solicitud_sugerida === 'VOLVER A OFRECER' && at('240000000001').fila === 11 && at('240000000002').solicitud_sugerida === 'DEVOLVER AL REMITENTE' && at('240000000004').solicitud_sugerida === '' && /No está en Hermes/.test(at('999999999999').falta_por_hacer) && writes.length === before, seen);
+const out = await tool('hoja_llenar_solicitudes', { solicitudes: [
+  { fila: 11, guia: '240000000001', solicitud: 'VOLVER A OFRECER' }, { fila: 5, guia: '240000000002', solicitud: 'DEVOLVER AL REMITENTE' },
+  { fila: 7, guia: '240000000004', solicitud: 'PQR' }, { fila: 3, guia: '240000000001', solicitud: 'PQR' }, { fila: 8, guia: '240000000002', solicitud: 'PQR' }] });
+check('escribe las aprobadas; no la ya escrita, la de otra guía ni la devolución sin confirmar', out.escritas.map((x: { fila: number }) => x.fila).join() === '11,7' && out.no_se_escribieron.length === 3 && writes.slice(before).map((x) => x.range + x.values[0][0]).join() === `'${T}'!E11VOLVER A OFRECER ,'${T}'!E7PQR`, [out, writes.slice(before)]);
+const dev = await tool('hoja_llenar_solicitudes', { solicitudes: [{ fila: 5, guia: '240000000002', solicitud: 'DEVOLVER AL REMITENTE', cliente_confirmo: true }] });
+check('la devolución confirmada sí se escribe y queda quién la puso', dev.escritas.length === 1 && writes.at(-1)!.values[0][0] === 'DEVOLVER AL REMITENTE' && (await db.query(`SELECT 1 FROM hermes_events WHERE type = 'solicitud_hoja' AND actor = 'Claude · Novedades' AND detail LIKE '%DEVOLVER%'`)).rows.length === 1, dev);
+const total = writes.length;
+check('otra empresa no ve ni toca la hoja', /no está conectada/.test(((await NOVELTY_TOOLS.find((x) => x.name === 'hoja_ver_solicitudes')!.run({ ...(access as object), companyName: 'Otra' } as never, {} as never)) as { error: string }).error));
+process.env.HOJA_NOVEDADES_MODO = 'activo';
 tabs[T][1][4] = 'OTRA COSA'; tabs['Diciembre 2026'][1][4] = 'OTRA COSA';
-check('si cambian las columnas avisa y no escribe', await run().then(() => false, (e) => /ya no tiene las columnas/.test(e.message)) && writes.length === before);
+check('si cambian las columnas avisa y no escribe', await run().then(() => false, (e) => /ya no tiene las columnas/.test(e.message)) && writes.length === total);
 
 server.close();
 console.log(failures ? `${failures} fallas` : 'TODO OK');
