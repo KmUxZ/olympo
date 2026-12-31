@@ -35,7 +35,7 @@ function platformAudit(ctx: Ctx, companyId: string, action: string, summary: str
 }
 
 async function getCompany(id: string) {
-  const { rows } = await db.query(`SELECT id, name, status, plan_limits, support_access_until, products FROM core_companies WHERE id = $1`, [id]);
+  const { rows } = await db.query(`SELECT id, name, status, plan_limits, support_access_until, products, mcp_enabled FROM core_companies WHERE id = $1`, [id]);
   if (!rows.length) throw notFound('Empresa no encontrada.');
   return rows[0];
 }
@@ -164,7 +164,7 @@ export function platformRoutes(app: FastifyInstance): void {
     const [companies, admins] = await Promise.all([
       db.query(
         `SELECT c.id, c.name, c.timezone, c.is_demo AS "isDemo", c.status, c.suspended_reason AS "suspendedReason",
-                c.plan_limits AS limits, c.products, c.support_access_until AS "supportAccessUntil", c.created_at AS "createdAt",
+                c.plan_limits AS limits, c.products, c.mcp_enabled AS "mcpEnabled", c.support_access_until AS "supportAccessUntil", c.created_at AS "createdAt",
                 (SELECT count(*)::int FROM core_users u WHERE u.company_id = c.id AND u.status = 'active') AS users,
                 (SELECT count(*)::int FROM core_users u WHERE u.company_id = c.id AND u.status = 'active' AND u.role = 'seller') AS sellers,
                 (SELECT count(*)::int FROM argos_lines l WHERE l.company_id = c.id AND l.active) AS lines,
@@ -220,6 +220,8 @@ export function platformRoutes(app: FastifyInstance): void {
         suspendedReason: z.string().trim().max(300).optional(),
         limits: limitsSchema.optional(),
         products: productsSchema.optional(),
+        /** Conexión con Claude y Codex (solo lectura). */
+        mcpEnabled: z.boolean().optional(),
       }),
       req.body,
     );
@@ -238,6 +240,11 @@ export function platformRoutes(app: FastifyInstance): void {
     ]);
     if (body.products && JSON.stringify(body.products) !== JSON.stringify(company.products)) {
       await platformAudit(req.ctx, id, 'plataforma.productos', `Productos activos: ${body.products.join(', ')}`, { antes: company.products, despues: body.products });
+    }
+
+    if (body.mcpEnabled !== undefined && body.mcpEnabled !== company.mcp_enabled) {
+      await db.query(`UPDATE core_companies SET mcp_enabled = $2 WHERE id = $1`, [id, body.mcpEnabled]);
+      await platformAudit(req.ctx, id, 'plataforma.mcp', body.mcpEnabled ? 'Se encendió la conexión con Claude y Codex (solo lectura)' : 'Se apagó la conexión con Claude y Codex: sus claves dejaron de servir');
     }
 
     if (status !== company.status) {

@@ -1,4 +1,5 @@
 import { resolveSettings } from '../config.ts';
+import { purgeMcpCalls } from '../mcp/keys.ts';
 import { db } from '../db/db.ts';
 import { audit } from '../core/http.ts';
 import { ACTIVE_FULL_SECONDS, closeShift, computeSummary } from './summary.ts';
@@ -58,6 +59,7 @@ export async function autoCloseStaleShifts(): Promise<number> {
  * Los resúmenes de turno (agregados) se conservan.
  */
 export async function purgeOldActivity(): Promise<void> {
+  await purgeMcpCalls();
   const { rows } = await db.query(`SELECT id, settings FROM core_companies`);
   for (const company of rows) {
     const { retentionDays } = resolveSettings(company.settings);

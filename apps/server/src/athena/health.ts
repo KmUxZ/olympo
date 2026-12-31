@@ -53,7 +53,7 @@ export function aiAlert(now = Date.now()): { key: string; text: string } | null 
 }
 
 /** Segundos sin leer una línea (o fallando) a partir de los cuales se avisa. */
-const staleSeconds = () => Math.max(1, Number(process.env.ATHENA_STALE_SECONDS) || 300);
+export const staleSeconds = () => Math.max(1, Number(process.env.ATHENA_STALE_SECONDS) || 300);
 
 export interface Health {
   /** Gasto estimado de hoy (hora local de la empresa) y el límite. `budgetUsd` 0 = sin límite. */

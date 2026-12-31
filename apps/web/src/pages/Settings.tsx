@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { api, useApi } from '../lib/api';
 import { Badge, Empty, ErrorNote, Field, FormModal, Loading, PageHead } from '../components/ui';
+import { McpAccess } from './McpAccess';
 
 interface Tool { id: string; name: string; hosts: string[]; active: boolean }
 interface SettingsData { retentionDays: number; staleSeconds: number; activityWindowMinutes: number; autoCloseHours: number }
@@ -46,7 +47,7 @@ export function Settings() {
           <button className="btn primary sm" onClick={() => setEditing('new')}>Autorizar herramienta</button>
         </div>
         {!tools.data ? <Loading /> : tools.data.tools.length ? (
-          <table>
+          <div className="table-wrap"><table>
             <thead><tr><th>Herramienta</th><th>Sitios</th><th>Estado</th><th></th></tr></thead>
             <tbody>
               {tools.data.tools.map((t) => (
@@ -58,7 +59,7 @@ export function Settings() {
                 </tr>
               ))}
             </tbody>
-          </table>
+          </table></div>
         ) : (
           <Empty>Sin herramientas autorizadas: la extensión no registrará actividad en ningún sitio.</Empty>
         )}
@@ -66,6 +67,8 @@ export function Settings() {
           La extensión solo puede ver estos sitios, y solo durante un turno activo. Cuando agregues uno nuevo, cada vendedora deberá autorizarlo en su extensión.
         </div>
       </div>
+
+      <McpAccess />
 
       <SupportAccess />
 

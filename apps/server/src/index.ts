@@ -33,6 +33,7 @@ import { exportRoutes } from './hermes/export.routes.ts';
 import { athenaRoutes } from './athena/routes.ts';
 import { athenaInboxRoutes } from './athena/inbox.routes.ts';
 import { zeusRoutes } from './zeus/routes.ts';
+import { mcpRoutes } from './mcp/routes.ts';
 import { startJobs } from './argos/jobs.ts';
 
 // En producción el servidor está detrás del proxy del hosting: se confía en él para conocer la IP y el protocolo reales.
@@ -118,13 +119,15 @@ exportRoutes(app);
 athenaRoutes(app);
 athenaInboxRoutes(app);
 zeusRoutes(app);
+mcpRoutes(app);
 
 // En producción el servidor entrega también la plataforma web ya compilada.
 if (existsSync(config.webDist)) {
   const { default: fastifyStatic } = await import('@fastify/static');
   await app.register(fastifyStatic, { root: config.webDist });
   app.setNotFoundHandler((req, reply) => {
-    if (req.url.startsWith('/api/')) return reply.status(404).send({ error: { code: 'no_encontrado', message: 'Ruta no encontrada.' } });
+    // Claude y Codex buscan en /.well-known cómo entrar: sin esto recibirían la página web en vez de un «no existe».
+    if (/^\/(api|mcp|\.well-known)(\/|\?|$)/.test(req.url)) return reply.status(404).send({ error: { code: 'no_encontrado', message: 'Ruta no encontrada.' } });
     return reply.sendFile('index.html');
   });
 }

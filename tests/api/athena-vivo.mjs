@@ -633,6 +633,8 @@ check('si a un chat que Athena atendía le ponen la etiqueta, deja de responderl
 delete tagsOf[C3];
 write(C3, 'una pregunta más', null);
 await poll();
+// Si otra lectura tenía el chat en curso, la respuesta sale un instante después: se espera hasta 5 s.
+for (let t = 0; t < 25 && sentTo(C3).length === sentQ; t++) await wait(200);
 check('y si le quitan la etiqueta, vuelve a atenderlo', sentTo(C3).length === sentQ + 1, sentTo(C3).slice(sentQ));
 r = await call('PUT', `/api/athena/lines/${lineId}`, adm, { quietTag: '' });
 check('la opción se apaga dejando la etiqueta vacía', r.status === 200 && r.json.quietTag === '', r.json);

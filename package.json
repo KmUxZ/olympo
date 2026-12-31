@@ -19,6 +19,7 @@
     "typecheck": "npm run typecheck -w @olympo/server && npm run typecheck -w @olympo/web"
   },
   "devDependencies": {
+    "@modelcontextprotocol/client": "^2.6.0",
     "concurrently": "^9.1.0"
   }
 }

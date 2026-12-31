@@ -25,7 +25,7 @@ function ProductFields({ value, onChange, own = false }: { value: string[]; onCh
 
 interface Company {
   id: string; name: string; timezone: string; isDemo: boolean; status: 'active' | 'suspended'; suspendedReason: string;
-  limits: { maxSellers?: number | null; maxLines?: number | null; athenaChats?: number | null }; products: string[]; supportAccessUntil: string | null; createdAt: string;
+  limits: { maxSellers?: number | null; maxLines?: number | null; athenaChats?: number | null }; products: string[]; mcpEnabled: boolean; supportAccessUntil: string | null; createdAt: string;
   users: number; sellers: number; lines: number; activeShifts: number; lastUsedAt: string | null;
   admins: { id: string; name: string; email: string }[];
 }
@@ -84,7 +84,7 @@ export function Platform() {
                     <tr key={c.id}>
                       <td>
                         <strong>{c.name}</strong> {c.isDemo && <Badge tone="warn">Demo</Badge>}
-                        <span className="sub">Productos: {c.products.map((p) => PRODUCT_INFO[p]?.name ?? p).join(', ') || 'ninguno'}</span>
+                        <span className="sub">Productos: {c.products.map((p) => PRODUCT_INFO[p]?.name ?? p).join(', ') || 'ninguno'}{c.mcpEnabled && ' · Claude y Codex conectables'}</span>
                         <span className="sub">Desde {fmtDate(c.createdAt)} · {c.timezone}</span>
                         <span className="sub">{c.admins.length ? `Admin: ${c.admins.map((a) => a.email).join(', ')}` : 'Sin administrador activo'}</span>
                       </td>
@@ -213,9 +213,10 @@ function ManageModal({ company, onClose, onSaved, onResetAdmin }: { company: Com
   const [reason, setReason] = useState(company.suspendedReason);
   const [limits, setLimits] = useState({ maxSellers: String(company.limits.maxSellers ?? ''), maxLines: String(company.limits.maxLines ?? ''), athenaChats: String(company.limits.athenaChats ?? '') });
   const [products, setProducts] = useState<string[]>(company.products);
+  const [mcp, setMcp] = useState(company.mcpEnabled);
   async function save() {
     if (!products.length) throw new Error('Activa al menos un producto.');
-    await api('PATCH', `/api/platform/companies/${company.id}`, { name, status: suspended ? 'suspended' : 'active', suspendedReason: reason, products, limits: toLimits(limits) });
+    await api('PATCH', `/api/platform/companies/${company.id}`, { name, status: suspended ? 'suspended' : 'active', suspendedReason: reason, products, limits: toLimits(limits), mcpEnabled: mcp });
     await onSaved();
   }
   return (
@@ -223,6 +224,13 @@ function ManageModal({ company, onClose, onSaved, onResetAdmin }: { company: Com
       <Field label="Nombre de la empresa"><input required minLength={2} value={name} onChange={(e) => setName(e.target.value)} /></Field>
       <ProductFields value={products} onChange={setProducts} own={company.id === me?.company.id} />
       <LimitFields {...limits} onChange={(k, v) => setLimits({ ...limits, [k]: v })} />
+      <fieldset className="stack" style={{ border: '1px solid var(--color-border)', borderRadius: 'var(--radius-sm)', padding: 'var(--space-3)' }}>
+        <legend className="small muted">Conexión con Claude y Codex</legend>
+        <div className="checks">
+          <label><input type="checkbox" checked={mcp} onChange={(e) => setMcp(e.target.checked)} /> Puede conectar su asistente (solo lectura)</label>
+        </div>
+        <span className="small muted">Su administrador podrá crear claves en Configuración. Si lo apagas, las que tenga dejan de servir al instante.</span>
+      </fieldset>
       <fieldset className="stack" style={{ border: '1px solid var(--color-border)', borderRadius: 'var(--radius-sm)', padding: 'var(--space-3)' }}>
         <legend className="small muted">Estado</legend>
         <div className="checks">
