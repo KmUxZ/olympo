@@ -4,6 +4,7 @@
 import { localParts, localToUtc } from '../core/time.ts';
 import { buildXlsx } from '../core/xlsx.ts';
 import type { Cell } from '../core/xlsx.ts';
+import { ANSWER_LABEL, answerOf, guideNow, guideSince, NOVELTY_JOINS, NOVELTY_SQL, oneLine, ORDER_LABEL } from './novelty.ts';
 import { hokoStateLabel } from './hoko.ts';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -57,7 +58,7 @@ const REVIEW_LABEL: Record<string, string> = { modificacion: 'Modificación', nu
 const CARRIER_RAW = `upper(replace(translate(coalesce(nullif(o.carrier, ''), o.wanted_carrier), 'áéíóúÁÉÍÓÚ', 'aeiouAEIOU'), ' ', ''))`;
 export const CARRIER_SQL = `(CASE WHEN ${CARRIER_RAW} LIKE 'INTER%' THEN 'INTERRAPIDISIMO' WHEN ${CARRIER_RAW} LIKE 'ENVIA%' THEN 'ENVIA' WHEN ${CARRIER_RAW} = 'TCC' THEN 'TCC' WHEN ${CARRIER_RAW} LIKE 'SERVIENTREGA%' THEN 'SERVIENTREGA' ELSE upper(btrim(coalesce(nullif(o.carrier, ''), o.wanted_carrier))) END)`;
 /** Grupo de la bandeja de chats: lo que despacha Hoko va aparte (aunque la guía sea de Interrapidísimo); lo demás, por transportadora. */
-const CHAT_CARRIER_SQL = `(CASE WHEN EXISTS (SELECT 1 FROM hermes_operators op WHERE op.id = o.operator_id AND lower(op.name) LIKE '%hoko%') THEN 'HOKO' ELSE coalesce(nullif(${CARRIER_SQL}, ''), 'SIN') END)`;
+export const CHAT_CARRIER_SQL = `(CASE WHEN EXISTS (SELECT 1 FROM hermes_operators op WHERE op.id = o.operator_id AND lower(op.name) LIKE '%hoko%') THEN 'HOKO' ELSE coalesce(nullif(${CARRIER_SQL}, ''), 'SIN') END)`;
 
 const ORDER_COLUMNS = `o.id, o.code, o.customer_name AS "customerName", o.phone, o.address, o.city, o.department, o.notes, o.items, o.total, o.payment,
   o.status, o.awaiting, o.attention, o.attention_reason AS "attentionReason", o.seller_user_id AS "sellerUserId", u.name AS "sellerName",
@@ -969,7 +970,7 @@ export function hermesRoutes(app: FastifyInstance): void {
                         WHEN o.operator_state IN ('11', '19', '20') THEN 'devolucion' END`;
     // En devolución: lo dice el pedido o lo dice la guía en Hoko. «Rectificada» = el paquete ya llegó y se pistoleó su guía.
     const RETURN = `(o.status = 'devuelto' OR (o.operator_ref <> '' AND o.operator_state IN ('11', '19', '20')))`;
-    const NOVELTY = `(o.status = 'novedad' OR (o.operator_ref <> '' AND o.operator_state = '6'))`;
+    const NOVELTY = NOVELTY_SQL;
     // Rango de días por fecha del pedido, en la hora local de la empresa. Aplica a la lista y a todos los contadores.
     const dayStart = (d: string, plus = 0) => { const [y, m, dd] = d.split('-').map(Number); return localToUtc(req.ctx.company.timezone, y, m, dd + plus).toISOString(); };
     const base: unknown[] = [req.ctx.companyId];
@@ -1019,26 +1020,21 @@ export function hermesRoutes(app: FastifyInstance): void {
         choice: string | null; incident_at: Date | null; said: string | null; said_at: Date | null;
       }>(
         `SELECT o.code, o.customer_name, o.phone, o.address, o.city, o.carrier, o.tracking_number, o.operator_ref, o.operator_state, o.status, o.items, o.total, o.created_at, o.confirmed_at, o.review_tag, o.review_note, o.review_by, o.guide_platform, o.guide_platform_at,
-                (SELECT nullif(i.description, '') FROM hermes_incidents i WHERE i.order_id = o.id ORDER BY i.created_at DESC LIMIT 1) AS incident,
-                n.choice, n.incident_at, d.said, d.said_at
+                nullif(n.incident, '') AS incident, n.choice, n.incident_at, d.said, d.said_at
            FROM hermes_orders o
-           LEFT JOIN LATERAL (SELECT i.customer_choice AS choice, i.created_at AS incident_at FROM hermes_incidents i WHERE i.order_id = o.id ORDER BY i.created_at DESC LIMIT 1) n ON true
-           LEFT JOIN LATERAL (SELECT m.body AS said, m.created_at AS said_at FROM hermes_messages m WHERE m.order_id = o.id AND m.direction = 'in' ORDER BY m.created_at DESC LIMIT 1) d ON true
+           ${NOVELTY_JOINS}
           WHERE o.company_id = $1 ${where} ORDER BY ${q.ball === 'quieta' ? 'o.guide_platform_at' : 'o.created_at DESC'} LIMIT 5000`,
         params,
       );
       const tz = req.ctx.company.timezone;
       // Fecha y hora local como las guarda Excel (días desde 1899-12-30, con la hora en la fracción).
       const when = (d: Date | null): Cell => { if (!d) return null; const p = localParts(tz, new Date(d)); return { datetime: Math.round((Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) / 86_400_000 + 25569) * 1e5) / 1e5 }; };
-      const ORDER_LABEL: Record<string, string> = { por_confirmar: 'Por confirmar', confirmado: 'Confirmado', despachado: 'Despachado', en_reparto: 'En reparto', novedad: 'En novedad', entregado: 'Entregado', devuelto: 'Devuelto', cancelado: 'Cancelado' };
       // En las bandejas de gestión el Excel dice además qué se pide, la nota de quien revisó y quién fue.
       const managing = !q.q && (q.ball === 'modificacion' || q.ball === 'nuevo_intento');
       // En «Guías quietas», para reclamarle a la transportadora: desde cuándo no se mueve y cuántos días lleva.
       const quiet = !q.q && q.ball === 'quieta';
       // En «Descargar novedades»: qué respondió el cliente y dónde va la guía ahora, para no abrir los pedidos de a uno.
       const novelty = !q.q && (q.ball === 'novedad' || q.stage === 'novedad');
-      const CHOICE: Record<string, string> = { reprogramar: 'Pide reprogramar la entrega', rechaza: 'No lo quiere', corrige_direccion: 'Corrigió la dirección' };
-      const answer = (o: { choice: string | null; incident_at: Date | null; said_at: Date | null }) => CHOICE[o.choice ?? ''] ?? (o.said_at && o.incident_at && new Date(o.said_at) > new Date(o.incident_at) ? 'Escribió, revisar el mensaje' : 'No ha respondido');
       const sheet: Cell[][] = [['Número de guía', 'ID del pedido', 'Qué contiene', 'Cantidad', 'Nombre del comprador', 'Teléfono', 'Dirección', 'Ciudad', 'Transportadora', 'Estado de la guía', 'Fecha de creación', 'Fecha de confirmación', 'Total', ...(managing ? ['Qué se pide', 'Nota', 'Revisó'] : []), ...(quiet ? ['Días sin moverse', 'Sin moverse desde'] : []), ...(novelty ? ['Respuesta del cliente', 'Último mensaje del cliente', 'Fecha de ese mensaje', 'Estado actual en la transportadora', 'En ese estado desde'] : [])]];
       for (const o of list) {
         const items = Array.isArray(o.items) ? o.items : [];
@@ -1055,8 +1051,7 @@ export function hermesRoutes(app: FastifyInstance): void {
           o.city, o.carrier.toUpperCase(), state, when(o.created_at), when(o.confirmed_at), Number(o.total) || 0,
           ...(managing ? [REVIEW_LABEL[o.review_tag] ?? '', o.review_note, o.review_by] : []),
           ...(quiet ? [o.guide_platform_at ? Math.floor((Date.now() - new Date(o.guide_platform_at).getTime()) / 86_400_000) : null, when(o.guide_platform_at)] : []),
-          // Hoko no guarda desde cuándo está en su estado: ahí se usa la fecha de la novedad.
-          ...(novelty ? [answer(o), (o.said ?? '').replace(/\s+/g, ' ').trim().slice(0, 300), when(o.said_at), o.guide_platform || guide, when(o.guide_platform ? o.guide_platform_at : o.incident_at)] : []),
+          ...(novelty ? [ANSWER_LABEL[answerOf(o)], oneLine(o.said), when(o.said_at), guideNow(o), when(guideSince(o))] : []),
         ]);
       }
       const NAME: Record<string, string> = { quieta: 'guias-quietas', novedad: 'novedad-logistica', devolucion: 'devolucion', rectificada: 'devoluciones-rectificadas', modificacion: 'para-modificacion', nuevo_intento: 'nuevo-intento', persona: 'te-toca', cliente: 'esperando-al-cliente', proceso: 'en-curso', cancelado: 'cancelados', cerrado: 'cerrados' };

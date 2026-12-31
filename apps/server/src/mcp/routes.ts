@@ -9,8 +9,9 @@ import { config } from '../config.ts';
 import { db } from '../db/db.ts';
 import { auditBy, clientIp, forbidden, guard, HttpError, notFound, parse } from '../core/http.ts';
 import type { Ctx } from '../core/http.ts';
-import { accessOf, createKey, EXPIRY_DAYS, logCall, MAX_KEYS, mcpOn } from './keys.ts';
+import { accessOf, createKey, EXPIRY_DAYS, logCall, MAX_KEYS, mcpOn, SCOPES } from './keys.ts';
 import type { McpAccess } from './keys.ts';
+import { NOVELTY_INSTRUCTIONS, NOVELTY_TOOLS } from './novelties.ts';
 import { scrub } from './privacy.ts';
 import { TOOLS } from './queries.ts';
 
@@ -42,9 +43,12 @@ Responde en español claro. Los datos son del momento de la consulta: si pregunt
 Solo hay cantidades, códigos de pedido y motivos: no hay nombres, celulares, direcciones ni textos de chats. Para ver un pedido, dale a la persona su código y que lo abra en Hermes.
 No se puede crear, cambiar ni cancelar nada desde aquí. Si te lo piden, dilo y explica que se hace en OLYMPO.`;
 
+/** Cada clave ve solo las consultas de su tipo: nunca las dos. */
+const toolsOf = (scope: McpAccess['scope']) => (scope === 'novedades' ? NOVELTY_TOOLS : TOOLS);
+
 function buildServer(a: McpAccess, log: FastifyBaseLogger): McpServer {
-  const server = new McpServer({ name: 'olympo', title: `OLYMPO · ${a.companyName}`, version: '1.0.0' }, { capabilities: { tools: { listChanged: false } }, instructions: INSTRUCTIONS });
-  for (const t of TOOLS) {
+  const server = new McpServer({ name: 'olympo', title: `OLYMPO · ${a.companyName}`, version: '1.0.0' }, { capabilities: { tools: { listChanged: false } }, instructions: a.scope === 'novedades' ? NOVELTY_INSTRUCTIONS : INSTRUCTIONS });
+  for (const t of toolsOf(a.scope)) {
     if (!a.products.includes(t.product)) continue; // solo lo que la empresa tiene contratado
     server.registerTool(
       t.name,
@@ -57,7 +61,9 @@ function buildServer(a: McpAccess, log: FastifyBaseLogger): McpServer {
         const start = Date.now();
         let ok = false;
         try {
-          const out = scrub(await t.run(a, args));
+          const found = await t.run(a, args);
+          // Las novedades llevan a propósito los datos del cliente; todo lo demás pasa por el filtro.
+          const out = a.scope === 'novedades' ? found : scrub(found);
           ok = true;
           return { content: [{ type: 'text' as const, text: JSON.stringify(out) }], structuredContent: out };
         } catch (err) {
@@ -133,15 +139,15 @@ export function mcpRoutes(app: FastifyInstance): void {
     if (!(await enabledFor(req.ctx.companyId))) return { enabled: false };
     const [keys, use] = await Promise.all([
       db.query(
-        `SELECT k.id, k.name, k.hint, u.name AS "createdBy", k.created_at AS "createdAt", k.expires_at AS "expiresAt", k.last_used_at AS "lastUsedAt",
+        `SELECT k.id, k.name, k.hint, k.scope, u.name AS "createdBy", k.created_at AS "createdAt", k.expires_at AS "expiresAt", k.last_used_at AS "lastUsedAt",
                 k.expires_at <= now() AS expired, (u.status <> 'active' OR u.role <> 'admin') AS orphan,
                 (SELECT count(*)::int FROM core_mcp_calls c WHERE c.key_id = k.id AND c.at > now() - interval '7 days') AS calls
            FROM core_mcp_keys k JOIN core_users u ON u.id = k.created_by WHERE k.company_id = $1 AND k.revoked_at IS NULL ORDER BY k.created_at DESC`, [req.ctx.companyId]),
       db.query(`SELECT tool, count(*)::int AS calls, (count(*) FILTER (WHERE NOT ok))::int AS failed, max(at) AS "lastAt" FROM core_mcp_calls WHERE company_id = $1 AND at > now() - interval '7 days' GROUP BY 1 ORDER BY 2 DESC`, [req.ctx.companyId]),
     ]);
-    const title = (name: string) => TOOLS.find((t) => t.name === name)?.title ?? name;
+    const title = (name: string) => [...TOOLS, ...NOVELTY_TOOLS].find((t) => t.name === name)?.title ?? name;
     return {
-      enabled: true, canCreate: !req.ctx.support, maxKeys: MAX_KEYS, expiryDays: EXPIRY_DAYS, keys: keys.rows,
+      enabled: true, canNovelties: req.ctx.company.products.includes('hermes'), canCreate: !req.ctx.support, maxKeys: MAX_KEYS, expiryDays: EXPIRY_DAYS, keys: keys.rows,
       use: use.rows.map((r) => ({ ...r, title: title(r.tool) })),
       tools: TOOLS.filter((t) => req.ctx.company.products.includes(t.product)).map((t) => ({ name: t.name, title: t.title })),
     };
@@ -151,11 +157,12 @@ export function mcpRoutes(app: FastifyInstance): void {
     await assertEnabled(req.ctx);
     // La clave duraría más que el permiso de soporte: solo la crea la propia empresa.
     if (req.ctx.support) throw forbidden('Las claves solo las puede crear un administrador de la empresa.');
-    const b = parse(z.object({ name: z.string().trim().min(2).max(60), days: z.number().refine((d) => (EXPIRY_DAYS as readonly number[]).includes(d), 'elige 30, 90 o 180 días') }), req.body);
+    const b = parse(z.object({ name: z.string().trim().min(2).max(60), days: z.number().refine((d) => (EXPIRY_DAYS as readonly number[]).includes(d), 'elige 30, 90 o 180 días'), scope: z.enum(SCOPES).default('general') }), req.body);
+    if (b.scope === 'novedades' && !req.ctx.company.products.includes('hermes')) throw notFound('La empresa no tiene Hermes.');
     const active = Number((await db.query(`SELECT count(*)::int AS n FROM core_mcp_keys WHERE company_id = $1 AND revoked_at IS NULL AND expires_at > now()`, [req.ctx.companyId])).rows[0].n);
     if (active >= MAX_KEYS) throw new HttpError(409, 'limite_de_claves', `Ya hay ${MAX_KEYS} claves activas. Borra una para crear otra.`);
-    const made = await createKey(req.ctx.companyId, req.ctx.userId, b.name, b.days);
-    await auditBy(req.ctx, { action: 'mcp.clave_creada', entityType: 'empresa', entityId: req.ctx.companyId, summary: `Creó la clave «${b.name}» (${made.hint}) para conectar Claude o Codex, por ${b.days} días` });
+    const made = await createKey(req.ctx.companyId, req.ctx.userId, b.name, b.days, b.scope);
+    await auditBy(req.ctx, { action: 'mcp.clave_creada', entityType: 'empresa', entityId: req.ctx.companyId, summary: `Creó la clave «${b.name}» (${made.hint}) para conectar Claude o Codex, por ${b.days} días${b.scope === 'novedades' ? ': ve las novedades de entrega con nombre, celular, dirección y mensajes de los clientes' : ''}` });
     return made; // única vez que se ve completa
   });
 

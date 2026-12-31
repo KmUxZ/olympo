@@ -3,9 +3,10 @@ import { api, useApi } from '../lib/api';
 import { ago, fmtDate } from '../lib/format';
 import { Badge, Empty, ErrorNote, Field, FormModal, Modal } from '../components/ui';
 
-interface Key { id: string; name: string; hint: string; createdBy: string; expiresAt: string; lastUsedAt: string | null; expired: boolean; orphan: boolean; calls: number }
+type Scope = 'general' | 'novedades';
+interface Key { scope: Scope; id: string; name: string; hint: string; createdBy: string; expiresAt: string; lastUsedAt: string | null; expired: boolean; orphan: boolean; calls: number }
 interface Data {
-  enabled: boolean; canCreate: boolean; maxKeys: number; expiryDays: number[]; keys: Key[];
+  canNovelties: boolean; enabled: boolean; canCreate: boolean; maxKeys: number; expiryDays: number[]; keys: Key[];
   use: { tool: string; title: string; calls: number; failed: number; lastAt: string }[]; tools: { name: string; title: string }[];
 }
 
@@ -48,8 +49,8 @@ export function McpAccess() {
       <div className="card-pad stack">
         <ErrorNote error={error ?? data.error} />
         <p className="small muted">
-          Tu asistente puede consultar pedidos y ventas de tu empresa. Solo lee: no puede crear, cambiar ni cancelar nada, y no ve nombres,
-          celulares, direcciones ni chats de tus clientes.
+          Tu asistente puede consultar pedidos y ventas de tu empresa. Solo lee: no puede crear, cambiar ni cancelar nada. No ve nombres,
+          celulares, direcciones ni chats de tus clientes, salvo que crees una clave de novedades.
         </p>
         <p className="small muted">Puede consultar: {d.tools.map((t) => t.title).join(' · ')}.</p>
         <div><span className="small muted">Dirección de conexión</span><Line text={url} /></div>
@@ -62,7 +63,7 @@ export function McpAccess() {
             <tbody>
               {d.keys.map((k) => (
                 <tr key={k.id}>
-                  <td><strong>{k.name}</strong> <span className="mono muted nowrap">{k.hint}</span><span className="sub">Creada por {k.createdBy}</span></td>
+                  <td><strong>{k.name}</strong> <span className="mono muted nowrap">{k.hint}</span><span className="sub">Creada por {k.createdBy}</span>{k.scope === 'novedades' && <Badge tone="warn">Novedades, con datos de clientes</Badge>}</td>
                   <td className="nowrap">{k.expired ? <Badge tone="danger">Vencida</Badge> : k.orphan ? <Badge tone="danger">Sin efecto</Badge> : fmtDate(k.expiresAt)}{k.orphan && !k.expired && <span className="sub">Quien la creó ya no es administrador</span>}</td>
                   <td className="nowrap">{k.lastUsedAt ? ago(k.lastUsedAt) : 'Nunca'}</td>
                   <td>{k.calls}</td>
@@ -78,18 +79,24 @@ export function McpAccess() {
           Lo más consultado en 7 días: {d.use.map((u) => `${u.title} (${u.calls}${u.failed ? `, ${u.failed} con falla` : ''})`).join(' · ')}.
         </div>
       )}
-      {creating && <CreateModal days={d.expiryDays} onClose={() => setCreating(false)} onMade={async (key) => { setCreating(false); setMade(key); await data.reload(); }} />}
+      {creating && <CreateModal novelties={d.canNovelties} days={d.expiryDays} onClose={() => setCreating(false)} onMade={async (key) => { setCreating(false); setMade(key); await data.reload(); }} />}
       {made && <KeyModal url={url} secret={made} onClose={() => setMade(null)} />}
     </div>
   );
 }
 
-function CreateModal({ days, onClose, onMade }: { days: number[]; onClose: () => void; onMade: (key: string) => Promise<void> }) {
+function CreateModal({ novelties, days, onClose, onMade }: { novelties: boolean; days: number[]; onClose: () => void; onMade: (key: string) => Promise<void> }) {
   const [name, setName] = useState('');
   const [length, setLength] = useState(90);
+  const [scope, setScope] = useState<Scope>('general');
   return (
-    <FormModal title="Crear clave" submitLabel="Crear clave" onClose={onClose} onSubmit={async () => onMade((await api('POST', '/api/settings/mcp/keys', { name, days: length })).key)}>
+    <FormModal title="Crear clave" submitLabel="Crear clave" onClose={onClose} onSubmit={async () => onMade((await api('POST', '/api/settings/mcp/keys', { name, days: length, scope })).key)}>
       <Field label="Nombre" hint="Para reconocerla después."><input required minLength={2} maxLength={60} value={name} onChange={(e) => setName(e.target.value)} placeholder="Ej.: Claude de Javier" /></Field>
+      {novelties && (
+        <Field label="Qué puede ver" hint={scope === 'novedades' ? 'Ve nombre, celular, dirección y mensajes de los clientes con novedad, y de cualquier pedido que se busque por su guía o celular. No ve nada más. Dásela solo a quien gestiona las novedades.' : 'No ve datos de clientes.'}>
+          <select value={scope} onChange={(e) => setScope(e.target.value as Scope)}><option value="general">Cantidades y motivos</option><option value="novedades">Solo novedades, con datos del cliente</option></select>
+        </Field>
+      )}
       <Field label="Cuánto dura" hint="Al vencer deja de servir y se crea otra.">
         <select value={length} onChange={(e) => setLength(Number(e.target.value))}>{days.map((n) => <option key={n} value={n}>{n} días</option>)}</select>
       </Field>

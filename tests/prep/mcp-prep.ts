@@ -17,12 +17,13 @@ await order(demo.company_id, 'H-900003', { guide_state: 'fallida', guide_error: 
 await order(demo.company_id, 'H-900004', { guide_state: 'creando' });
 await order(demo.company_id, 'H-900005', { status: 'entregado', tracking_number: '240069693781', carrier: 'INTER RAPIDISIMO', city: '11001000/BOGOTÁ/CUNDINAMARCA', operator_id: op, store_name: 'Tienda Norte 3004440911' });
 await order(demo.company_id, 'H-900006', { status: 'entregado', tracking_number: '240069693782', carrier: 'Interrapidísimo', city: 'Bogotá', operator_id: op });
-await order(demo.company_id, 'H-900007', { status: 'devuelto', tracking_number: '240069693783', carrier: 'ENVIA', city: 'Carrera 7 # 80-12 barrio Lagos' });
+await order(demo.company_id, 'H-900007', { status: 'devuelto', return_guide: '14167999001', tracking_number: '240069693783', carrier: 'ENVIA', city: 'Carrera 7 # 80-12 barrio Lagos' });
 await order(demo.company_id, 'H-900008', { status: 'por_confirmar', city: 'Marina Quintero', attention: true, attention_reason: 'Posible duplicado: este teléfono ya tiene abierto el pedido H-900001 de Marina Quintero' });
 await order(demo.company_id, 'H-900009', { status: 'despachado', tracking_number: '240069693784', carrier: 'TCC', attention: true, attention_reason: 'Dice Marina que la llamen al 3004440911' });
 const late = await order(demo.company_id, 'H-900010', { status: 'novedad', tracking_number: '240069693785', carrier: 'TCC' });
 await db.query(`INSERT INTO hermes_incidents (company_id, order_id, type, description, status) VALUES ($1, $2, 'direccion', 'Marina Quintero no vive en Calle 45', 'por_gestionar')`, [demo.company_id, late]);
-await order(other, 'H-777777', { guide_state: 'fallida', guide_error: 'No se reconoce la ciudad «X»', attention: true, attention_reason: 'Cliente de riesgo: ajeno' });
+await db.query(`INSERT INTO hermes_messages (company_id, order_id, phone, direction, body, created_at) VALUES ($1, $2, '573004440911', 'in', 'Soy Marina, llamen al 300 444 0911', now() + interval '1 second')`, [demo.company_id, late]);
+await order(other, 'H-777777', { tracking_number: '240069690000', guide_state: 'fallida', guide_error: 'No se reconoce la ciudad «X»', attention: true, attention_reason: 'Cliente de riesgo: ajeno' });
 
 const chat = async (company: string, line: string, reason: string, sale: boolean) => {
   const id = (await db.query(`INSERT INTO athena_conversations (company_id, line_id, phone, customer_name, is_live, status, attention, handoff_reason, order_code) VALUES ($1, $2, '573004440911', 'Marina Quintero', true, $3, $4, $5, $6) RETURNING id`,

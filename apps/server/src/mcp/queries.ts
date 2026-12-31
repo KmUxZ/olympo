@@ -23,7 +23,7 @@ export interface McpTool {
 }
 
 /** Las consultas corren en una transacción de solo lectura: la propia base rechaza cualquier cambio. */
-const readOnly = <T>(fn: (q: Queryable) => Promise<T>): Promise<T> => db.tx(async (q) => {
+export const readOnly = <T>(fn: (q: Queryable) => Promise<T>): Promise<T> => db.tx(async (q) => {
   await q.query('SET TRANSACTION READ ONLY');
   await q.query(`SET LOCAL statement_timeout = '10s'`);
   return fn(q);
