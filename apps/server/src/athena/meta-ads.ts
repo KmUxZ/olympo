@@ -24,7 +24,9 @@ const TIMEOUT_MS = 30_000;
 
 export class MetaError extends Error {
   readonly kind: 'permiso' | 'red' | 'meta';
-  constructor(message: string, kind: 'permiso' | 'red' | 'meta') { super(message); this.kind = kind; }
+  /** El permiso ya no sirve para nada (venció o lo quitaron), no solo para la cuenta que se preguntó. */
+  readonly expired: boolean;
+  constructor(message: string, kind: 'permiso' | 'red' | 'meta', expired = false) { super(message); this.kind = kind; this.expired = expired; }
 }
 
 interface Page<T> { data?: T[]; paging?: { cursors?: { after?: string }; next?: string }; error?: { message?: string; code?: number; type?: string } }
@@ -115,7 +117,8 @@ async function graph<T>(token: string, path: string, params: Record<string, stri
       throw new MetaError(`Meta pidió esperar un poco por exceso de consultas; se reintenta solo${said}.`, 'red');
     }
     if (e.code === 10 || e.code === 200 || e.code === 294) throw new MetaError(`Al permiso le falta «ads_read» o el acceso a tus cuentas publicitarias: vuelve a generarlo marcando ads_read y todas las cuentas${said}.`, 'permiso');
-    if (e.code === 190 || e.code === 102 || e.type === 'OAuthException' || res.status === 401) throw new MetaError(`Meta no aceptó el permiso: puede que haya vencido o que lo quitaran. Vuelve a conectarlo${said}.`, 'permiso');
+    // Meta marca como «OAuthException» casi cualquier error: solo estos códigos dicen que el permiso ya no sirve.
+    if (e.code === 190 || e.code === 102 || e.code === 2500 || (e.type === 'OAuthException' && !e.code) || res.status === 401) throw new MetaError(`Meta no aceptó el permiso: puede que haya vencido o que lo quitaran. Vuelve a conectarlo${said}.`, 'permiso', true);
     throw new MetaError(`Meta respondió con un error${e.message ? `: ${e.message.slice(0, 160)}` : ''}.`, 'meta');
   }
   return json;
@@ -157,13 +160,14 @@ async function every<T>(token: string, path: string, params: Record<string, stri
 
 // ───────── Conexión ─────────
 
-export interface MetaStatus { connected: boolean; userName: string; accounts: number; expiresAt: Date | null; autoAssign: boolean; /** Asignar sin dudar: cada anuncio queda con el producto más parecido. */ sure: boolean; status: string; failing: boolean; syncedAt: Date | null; connectedAt: Date | null; ads: number; reviewing: boolean }
+export interface MetaStatus { connected: boolean; userName: string; accounts: number; expiresAt: Date | null; autoAssign: boolean; /** Asignar sin dudar: cada anuncio queda con el producto más parecido. */ sure: boolean; status: string; failing: boolean; syncedAt: Date | null; connectedAt: Date | null; ads: number; reviewing: boolean; /** Cuentas que antes se leían y el permiso ya no alcanza, con los clientes que siguen llegando por anuncios que por eso no se reconocen. */ lostAccounts: LostAccount[] }
+export interface LostAccount { id: string; chats: number }
 
 export async function statusOf(companyId: string): Promise<MetaStatus> {
-  const r = (await db.query(`SELECT user_name, accounts, expires_at, auto_assign, status, failing_since, synced_at, connected_at, (SELECT count(*)::int FROM athena_meta_creatives c WHERE c.company_id = m.company_id) AS ads FROM athena_meta m WHERE company_id = $1`, [companyId])).rows[0];
+  const r = (await db.query(`SELECT user_name, accounts, expires_at, auto_assign, status, failing_since, synced_at, connected_at, lost_accounts, (SELECT count(*)::int FROM athena_meta_creatives c WHERE c.company_id = m.company_id) AS ads FROM athena_meta m WHERE company_id = $1`, [companyId])).rows[0];
   const sure = await isSure(companyId);
-  if (!r) return { connected: false, userName: '', accounts: 0, expiresAt: null, autoAssign: true, sure, status: '', failing: false, syncedAt: null, connectedAt: null, ads: 0, reviewing: reviewing.has(companyId) };
-  return { connected: true, userName: r.user_name, accounts: r.accounts, expiresAt: r.expires_at, autoAssign: r.auto_assign, sure, status: r.status, failing: Boolean(r.failing_since), syncedAt: r.synced_at, connectedAt: r.connected_at, ads: r.ads, reviewing: reviewing.has(companyId) };
+  if (!r) return { connected: false, userName: '', accounts: 0, expiresAt: null, autoAssign: true, sure, status: '', failing: false, syncedAt: null, connectedAt: null, ads: 0, reviewing: reviewing.has(companyId), lostAccounts: [] };
+  return { connected: true, userName: r.user_name, accounts: r.accounts, expiresAt: r.expires_at, autoAssign: r.auto_assign, sure, status: r.status, failing: Boolean(r.failing_since), syncedAt: r.synced_at, connectedAt: r.connected_at, ads: r.ads, reviewing: reviewing.has(companyId), lostAccounts: r.lost_accounts ?? [] };
 }
 
 /** Revisa un permiso de Meta: a nombre de quién está, cuántas cuentas publicitarias alcanza y cuándo vence. */
@@ -285,6 +289,8 @@ async function namePages(companyId: string, token: string): Promise<{ left: numb
 }
 
 const syncing = new Map<string, Promise<number>>();
+/** Cuándo se leyó completa cada cuenta de cada empresa. */
+const fullReadAt = new Map<string, number>();
 /** Cuándo se leyeron por última vez los nombres de las páginas de cada empresa. */
 const pagesReadAt = new Map<string, number>();
 /** Cuándo fue la última lectura rápida de cada empresa: no se repite más de una vez cada pocos minutos. */
@@ -292,9 +298,10 @@ const quickAt = new Map<string, number>();
 const QUICK_EVERY_MS = Number(process.env.META_QUICK_EVERY_SECONDS ?? 600) * 1000;
 /**
  * Trae los anuncios de todas las cuentas. `quick`: solo los más recientes de cada cuenta (para un anuncio que acaba de salir).
+ * `resume`: sigue una lectura que quedó a medias, sin repetir las cuentas que ya se leyeron completas hace poco.
  * Devuelve cuántos anuncios nuevos se guardaron.
  */
-export function syncCreatives(companyId: string, quick = false): Promise<number> {
+export function syncCreatives(companyId: string, quick = false, resume = false): Promise<number> {
   const key = `${companyId}|${quick}`;
   const running = syncing.get(key);
   if (running) return running;
@@ -308,6 +315,9 @@ export function syncCreatives(companyId: string, quick = false): Promise<number>
       const known = new Set((await db.query<{ creative_id: string }>(`SELECT creative_id FROM athena_meta_creatives WHERE company_id = $1`, [companyId])).rows.map((r) => r.creative_id));
       // Mientras no haya una lectura completa terminada, se lee todo: una lectura que se cortó a medias no cuenta.
       const first = known.size === 0 || (!quick && !(await db.query<{ synced_at: Date | null }>(`SELECT synced_at FROM athena_meta WHERE company_id = $1`, [companyId])).rows[0]?.synced_at);
+      /** Cuentas que Meta no dejó leer esta vez, aunque el permiso sirve para las demás. */
+      const denied = new Set<string>();
+      let deniedErr: unknown = null;
       // El enlace de Instagram de cada anuncio es un dato aparte: si Meta no lo entrega con este permiso, se lee lo demás.
       let fields = `${CREATIVE_FIELDS},instagram_permalink_url`;
       if (ids.length) {
@@ -320,14 +330,18 @@ export function syncCreatives(companyId: string, quick = false): Promise<number>
       const queue = [...ids];
       const worker = async () => {
         for (let id = queue.shift(); id; id = queue.shift()) {
+          if (resume && Date.now() - (fullReadAt.get(`${companyId}|${id}`) ?? 0) < 5 * 3600_000) continue;
           // Una cuenta que Meta frenó se salta: las demás se leen igual y esa se lee en la próxima vuelta.
           if (pausedMinutes(token, id)) { held++; continue; }
-          // Los más recientes salen primero: en una lectura normal se para al llegar a los que ya se conocían.
+          // Meta no entrega los anuncios en orden de fecha: parar en la primera página ya conocida dejaba cuentas leídas a
+          // medias para siempre. La lectura completa las recorre enteras; la rápida solo mira la primera página.
           let list: Creative[];
           try {
-            list = await every<Creative>(token, `/act_${id}/adcreatives`, { fields, limit: '100' }, quick ? 1 : first ? 40 : 10, (batch) => !first && batch.every((c) => known.has(c.id)));
+            list = await every<Creative>(token, `/act_${id}/adcreatives`, { fields, limit: '100' }, quick ? 1 : 40);
           } catch (err) {
             if (err instanceof MetaError && err.kind === 'red') { held++; continue; }
+            // Una cuenta bloqueada no tumba la lectura de las demás.
+            if (err instanceof MetaError && err.kind === 'permiso' && !err.expired) { denied.add(id); deniedErr = err; continue; }
             throw err;
           }
           for (const c of list) {
@@ -344,6 +358,7 @@ export function syncCreatives(companyId: string, quick = false): Promise<number>
               [companyId, c.id, id, pageId || (c.object_story_spec?.page_id ?? ''), storyId, textOf(c).slice(0, 4000), titleOf(c).slice(0, 300), videos, ig],
             );
           }
+          if (!quick) fullReadAt.set(`${companyId}|${id}`, Date.now());
           if (!wantPages) continue;
           // El nombre de cada página que publica en esa cuenta.
           const pages = await every<{ id?: string; name?: string }>(token, `/act_${id}/promote_pages`, { fields: 'id,name', limit: '100' }, 3).catch((err) => { pagesWhy = (err as Error).message.slice(0, 140); return []; });
@@ -352,13 +367,17 @@ export function syncCreatives(companyId: string, quick = false): Promise<number>
       };
       // Una cuenta a la vez: varias consultas seguidas en paralelo son justo lo que hace que Meta frene.
       await worker();
+      // Si Meta no dejó leer ninguna, el problema sí es del permiso.
+      if (deniedErr && denied.size === ids.length) throw deniedErr;
       if (wantPages && !held) pagesReadAt.set(companyId, Date.now());
       // Las páginas que la lista de cada cuenta no trajo se le preguntan a Meta por su número.
       const unnamed = quick ? { left: 0, why: '' } : await namePages(companyId, token);
       // Si alguna cuenta quedó frenada, la lectura no cuenta como completa: la próxima vuelta la vuelve a intentar.
       await db.query(`UPDATE athena_meta SET accounts = $2${quick || held ? '' : ', synced_at = now()'} WHERE company_id = $1`, [companyId, ids.length]);
+      if (!quick) await noteLost(companyId, ids.filter((id) => !denied.has(id)));
       const extra = [
         fields === CREATIVE_FIELDS ? 'Meta no entregó el enlace de Instagram de los anuncios.' : '',
+        denied.size ? `Meta no dejó leer ${denied.size} cuenta(s): ${[...denied].join(', ')}.` : '',
         held ? `${held} cuenta(s) en pausa porque Meta pidió esperar; se leen solas en la próxima vuelta.` : '',
         unnamed.left ? `${unnamed.left} página(s) sin nombre${unnamed.why || pagesWhy ? ` (${unnamed.why || pagesWhy})` : ''}.` : '',
       ].filter(Boolean).join(' ');
@@ -372,6 +391,24 @@ export function syncCreatives(companyId: string, quick = false): Promise<number>
   })().finally(() => syncing.delete(key));
   syncing.set(key, job);
   return job;
+}
+
+/**
+ * Anota las cuentas que antes se leían y ahora no, si por sus páginas siguen llegando clientes con anuncios que no se
+ * encuentran. Pasa al cambiar el permiso por uno que no incluye todas las cuentas: sin este aviso, nadie se entera.
+ */
+async function noteLost(companyId: string, reached: string[]): Promise<void> {
+  const { rows } = await db.query<{ id: string; chats: number }>(
+    `SELECT x.account_id AS id, count(DISTINCT s.id)::int AS chats
+       FROM (SELECT DISTINCT account_id, page_id FROM athena_meta_creatives WHERE company_id = $1 AND account_id <> '' AND page_id <> '' AND NOT (account_id = ANY($2::text[]))) x
+       LEFT JOIN athena_meta_pages p ON p.company_id = $1 AND p.page_id = x.page_id
+       JOIN athena_ad_links k ON k.company_id = $1 AND (k.page_id = x.page_id OR (p.alias_id <> '' AND k.page_id = p.alias_id))
+       JOIN athena_ad_info i ON i.company_id = $1 AND i.link = k.link AND i.status IN ('no_encontrado', 'sin_texto', 'chat')
+       JOIN athena_ad_sightings s ON s.company_id = $1 AND s.link = k.link AND s.seen_at >= now() - interval '14 days'
+      GROUP BY 1 ORDER BY 2 DESC LIMIT 20`,
+    [companyId, reached],
+  );
+  await db.query(`UPDATE athena_meta SET lost_accounts = $2::jsonb WHERE company_id = $1`, [companyId, JSON.stringify(rows)]);
 }
 
 /** De la dirección a la que lleva un enlace corto: la página y la publicación del anuncio. */
@@ -821,13 +858,24 @@ export async function reviewAll(companyId: string): Promise<{ assigned: number; 
   }
 }
 
+/** Cada cuánto se prueba otra vez un permiso que Meta rechazó: a veces lo bloquea por un tiempo y vuelve a servir solo. */
+const FAILING_RETRY_MS = (Number(process.env.META_FAILING_RETRY_SECONDS) || 6 * 3600) * 1000;
+const failingTriedAt = new Map<string, number>();
+
 /** Tarea periódica: anuncios que llegaron sin producto y no alcanzaron a revisarse, y una lectura completa cada seis horas. */
 export async function tick(): Promise<void> {
+  const down = (await db.query<{ company_id: string }>(`SELECT company_id FROM athena_meta WHERE failing_since IS NOT NULL`)).rows;
+  for (const { company_id: id } of down) {
+    if (reviewing.has(id) || Date.now() - (failingTriedAt.get(id) ?? 0) < FAILING_RETRY_MS) continue;
+    failingTriedAt.set(id, Date.now());
+    // Si vuelve a servir, la lectura le quita la marca y sigue como siempre; si no, queda anotado el motivo.
+    await syncCreatives(id).then(() => { connectedCache.delete(id); }).catch(() => undefined);
+  }
   const { rows } = await db.query<{ company_id: string; stale: boolean }>(`SELECT company_id, (synced_at IS NULL OR synced_at < now() - interval '6 hours') AS stale FROM athena_meta WHERE failing_since IS NULL`);
   for (const r of rows) {
     if (reviewing.has(r.company_id)) continue;
     try {
-      if (r.stale) await syncCreatives(r.company_id);
+      if (r.stale) await syncCreatives(r.company_id, false, true);
       for (const link of await pendingLinks(r.company_id, 20, true)) await processAd(r.company_id, link).catch(() => null);
     } catch {
       // queda anotado en el estado de la conexión

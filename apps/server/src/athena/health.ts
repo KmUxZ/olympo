@@ -143,7 +143,7 @@ export async function healthOf(companyId: string): Promise<Health> {
   const down = rows.some((l) => l.live) ? aiAlert() : null;
   if (down) { warnings.unshift(down.text); alerts.unshift(down); }
   // El permiso de Meta para leer los anuncios: si Meta lo rechaza o está por vencer, los anuncios nuevos dejan de asignarse solos.
-  const meta = (await db.query<{ failing: boolean; days: number | null }>(`SELECT failing_since IS NOT NULL AS failing, extract(epoch FROM expires_at - now())::float / 86400 AS days FROM athena_meta WHERE company_id = $1`, [companyId])).rows[0];
+  const meta = (await db.query<{ failing: boolean; days: number | null; lost: { id: string; chats: number }[] }>(`SELECT failing_since IS NOT NULL AS failing, lost_accounts AS lost, extract(epoch FROM expires_at - now())::float / 86400 AS days FROM athena_meta WHERE company_id = $1`, [companyId])).rows[0];
   if (meta?.failing) {
     const text = 'Meta dejó de aceptar el permiso para leer los anuncios: los anuncios nuevos ya no se asignan solos. Vuelve a conectarlo en Catálogo y respuestas → Anuncios.';
     warnings.push(text);
@@ -152,6 +152,11 @@ export async function healthOf(companyId: string): Promise<Health> {
     const text = `El permiso de Meta para leer los anuncios vence ${meta.days <= 1 ? 'en menos de un día' : `en ${Math.floor(meta.days)} días`}. Renuévalo en Catálogo y respuestas → Anuncios para que los anuncios nuevos se sigan asignando solos.`;
     warnings.push(text);
     alerts.push({ key: 'meta:vence', text });
+  }
+  if (meta && !meta.failing && meta.lost.length) {
+    const text = `El permiso de Meta ya no incluye ${meta.lost.length === 1 ? 'la cuenta publicitaria' : 'las cuentas publicitarias'} ${meta.lost.map((x) => x.id).join(', ')}: sus anuncios no se asignan solos. Cámbialo en Catálogo y respuestas → Anuncios, marcando todas las cuentas.`;
+    warnings.push(text);
+    alerts.push({ key: 'meta:cuentas', text });
   }
   const balance = await balanceOf(companyId);
   const low = balanceAlert(balance);

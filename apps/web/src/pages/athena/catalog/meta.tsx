@@ -91,6 +91,15 @@ export function MetaPanel({ onReviewed }: { onReviewed: () => Promise<void> }) {
             {m.userName && `A nombre de ${m.userName} · `}{m.accounts} cuenta(s) publicitaria(s) · {m.ads.toLocaleString('es-CO')} anuncio(s) leídos
             {m.expiresAt && ` · el permiso vence el ${date(m.expiresAt)}`}
           </div>
+          {!m.failing && m.lostAccounts.length > 0 && (
+            <div style={{ marginTop: 6 }}>
+              <strong style={{ color: 'var(--color-warn, #b45309)' }}>Falta acceso a {m.lostAccounts.length === 1 ? 'una cuenta publicitaria' : `${m.lostAccounts.length} cuentas publicitarias`}.</strong>{' '}
+              En los últimos 14 días llegaron clientes por anuncios que no se reconocen porque el permiso ya no las incluye. Toca «Cambiar el permiso», hazlo con un Facebook que tenga acceso a todas y, cuando pregunte, marca también:
+              <ul className="small" style={{ margin: '4px 0 0', paddingLeft: 20 }}>
+                {m.lostAccounts.map((x) => <li key={x.id}><span className="mono">{x.id}</span> · {x.chats.toLocaleString('es-CO')} cliente(s)</li>)}
+              </ul>
+            </div>
+          )}
           {m.status && <div className="small muted">{m.status}</div>}
           <div className="actions" style={{ marginTop: 8, flexWrap: 'wrap', alignItems: 'center' }}>
             <button className="btn sm" disabled={busy || m.reviewing || m.failing} onClick={() => void run(() => api('POST', '/api/athena/meta/review'))}>{m.reviewing ? 'Revisando…' : 'Revisar los anuncios sin producto'}</button>
