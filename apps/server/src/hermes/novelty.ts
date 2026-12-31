@@ -27,6 +27,24 @@ export const guideNow = (o: { guide_platform: string; operator_state: string; st
 /** Desde cuándo está así. Hoko no lo guarda: ahí se usa la fecha de la novedad. */
 export const guideSince = (o: { guide_platform: string; guide_platform_at: Date | null; incident_at: Date | null }): Date | null => (o.guide_platform ? o.guide_platform_at : o.incident_at);
 
+/** ¿La guía todavía espera una solución? En bodega o centro de acopio también: ahí queda el paquete tras un intento fallido. */
+const needsAnswer = (o: { guide_platform: string; operator_state: string }): boolean =>
+  o.guide_platform ? /novedad|intento de entrega|telemercadeo|bodega|acopio/i.test(o.guide_platform) : ['', '6', '8'].includes(o.operator_state);
+
+/**
+ * Qué se le pide a la transportadora, con las palabras que usa su hoja de novedades. Lo que no se puede saber por la
+ * respuesta del cliente queda como «REVISAR»: devolver un pedido no se decide solo. Cierre logístico y PQR los pone una persona.
+ */
+export function requestOf(o: { choice: string | null; incident: string | null; incident_at: Date | null; said_at: Date | null; guide_platform: string; operator_state: string }): string {
+  if (!needsAnswer(o)) return 'YA SE MOVIÓ';
+  const answer = answerOf(o);
+  if (answer === 'reprogramar' || answer === 'corrige_direccion') return 'VOLVER A OFRECER';
+  if (answer === 'rechaza') return 'DEVOLVER AL REMITENTE';
+  if (answer === 'escribio') return 'REVISAR: leer el mensaje';
+  // El cliente no ha dicho nada: se insiste, salvo que la transportadora diga que no lo quiere o que no puede llegar.
+  return /cancela|niega|rechaz|rehus|no desea|no lo quiere|cobertura|direcci[oó]n/i.test(o.incident ?? '') ? 'REVISAR: llamar al cliente' : 'VOLVER A OFRECER';
+}
+
 /** Días que una novedad gestionada queda fuera de la lista si la guía sigue en novedad sin moverse. */
 const HANDLED_DAYS = 3;
 /**

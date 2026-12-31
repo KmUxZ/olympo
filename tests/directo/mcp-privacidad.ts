@@ -24,7 +24,7 @@ is('correo', scrub('escribe a ana@correo.com hoy'), 'escribe a … hoy');
 is('códigos, fechas y cantidades se conservan', scrub({ a: 'H-000123', b: 'H-123456789', c: '2026-12-30', n: 12345678, x: null, t: true }), { a: 'H-000123', b: 'H-123456789', c: '2026-12-30', n: 12345678, x: null, t: true });
 
 // Novedad gestionada: cuándo deja de salir y cuándo vuelve.
-const { handledState } = await import('../../apps/server/src/hermes/novelty.ts');
+const { handledState, requestOf } = await import('../../apps/server/src/hermes/novelty.ts');
 const now = Date.UTC(2026, 11, 31, 15), ago = (h: number) => new Date(now - h * 3_600_000);
 const nov = (o: object) => handledState({ novelty_handled_at: ago(10), incident_at: ago(48), guide_platform: 'Intento de entrega', guide_platform_at: ago(48), operator_state: '', ...o }, now);
 is('novedad sin gestionar', nov({ novelty_handled_at: null }), '');
@@ -35,6 +35,20 @@ is('gestionada y la guía avanzó: no sale', nov({ guide_platform: 'Reparto', gu
 is('gestionada hace más de 3 días y sigue igual: vuelve', nov({ novelty_handled_at: ago(80), incident_at: ago(100), guide_platform_at: ago(100) }), 'volvio');
 is('gestionada hace más de 3 días pero ya avanzó: no sale', nov({ novelty_handled_at: ago(80), incident_at: ago(100), guide_platform: 'Centro acopio', guide_platform_at: ago(20) }), 'si');
 is('en Hoko también vuelve a los 3 días', nov({ novelty_handled_at: ago(80), incident_at: ago(100), guide_platform: '', guide_platform_at: null, operator_state: '6' }), 'volvio');
+
+// Solicitud para la transportadora según lo que respondió el cliente.
+const sol = (o: object) => requestOf({ choice: null, incident: 'Intento de entrega', incident_at: ago(48), said_at: null, guide_platform: 'Intento de entrega', operator_state: '', ...o });
+is('pide reprogramar', sol({ choice: 'reprogramar' }), 'VOLVER A OFRECER');
+is('corrigió la dirección', sol({ choice: 'corrige_direccion' }), 'VOLVER A OFRECER');
+is('no lo quiere', sol({ choice: 'rechaza' }), 'DEVOLVER AL REMITENTE');
+is('escribió otra cosa', sol({ said_at: ago(2) }), 'REVISAR: leer el mensaje');
+is('no ha respondido: se insiste', sol({}), 'VOLVER A OFRECER');
+is('no ha respondido y la transportadora dice que canceló: no se devuelve solo', sol({ incident: 'Cliente Cancela la compra' }), 'REVISAR: llamar al cliente');
+is('la guía ya avanzó', sol({ choice: 'rechaza', guide_platform: 'Devolución ratificada' }), 'YA SE MOVIÓ');
+is('en Hoko, todavía en novedad', sol({ choice: 'reprogramar', guide_platform: '', operator_state: '6' }), 'VOLVER A OFRECER');
+is('en Hoko, en bodega: sigue esperando solución', sol({ choice: 'rechaza', guide_platform: '', operator_state: '8' }), 'DEVOLVER AL REMITENTE');
+is('en centro de acopio: sigue esperando solución', sol({ choice: 'reprogramar', guide_platform: 'Centro acopio' }), 'VOLVER A OFRECER');
+is('en Hoko, ya en reparto', sol({ guide_platform: '', operator_state: '7' }), 'YA SE MOVIÓ');
 
 const { mcpOn } = await import('../../apps/server/src/mcp/keys.ts');
 is('encendida si no se dice nada', mcpOn(), true);

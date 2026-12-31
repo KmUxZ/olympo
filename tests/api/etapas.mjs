@@ -76,7 +76,7 @@ check('con una transportadora escogida, el Excel de novedades trae solo las de e
 // Las columnas para gestionar: qué respondió el cliente y dónde va la guía.
 const contenido = (zip) => { let t = ''; for (let p = 0; zip.readUInt32LE(p) === 0x04034b50;) { const size = zip.readUInt32LE(p + 18), start = p + 30 + zip.readUInt16LE(p + 26) + zip.readUInt16LE(p + 28); t += inflateRawSync(zip.subarray(start, start + size)).toString('utf8'); p = start + size; } return t; };
 let hoja = contenido((await dl('ball=novedad&format=xlsx')).bytes);
-check('el Excel de novedades trae las columnas de gestión y dice quién no ha respondido', ['Respuesta del cliente', 'Último mensaje del cliente', 'Fecha de ese mensaje', 'Estado actual en la transportadora', 'En ese estado desde', 'No ha respondido'].every((h) => hoja.includes(h)), hoja.slice(-900));
+check('el Excel de novedades trae las columnas de gestión y dice quién no ha respondido', ['Respuesta del cliente', 'Último mensaje del cliente', 'Fecha de ese mensaje', 'Estado actual en la transportadora', 'En ese estado desde', 'No ha respondido', 'Solicitud'].every((h) => hoja.includes(h)), hoja.slice(-900));
 await call('POST', `/api/hermes/orders/${nov[0].id}/simulate-reply`, sup, { text: 'Hola, quiero saber de mi paquete' });
 hoja = contenido((await dl('ball=novedad&format=xlsx')).bytes);
 check('si escribió sin decidir, pide revisar el mensaje y lo muestra', hoja.includes('Escribió, revisar el mensaje') && hoja.includes('Hola, quiero saber de mi paquete'), hoja.slice(-900));
