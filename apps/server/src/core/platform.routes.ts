@@ -8,6 +8,7 @@ import { audit, auditBy, badRequest, forbidden, guard, guardPlatform, notFound, 
 import type { Ctx } from './http.ts';
 import { hashPassword, tempPassword } from './security.ts';
 import { adminReady, costByWorkspace, createWorkspace, hintOf, looksLikeKey, testKey } from './ai-keys.ts';
+import { balanceOf, forgetBalance } from './ai-balance.ts';
 import { checkSignedToken, encryptSecret, signedToken } from './secrets.ts';
 
 const idParam = z.object({ id: z.uuid() });
@@ -98,6 +99,7 @@ export function platformRoutes(app: FastifyInstance): void {
       measuredSpend(day),
       measuredSpend(month),
     ]);
+    const balances = new Map(await Promise.all(companies.rows.map(async (c) => [c.id as string, await balanceOf(c.id)] as const)));
     let anthropic: Map<string, number> | null = null;
     let anthropicError = '';
     if (adminReady()) {
@@ -109,6 +111,7 @@ export function platformRoutes(app: FastifyInstance): void {
       anthropicError,
       companies: companies.rows.map((c) => ({
         ...c,
+        balance: balances.get(c.id) ?? null,
         measuredTodayUsd: Math.round((today.get(c.id) ?? 0) * 100) / 100,
         measuredMonthUsd: Math.round((thisMonth.get(c.id) ?? 0) * 100) / 100,
         anthropicMonthUsd: anthropic && c.workspaceId ? Math.round((anthropic.get(c.workspaceId) ?? 0) * 100) / 100 : null,
@@ -140,6 +143,41 @@ export function platformRoutes(app: FastifyInstance): void {
     await db.query(`UPDATE core_ai_keys SET api_key = '', key_hint = '', status = '', updated_at = now() WHERE company_id = $1`, [id]);
     await platformAudit(req.ctx, id, 'ia.llave_quitada', `Se quitó la llave de IA propia de ${company.name}: vuelve a usar la llave general de OLYMPO.`);
     return { ok: true };
+  });
+
+  // ---------- Recargas de saldo de IA: con ellas se calcula cuánto le queda a cada empresa ----------
+  app.get('/api/platform/companies/:id/ai-topups', guardPlatform(), async (req) => {
+    const { id } = parse(idParam, req.params);
+    await getCompany(id);
+    const { rows } = await db.query(
+      `SELECT id, amount_usd::float AS "amountUsd", to_char(paid_on, 'YYYY-MM-DD') AS "paidOn", note, created_by AS "createdBy" FROM core_ai_topups WHERE company_id = $1 ORDER BY paid_on DESC, created_at DESC`, [id]);
+    return { topups: rows };
+  });
+
+  app.post('/api/platform/companies/:id/ai-topups', guardPlatform(), async (req) => {
+    const { id } = parse(idParam, req.params);
+    const body = parse(z.object({
+      amountUsd: z.number().min(-10000).max(10000).refine((n) => Math.abs(n) >= 0.01, 'escribe un valor distinto de cero'),
+      paidOn: z.iso.date(),
+      note: z.string().trim().max(200).default(''),
+    }), req.body);
+    const company = await getCompany(id);
+    // Un día de margen por la zona horaria.
+    if (new Date(`${body.paidOn}T00:00:00Z`).getTime() > Date.now() + 86_400_000) throw badRequest('La fecha de la recarga no puede ser futura.');
+    await db.query(`INSERT INTO core_ai_topups (company_id, amount_usd, paid_on, note, created_by) VALUES ($1, $2, $3::date, $4, $5)`, [id, body.amountUsd, body.paidOn, body.note, req.ctx.name]);
+    forgetBalance(id);
+    await platformAudit(req.ctx, id, 'ia.recarga', `Se anotó ${body.amountUsd < 0 ? 'un ajuste' : 'una recarga'} de saldo de IA de US$${body.amountUsd.toFixed(2)} para ${company.name} (${body.paidOn}).`);
+    return { ok: true, balance: await balanceOf(id) };
+  });
+
+  app.delete('/api/platform/companies/:id/ai-topups/:topupId', guardPlatform(), async (req) => {
+    const { id, topupId } = parse(z.object({ id: z.uuid(), topupId: z.uuid() }), req.params);
+    const company = await getCompany(id);
+    const gone = (await db.query<{ amount: string; paid_on: string }>(`DELETE FROM core_ai_topups WHERE id = $1 AND company_id = $2 RETURNING amount_usd::text AS amount, to_char(paid_on, 'YYYY-MM-DD') AS paid_on`, [topupId, id])).rows[0];
+    if (!gone) throw notFound('Esa recarga ya no existe.');
+    forgetBalance(id);
+    await platformAudit(req.ctx, id, 'ia.recarga_borrada', `Se borró la recarga de saldo de IA de US$${gone.amount} de ${company.name} (${gone.paid_on}).`);
+    return { ok: true, balance: await balanceOf(id) };
   });
 
   /** Crea el espacio de Anthropic de la empresa en la cuenta de OLYMPO (para separar y ver su gasto). */

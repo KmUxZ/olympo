@@ -1,6 +1,8 @@
 // Athena · salud: cuánto ha gastado hoy la IA frente al límite, y qué líneas dejaron de leerse.
 import { db } from '../db/db.ts';
 import { startOfLocalDay } from '../core/time.ts';
+import { balanceAlert, balanceOf } from '../core/ai-balance.ts';
+import type { AiBalance } from '../core/ai-balance.ts';
 
 /** Precio por millón de tokens (USD): entrada, salida y lectura de caché. Escribir la caché cuesta 1,25 veces la entrada. */
 const PRICES: Record<string, { input: number; output: number; cache: number }> = {
@@ -60,6 +62,8 @@ export interface Health {
   spendTodayUsd: number;
   budgetUsd: number;
   overBudget: boolean;
+  /** Saldo de IA de la empresa (lo recargado menos lo gastado); nulo si no se le han anotado recargas. */
+  balance: AiBalance | null;
   lines: { id: string; name: string; problem: string }[];
   warnings: string[];
   /** Los mismos avisos con una clave fija cada uno, para saber cuáles ya se enviaron. */
@@ -149,10 +153,20 @@ export async function healthOf(companyId: string): Promise<Health> {
     warnings.push(text);
     alerts.push({ key: 'meta:vence', text });
   }
+  const balance = await balanceOf(companyId);
+  const low = balanceAlert(balance);
+  if (low) { warnings.unshift(low.text); alerts.unshift(low); }
+  // La llave propia que Anthropic rechaza por falta de créditos: el chatbot de esta empresa ya no responde.
+  const key = (await db.query<{ status: string }>(`SELECT status FROM core_ai_keys WHERE company_id = $1 AND api_key <> '' AND status LIKE '%sin créditos%'`, [companyId])).rows[0];
+  if (key) {
+    const text = `${key.status} Athena no está respondiendo y pasa los chats a una persona: hay que recargar esa cuenta.`;
+    warnings.unshift(text);
+    alerts.unshift({ key: 'saldo:llave', text });
+  }
   const money = (n: number) => `US$${n.toFixed(2)}`;
   const before = warnings.length;
   if (spend.overBudget) warnings.unshift(`Se alcanzó el límite de gasto de la IA de hoy (${money(spend.spendTodayUsd)} de ${money(spend.budgetUsd)}): Athena dejó de responder y pasa los chats a una persona hasta mañana. Puedes subir el límite en Ajustes de Athena → Ventas y pedidos.`);
   else if (spend.budgetUsd > 0 && spend.spendTodayUsd >= spend.budgetUsd * 0.8) warnings.unshift(`La IA va en ${money(spend.spendTodayUsd)} de los ${money(spend.budgetUsd)} del límite de hoy. Al llegar al límite Athena deja de responder.`);
   if (warnings.length > before) alerts.unshift({ key: spend.overBudget ? 'gasto:limite' : 'gasto:80', text: warnings[0] });
-  return { ...spend, lines, warnings, alerts };
+  return { ...spend, balance, lines, warnings, alerts };
 }

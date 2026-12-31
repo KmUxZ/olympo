@@ -3,6 +3,8 @@ import { useAuth } from '../auth';
 import { api, useApi, useNow } from '../lib/api';
 import { ago, fmtDate, fmtDateTime } from '../lib/format';
 import { Badge, Empty, ErrorNote, Field, FormModal, Freshness, Loading, Modal, PageHero } from '../components/ui';
+import { balanceText, balanceTone } from './athena/settings/types';
+import type { AiBalance } from './athena/settings/types';
 import { PRODUCT_INFO } from '../components/brand';
 
 /** Casillas de los productos que la empresa tiene contratados. */
@@ -258,7 +260,7 @@ function ManageModal({ company, onClose, onSaved, onResetAdmin }: { company: Com
 
 interface AiKeyRow {
   id: string; name: string; products: string[]; keyHint: string | null; workspaceId: string | null; workspaceName: string | null;
-  status: string | null; checkedAt: string | null; measuredTodayUsd: number; measuredMonthUsd: number; anthropicMonthUsd: number | null;
+  status: string | null; checkedAt: string | null; measuredTodayUsd: number; measuredMonthUsd: number; anthropicMonthUsd: number | null; balance: AiBalance | null;
 }
 const usd = (n: number | null) => (n === null ? '—' : `US$ ${n.toLocaleString('es-CO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
 
@@ -266,6 +268,7 @@ const usd = (n: number | null) => (n === null ? '—' : `US$ ${n.toLocaleString(
 function AiKeysCard() {
   const list = useApi<{ adminReady: boolean; generalKey: boolean; anthropicError: string; companies: AiKeyRow[] }>('/api/platform/ai-keys', 120_000);
   const [editing, setEditing] = useState<AiKeyRow | null>(null);
+  const [topping, setTopping] = useState<AiKeyRow | null>(null);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   async function run(id: string, fn: () => Promise<unknown>) {
@@ -288,7 +291,7 @@ function AiKeysCard() {
       {!list.data ? (list.error ? <ErrorNote error={list.error} /> : <Loading />) : rows.length ? (
         <div className="table-wrap">
           <table>
-            <thead><tr><th>Empresa</th><th>Llave</th><th>Espacio en Anthropic</th><th>Gasto hoy</th><th>Gasto del mes</th><th></th></tr></thead>
+            <thead><tr><th>Empresa</th><th>Llave</th><th>Espacio en Anthropic</th><th>Gasto hoy</th><th>Gasto del mes</th><th>Saldo</th><th></th></tr></thead>
             <tbody>
               {rows.map((c) => {
                 const bad = Boolean(c.keyHint) && c.status && c.status !== 'ok';
@@ -310,6 +313,10 @@ function AiKeysCard() {
                       {c.anthropicMonthUsd !== null && <span className="sub">{usd(c.anthropicMonthUsd)} según Anthropic</span>}
                     </td>
                     <td className="nowrap">
+                      {c.balance ? <>{usd(c.balance.leftUsd)}<span className="sub"><Badge tone={balanceTone(c.balance)}>{balanceText(c.balance)}</Badge></span></> : <span className="muted">Sin recargas anotadas</span>}
+                      <span className="sub"><button className="btn sm" onClick={() => setTopping(c)}>Recargas</button></span>
+                    </td>
+                    <td className="nowrap">
                       <button className="btn sm primary" onClick={() => setEditing(c)}>{c.keyHint ? 'Cambiar llave' : 'Poner llave'}</button>{' '}
                       {c.keyHint && <button className="btn sm" disabled={busy === c.id} onClick={() => { if (confirm(`¿Quitar la llave propia de ${c.name}? Su chatbot volverá a gastar con la llave general.`)) void run(c.id, () => api('DELETE', `/api/platform/companies/${c.id}/ai-key`)); }}>Quitar</button>}
                     </td>
@@ -320,8 +327,46 @@ function AiKeysCard() {
           </table>
         </div>
       ) : <Empty>No hay empresas.</Empty>}
+      {topping && <TopupsModal company={topping} onClose={() => setTopping(null)} onChanged={() => list.reload()} />}
       {editing && <AiKeyModal company={editing} onClose={() => setEditing(null)} onSaved={async () => { setEditing(null); await list.reload(); }} />}
     </div>
+  );
+}
+
+/** Recargas de saldo de una empresa: con ellas se calcula cuánto le queda. */
+function TopupsModal({ company, onClose, onChanged }: { company: AiKeyRow; onClose: () => void; onChanged: () => Promise<void> }) {
+  const path = `/api/platform/companies/${company.id}/ai-topups`;
+  const list = useApi<{ topups: { id: string; amountUsd: number; paidOn: string; note: string }[] }>(path);
+  const [amount, setAmount] = useState('');
+  const [paidOn, setPaidOn] = useState(() => new Date().toLocaleDateString('en-CA'));
+  const [note, setNote] = useState('');
+  const [error, setError] = useState('');
+  async function save() {
+    await api('POST', path, { amountUsd: Number(amount), paidOn, note });
+    await onChanged();
+    onClose();
+  }
+  async function remove(id: string) {
+    if (!confirm('¿Borrar esta recarga? El saldo se vuelve a calcular sin ella.')) return;
+    setError('');
+    try { await api('DELETE', `${path}/${id}`); await Promise.all([list.reload(), onChanged()]); } catch (e) { setError((e as Error).message); }
+  }
+  return (
+    <FormModal title={`Recargas de IA · ${company.name}`} submitLabel="Anotar recarga" onClose={onClose} onSubmit={save}>
+      <p className="small muted">El saldo es lo recargado menos lo que gastó su chatbot desde el día de la primera recarga. La empresa lo ve en Athena → Ajustes, y se avisa cuando alcance para 3 días o menos. Aquí solo se anota: la recarga se hace en Anthropic.</p>
+      <div className="row" style={{ alignItems: 'flex-start' }}>
+        <Field label="Valor en dólares" hint="Negativo para corregir."><input required type="number" step="0.01" min={-10000} max={10000} value={amount} onChange={(e) => setAmount(e.target.value)} /></Field>
+        <Field label="Fecha"><input required type="date" value={paidOn} onChange={(e) => setPaidOn(e.target.value)} /></Field>
+      </div>
+      <Field label="Nota (opcional)"><input maxLength={200} value={note} onChange={(e) => setNote(e.target.value)} /></Field>
+      {error && <ErrorNote error={error} />}
+      {!list.data ? (list.error ? <ErrorNote error={list.error} /> : <Loading />) : list.data.topups.map((t) => (
+        <div className="row" key={t.id}>
+          <div className="grow"><strong>{usd(t.amountUsd)}</strong><div className="small muted">{fmtDate(`${t.paidOn}T12:00:00`)}{t.note && ` · ${t.note}`}</div></div>
+          <button type="button" className="btn sm" onClick={() => void remove(t.id)}>Borrar</button>
+        </div>
+      ))}
+    </FormModal>
   );
 }
 
