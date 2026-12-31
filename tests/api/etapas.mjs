@@ -1,6 +1,7 @@
 // Hermes · en Chats se puede filtrar por la etapa de la guía que informa Hoko (activa, tránsito, bodega, reparto, finalizada…).
 // Uso: node etapas.mjs <credenciales>
 import { readFileSync } from 'node:fs';
+import { inflateRawSync } from 'node:zlib';
 const BASE = 'http://127.0.0.1:4100';
 const pass = /cuentas\): (\S+)/.exec(readFileSync(process.argv[2], 'utf8'))[1];
 let f = 0; const check = (n, c, x = '') => { console.log(`${c ? 'OK  ' : 'FAIL'} ${n} ${c ? '' : JSON.stringify(x).slice(0, 600)}`); if (!c) f++; };
@@ -72,6 +73,17 @@ const conNovedad = (await chats()).carriers.map((c) => c.value);
 const porTransportadora = [];
 for (const c of conNovedad) porTransportadora.push([c, (await dl(`ball=novedad&carrier=${encodeURIComponent(c)}&format=xlsx`)).count, (await chats(`?ball=novedad&carrier=${encodeURIComponent(c)}`)).chats.length]);
 check('con una transportadora escogida, el Excel de novedades trae solo las de esa', porTransportadora.length > 0 && porTransportadora.every(([, n, seen]) => n === seen) && porTransportadora.reduce((n, [, k]) => n + k, 0) === nov.length, porTransportadora);
+// Las columnas para gestionar: qué respondió el cliente y dónde va la guía.
+const contenido = (zip) => { let t = ''; for (let p = 0; zip.readUInt32LE(p) === 0x04034b50;) { const size = zip.readUInt32LE(p + 18), start = p + 30 + zip.readUInt16LE(p + 26) + zip.readUInt16LE(p + 28); t += inflateRawSync(zip.subarray(start, start + size)).toString('utf8'); p = start + size; } return t; };
+let hoja = contenido((await dl('ball=novedad&format=xlsx')).bytes);
+check('el Excel de novedades trae las columnas de gestión y dice quién no ha respondido', ['Respuesta del cliente', 'Último mensaje del cliente', 'Fecha de ese mensaje', 'Estado actual en la transportadora', 'En ese estado desde', 'No ha respondido'].every((h) => hoja.includes(h)), hoja.slice(-900));
+await call('POST', `/api/hermes/orders/${nov[0].id}/simulate-reply`, sup, { text: 'Hola, quiero saber de mi paquete' });
+hoja = contenido((await dl('ball=novedad&format=xlsx')).bytes);
+check('si escribió sin decidir, pide revisar el mensaje y lo muestra', hoja.includes('Escribió, revisar el mensaje') && hoja.includes('Hola, quiero saber de mi paquete'), hoja.slice(-900));
+await call('POST', `/api/hermes/orders/${nov[0].id}/simulate-reply`, sup, { payload: 'REPROGRAMAR' });
+hoja = contenido((await dl('ball=novedad&format=xlsx')).bytes);
+check('si pidió reprogramar, el Excel lo dice', hoja.includes('Pide reprogramar la entrega') && !hoja.includes('No ha respondido'), hoja.slice(-900));
+check('las otras descargas no traen esas columnas', !contenido((await dl('format=xlsx')).bytes).includes('Respuesta del cliente'));
 x = await dl('ball=novedad&carrier=OTRA&format=xlsx');
 check('y si esa transportadora no tiene novedades baja vacío, con su nombre en el archivo', x.count === 0 && /pedidos-novedad-logistica-otra-/.test(x.name), [x.count, x.name]);
 x = await dl('format=xlsx');
