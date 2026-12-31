@@ -77,6 +77,7 @@ export const SUITES = [
   { name: 'retoma-no', kind: 'directo', file: 'retoma-no.ts', what: 'Retomas: si el cliente dijo que no, no se le insiste' },
   { name: 'meta-anuncios', kind: 'directo', file: 'meta-anuncios.ts', what: 'Anuncios de Meta: enlace corto, cruce con el anuncio y respuesta de la IA' },
   { name: 'conexion-mcp', kind: 'api', file: 'mcp.mjs', what: 'Conexión con Claude y Codex: claves, permisos por empresa y que no salgan datos de clientes', platform: true, prep: [{ file: 'mcp-prep.ts' }] },
+  { name: 'hoja-solicitud', kind: 'directo', file: 'hoja-solicitud.ts', what: 'Hoja de novedades de LogiGho: llena solo la solicitud vacía de filas nuevas y nunca pone una devolución' },
   { name: 'mcp-privacidad', kind: 'directo', file: 'mcp-privacidad.ts', what: 'Conexión con Claude y Codex: motivos por categoría y filtro de datos personales' },
   { name: 'catalogo', kind: 'api', file: 'products.mjs', what: 'Productos contratados por empresa', platform: true },
   { name: 'ciudades', kind: 'directo', file: 'ciudades.ts', what: 'Ciudad del cliente → opción exacta del Excel de ventas' },

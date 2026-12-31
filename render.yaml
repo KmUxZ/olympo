@@ -50,3 +50,13 @@ services:
         sync: false
       - key: REPORTE_NOMBRE_2
         sync: false
+      # Llena «SOLICITUD» en la hoja de novedades de LogiGho. Si falta alguna, queda apagado. GOOGLE_CUENTA_SERVICIO: el JSON
+      # completo de la cuenta. HOJA_NOVEDADES_EMPRESA: el nombre exacto de la empresa. HOJA_NOVEDADES_MODO: «prueba» o «activo».
+      - key: GOOGLE_CUENTA_SERVICIO
+        sync: false
+      - key: HOJA_NOVEDADES_ID
+        sync: false
+      - key: HOJA_NOVEDADES_EMPRESA
+        sync: false
+      - key: HOJA_NOVEDADES_MODO
+        sync: false
