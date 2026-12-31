@@ -229,7 +229,7 @@ function ManageModal({ company, onClose, onSaved, onResetAdmin }: { company: Com
       <fieldset className="stack" style={{ border: '1px solid var(--color-border)', borderRadius: 'var(--radius-sm)', padding: 'var(--space-3)' }}>
         <legend className="small muted">Conexión con Claude y Codex</legend>
         <div className="checks">
-          <label><input type="checkbox" checked={mcp} onChange={(e) => setMcp(e.target.checked)} /> Puede conectar su asistente (solo lectura)</label>
+          <label><input type="checkbox" checked={mcp} onChange={(e) => setMcp(e.target.checked)} /> Puede conectar su asistente (no cambia pedidos)</label>
         </div>
         <span className="small muted">Su administrador podrá crear claves en Configuración. Si lo apagas, las que tenga dejan de servir al instante.</span>
       </fieldset>

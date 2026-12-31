@@ -23,6 +23,19 @@ is('celular escrito de varias formas', scrub(['3001234567', '+57 300 123 4567', 
 is('correo', scrub('escribe a ana@correo.com hoy'), 'escribe a … hoy');
 is('códigos, fechas y cantidades se conservan', scrub({ a: 'H-000123', b: 'H-123456789', c: '2026-12-30', n: 12345678, x: null, t: true }), { a: 'H-000123', b: 'H-123456789', c: '2026-12-30', n: 12345678, x: null, t: true });
 
+// Novedad gestionada: cuándo deja de salir y cuándo vuelve.
+const { handledState } = await import('../../apps/server/src/hermes/novelty.ts');
+const now = Date.UTC(2026, 11, 31, 15), ago = (h: number) => new Date(now - h * 3_600_000);
+const nov = (o: object) => handledState({ novelty_handled_at: ago(10), incident_at: ago(48), guide_platform: 'Intento de entrega', guide_platform_at: ago(48), operator_state: '', ...o }, now);
+is('novedad sin gestionar', nov({ novelty_handled_at: null }), '');
+is('gestionada y sin cambios: no sale', nov({}), 'si');
+is('gestionada y la transportadora reporta otra novedad: vuelve', nov({ incident_at: ago(2) }), 'volvio');
+is('gestionada y vuelve a fallar la entrega: vuelve', nov({ guide_platform_at: ago(2) }), 'volvio');
+is('gestionada y la guía avanzó: no sale', nov({ guide_platform: 'Reparto', guide_platform_at: ago(2) }), 'si');
+is('gestionada hace más de 3 días y sigue igual: vuelve', nov({ novelty_handled_at: ago(80), incident_at: ago(100), guide_platform_at: ago(100) }), 'volvio');
+is('gestionada hace más de 3 días pero ya avanzó: no sale', nov({ novelty_handled_at: ago(80), incident_at: ago(100), guide_platform: 'Centro acopio', guide_platform_at: ago(20) }), 'si');
+is('en Hoko también vuelve a los 3 días', nov({ novelty_handled_at: ago(80), incident_at: ago(100), guide_platform: '', guide_platform_at: null, operator_state: '6' }), 'volvio');
+
 const { mcpOn } = await import('../../apps/server/src/mcp/keys.ts');
 is('encendida si no se dice nada', mcpOn(), true);
 process.env.OLYMPO_MCP = 'off';

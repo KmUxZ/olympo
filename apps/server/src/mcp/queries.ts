@@ -19,6 +19,8 @@ export interface McpTool {
   title: string;
   description: string;
   input: z.ZodObject;
+  /** Anota algo en Hermes: el asistente le pide permiso a la persona antes de usarla. */
+  writes?: true;
   run: (a: McpAccess, args: any) => Promise<Record<string, unknown>>;
 }
 

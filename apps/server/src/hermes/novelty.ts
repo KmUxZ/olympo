@@ -27,5 +27,20 @@ export const guideNow = (o: { guide_platform: string; operator_state: string; st
 /** Desde cuándo está así. Hoko no lo guarda: ahí se usa la fecha de la novedad. */
 export const guideSince = (o: { guide_platform: string; guide_platform_at: Date | null; incident_at: Date | null }): Date | null => (o.guide_platform ? o.guide_platform_at : o.incident_at);
 
+/** Días que una novedad gestionada queda fuera de la lista si la guía sigue en novedad sin moverse. */
+const HANDLED_DAYS = 3;
+/**
+ * ¿Ya se gestionó? «si» = no hay que volver a mirarla. «volvio» = se gestionó, pero la transportadora reportó algo nuevo,
+ * o pasaron los días y sigue en novedad: hay que insistir.
+ */
+export function handledState(o: { novelty_handled_at: Date | null; incident_at: Date | null; guide_platform: string; guide_platform_at: Date | null; operator_state: string }, now = Date.now()): '' | 'si' | 'volvio' {
+  if (!o.novelty_handled_at) return '';
+  const at = new Date(o.novelty_handled_at).getTime();
+  const after = (d: Date | null) => Boolean(d) && new Date(d!).getTime() > at;
+  if (after(o.incident_at)) return 'volvio';
+  const stillNovelty = o.guide_platform ? /novedad|intento de entrega|telemercadeo/i.test(o.guide_platform) : o.operator_state === '6';
+  return stillNovelty && (after(o.guide_platform ? o.guide_platform_at : null) || now - at > HANDLED_DAYS * 86_400_000) ? 'volvio' : 'si';
+}
+
 /** El último mensaje en una sola línea, recortado. */
 export const oneLine = (text: string | null): string => (text ?? '').replace(/\s+/g, ' ').trim().slice(0, 300);

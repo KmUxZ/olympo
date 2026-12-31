@@ -50,7 +50,7 @@ export function McpAccess() {
         <ErrorNote error={error ?? data.error} />
         <p className="small muted">
           Tu asistente puede consultar pedidos y ventas de tu empresa. Solo lee: no puede crear, cambiar ni cancelar nada. No ve nombres,
-          celulares, direcciones ni chats de tus clientes, salvo que crees una clave de novedades.
+          celulares, direcciones ni chats de tus clientes, salvo que crees una clave de novedades, que además puede anotar cuáles ya se gestionaron.
         </p>
         <p className="small muted">Puede consultar: {d.tools.map((t) => t.title).join(' · ')}.</p>
         <div><span className="small muted">Dirección de conexión</span><Line text={url} /></div>
@@ -93,7 +93,7 @@ function CreateModal({ novelties, days, onClose, onMade }: { novelties: boolean;
     <FormModal title="Crear clave" submitLabel="Crear clave" onClose={onClose} onSubmit={async () => onMade((await api('POST', '/api/settings/mcp/keys', { name, days: length, scope })).key)}>
       <Field label="Nombre" hint="Para reconocerla después."><input required minLength={2} maxLength={60} value={name} onChange={(e) => setName(e.target.value)} placeholder="Ej.: Claude de Javier" /></Field>
       {novelties && (
-        <Field label="Qué puede ver" hint={scope === 'novedades' ? 'Ve nombre, celular, dirección y mensajes de los clientes con novedad, y de cualquier pedido que se busque por su guía o celular. No ve nada más. Dásela solo a quien gestiona las novedades.' : 'No ve datos de clientes.'}>
+        <Field label="Qué puede ver" hint={scope === 'novedades' ? 'Ve nombre, celular, dirección y mensajes de los clientes con novedad, y de cualquier pedido que se busque por su guía o celular. No ve nada más, y solo puede anotar qué novedades ya se gestionaron. Dásela solo a quien gestiona las novedades.' : 'No ve datos de clientes.'}>
           <select value={scope} onChange={(e) => setScope(e.target.value as Scope)}><option value="general">Cantidades y motivos</option><option value="novedades">Solo novedades, con datos del cliente</option></select>
         </Field>
       )}

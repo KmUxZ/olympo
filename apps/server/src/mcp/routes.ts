@@ -52,7 +52,7 @@ function buildServer(a: McpAccess, log: FastifyBaseLogger): McpServer {
     if (!a.products.includes(t.product)) continue; // solo lo que la empresa tiene contratado
     server.registerTool(
       t.name,
-      { title: t.title, description: t.description, inputSchema: t.input, annotations: { title: t.title, readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } },
+      { title: t.title, description: t.description, inputSchema: t.input, annotations: { title: t.title, readOnlyHint: !t.writes, destructiveHint: false, idempotentHint: true, openWorldHint: false } },
       async (args: unknown) => {
         const fail = (text: string) => ({ content: [{ type: 'text' as const, text }], isError: true });
         const busy = running.get(a.keyId) ?? 0;

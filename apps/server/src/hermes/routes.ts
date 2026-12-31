@@ -4,7 +4,7 @@
 import { localParts, localToUtc } from '../core/time.ts';
 import { buildXlsx } from '../core/xlsx.ts';
 import type { Cell } from '../core/xlsx.ts';
-import { ANSWER_LABEL, answerOf, guideNow, guideSince, NOVELTY_JOINS, NOVELTY_SQL, oneLine, ORDER_LABEL } from './novelty.ts';
+import { ANSWER_LABEL, answerOf, guideNow, guideSince, handledState, NOVELTY_JOINS, NOVELTY_SQL, oneLine, ORDER_LABEL } from './novelty.ts';
 import { hokoStateLabel } from './hoko.ts';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -1017,9 +1017,10 @@ export function hermesRoutes(app: FastifyInstance): void {
         code: string; customer_name: string; phone: string; address: string; city: string; carrier: string; tracking_number: string; operator_ref: string; operator_state: string;
         status: string; items: { name?: string; qty?: number }[]; total: number; created_at: Date; confirmed_at: Date | null; incident: string | null;
         review_tag: string; review_note: string; review_by: string; guide_platform: string; guide_platform_at: Date | null;
+        novelty_handled_at: Date | null; novelty_solution: string;
         choice: string | null; incident_at: Date | null; said: string | null; said_at: Date | null;
       }>(
-        `SELECT o.code, o.customer_name, o.phone, o.address, o.city, o.carrier, o.tracking_number, o.operator_ref, o.operator_state, o.status, o.items, o.total, o.created_at, o.confirmed_at, o.review_tag, o.review_note, o.review_by, o.guide_platform, o.guide_platform_at,
+        `SELECT o.code, o.customer_name, o.phone, o.address, o.city, o.carrier, o.tracking_number, o.operator_ref, o.operator_state, o.status, o.items, o.total, o.created_at, o.confirmed_at, o.review_tag, o.review_note, o.review_by, o.guide_platform, o.guide_platform_at, o.novelty_handled_at, o.novelty_solution,
                 nullif(n.incident, '') AS incident, n.choice, n.incident_at, d.said, d.said_at
            FROM hermes_orders o
            ${NOVELTY_JOINS}
@@ -1035,7 +1036,7 @@ export function hermesRoutes(app: FastifyInstance): void {
       const quiet = !q.q && q.ball === 'quieta';
       // En «Descargar novedades»: qué respondió el cliente y dónde va la guía ahora, para no abrir los pedidos de a uno.
       const novelty = !q.q && (q.ball === 'novedad' || q.stage === 'novedad');
-      const sheet: Cell[][] = [['Número de guía', 'ID del pedido', 'Qué contiene', 'Cantidad', 'Nombre del comprador', 'Teléfono', 'Dirección', 'Ciudad', 'Transportadora', 'Estado de la guía', 'Fecha de creación', 'Fecha de confirmación', 'Total', ...(managing ? ['Qué se pide', 'Nota', 'Revisó'] : []), ...(quiet ? ['Días sin moverse', 'Sin moverse desde'] : []), ...(novelty ? ['Respuesta del cliente', 'Último mensaje del cliente', 'Fecha de ese mensaje', 'Estado actual en la transportadora', 'En ese estado desde'] : [])]];
+      const sheet: Cell[][] = [['Número de guía', 'ID del pedido', 'Qué contiene', 'Cantidad', 'Nombre del comprador', 'Teléfono', 'Dirección', 'Ciudad', 'Transportadora', 'Estado de la guía', 'Fecha de creación', 'Fecha de confirmación', 'Total', ...(managing ? ['Qué se pide', 'Nota', 'Revisó'] : []), ...(quiet ? ['Días sin moverse', 'Sin moverse desde'] : []), ...(novelty ? ['Respuesta del cliente', 'Último mensaje del cliente', 'Fecha de ese mensaje', 'Estado actual en la transportadora', 'En ese estado desde', 'Gestionada', 'Solución', 'Fecha de gestión'] : [])]];
       for (const o of list) {
         const items = Array.isArray(o.items) ? o.items : [];
         // Con una novedad, lo que dijo la transportadora es más útil que el estado genérico.
@@ -1051,7 +1052,7 @@ export function hermesRoutes(app: FastifyInstance): void {
           o.city, o.carrier.toUpperCase(), state, when(o.created_at), when(o.confirmed_at), Number(o.total) || 0,
           ...(managing ? [REVIEW_LABEL[o.review_tag] ?? '', o.review_note, o.review_by] : []),
           ...(quiet ? [o.guide_platform_at ? Math.floor((Date.now() - new Date(o.guide_platform_at).getTime()) / 86_400_000) : null, when(o.guide_platform_at)] : []),
-          ...(novelty ? [ANSWER_LABEL[answerOf(o)], oneLine(o.said), when(o.said_at), guideNow(o), when(guideSince(o))] : []),
+          ...(novelty ? [ANSWER_LABEL[answerOf(o)], oneLine(o.said), when(o.said_at), guideNow(o), when(guideSince(o)), { '': 'No', si: 'Sí', volvio: 'Sí, pero volvió a salir' }[handledState(o)], o.novelty_solution, when(o.novelty_handled_at)] : []),
         ]);
       }
       const NAME: Record<string, string> = { quieta: 'guias-quietas', novedad: 'novedad-logistica', devolucion: 'devolucion', rectificada: 'devoluciones-rectificadas', modificacion: 'para-modificacion', nuevo_intento: 'nuevo-intento', persona: 'te-toca', cliente: 'esperando-al-cliente', proceso: 'en-curso', cancelado: 'cancelados', cerrado: 'cerrados' };
