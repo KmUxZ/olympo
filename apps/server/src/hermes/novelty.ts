@@ -31,18 +31,21 @@ export const guideSince = (o: { guide_platform: string; guide_platform_at: Date 
 const needsAnswer = (o: { guide_platform: string; operator_state: string }): boolean =>
   o.guide_platform ? /novedad|intento de entrega|telemercadeo|bodega|acopio/i.test(o.guide_platform) : ['', '6', '8'].includes(o.operator_state);
 
+/** Las únicas solicitudes que existen en la hoja de novedades de la transportadora. Las dos últimas solo las pone una persona. */
+export type Request = 'VOLVER A OFRECER' | 'DEVOLVER AL REMITENTE' | 'CIERRE LOGÍSTICO' | 'PQR';
+
 /**
- * Qué se le pide a la transportadora, con las palabras que usa su hoja de novedades. Lo que no se puede saber por la
- * respuesta del cliente queda como «REVISAR»: devolver un pedido no se decide solo. Cierre logístico y PQR los pone una persona.
+ * Qué se le pide a la transportadora según lo que respondió el cliente. Si no se puede saber, la solicitud queda vacía y
+ * «pending» dice qué falta: devolver un pedido no se decide solo.
  */
-export function requestOf(o: { choice: string | null; incident: string | null; incident_at: Date | null; said_at: Date | null; guide_platform: string; operator_state: string }): string {
-  if (!needsAnswer(o)) return 'YA SE MOVIÓ';
+export function requestOf(o: { choice: string | null; incident: string | null; incident_at: Date | null; said_at: Date | null; guide_platform: string; operator_state: string }): { request: Request | ''; pending: string } {
+  if (!needsAnswer(o)) return { request: '', pending: 'Nada: la guía ya se movió' };
   const answer = answerOf(o);
-  if (answer === 'reprogramar' || answer === 'corrige_direccion') return 'VOLVER A OFRECER';
-  if (answer === 'rechaza') return 'DEVOLVER AL REMITENTE';
-  if (answer === 'escribio') return 'REVISAR: leer el mensaje';
+  if (answer === 'reprogramar' || answer === 'corrige_direccion') return { request: 'VOLVER A OFRECER', pending: '' };
+  if (answer === 'rechaza') return { request: 'DEVOLVER AL REMITENTE', pending: 'Confirmar con el cliente' };
+  if (answer === 'escribio') return { request: '', pending: 'Leer el mensaje del cliente' };
   // El cliente no ha dicho nada: se insiste, salvo que la transportadora diga que no lo quiere o que no puede llegar.
-  return /cancela|niega|rechaz|rehus|no desea|no lo quiere|cobertura|direcci[oó]n/i.test(o.incident ?? '') ? 'REVISAR: llamar al cliente' : 'VOLVER A OFRECER';
+  return /cancela|niega|rechaz|rehus|no desea|no lo quiere|cobertura|direcci[oó]n/i.test(o.incident ?? '') ? { request: '', pending: 'Llamar al cliente' } : { request: 'VOLVER A OFRECER', pending: '' };
 }
 
 /** Días que una novedad gestionada queda fuera de la lista si la guía sigue en novedad sin moverse. */

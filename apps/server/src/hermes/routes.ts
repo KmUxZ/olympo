@@ -1036,7 +1036,7 @@ export function hermesRoutes(app: FastifyInstance): void {
       const quiet = !q.q && q.ball === 'quieta';
       // En «Descargar novedades»: qué respondió el cliente y dónde va la guía ahora, para no abrir los pedidos de a uno.
       const novelty = !q.q && (q.ball === 'novedad' || q.stage === 'novedad');
-      const sheet: Cell[][] = [['Número de guía', 'ID del pedido', 'Qué contiene', 'Cantidad', 'Nombre del comprador', 'Teléfono', 'Dirección', 'Ciudad', 'Transportadora', 'Estado de la guía', 'Fecha de creación', 'Fecha de confirmación', 'Total', ...(managing ? ['Qué se pide', 'Nota', 'Revisó'] : []), ...(quiet ? ['Días sin moverse', 'Sin moverse desde'] : []), ...(novelty ? ['Respuesta del cliente', 'Último mensaje del cliente', 'Fecha de ese mensaje', 'Estado actual en la transportadora', 'En ese estado desde', 'Gestionada', 'Solución', 'Fecha de gestión', 'Solicitud'] : [])]];
+      const sheet: Cell[][] = [['Número de guía', 'ID del pedido', 'Qué contiene', 'Cantidad', 'Nombre del comprador', 'Teléfono', 'Dirección', 'Ciudad', 'Transportadora', 'Estado de la guía', 'Fecha de creación', 'Fecha de confirmación', 'Total', ...(managing ? ['Qué se pide', 'Nota', 'Revisó'] : []), ...(quiet ? ['Días sin moverse', 'Sin moverse desde'] : []), ...(novelty ? ['Respuesta del cliente', 'Último mensaje del cliente', 'Fecha de ese mensaje', 'Estado actual en la transportadora', 'En ese estado desde', 'Gestionada', 'Solución', 'Fecha de gestión', 'Solicitud', 'Falta por hacer'] : [])]];
       for (const o of list) {
         const items = Array.isArray(o.items) ? o.items : [];
         // Con una novedad, lo que dijo la transportadora es más útil que el estado genérico.
@@ -1052,7 +1052,7 @@ export function hermesRoutes(app: FastifyInstance): void {
           o.city, o.carrier.toUpperCase(), state, when(o.created_at), when(o.confirmed_at), Number(o.total) || 0,
           ...(managing ? [REVIEW_LABEL[o.review_tag] ?? '', o.review_note, o.review_by] : []),
           ...(quiet ? [o.guide_platform_at ? Math.floor((Date.now() - new Date(o.guide_platform_at).getTime()) / 86_400_000) : null, when(o.guide_platform_at)] : []),
-          ...(novelty ? [ANSWER_LABEL[answerOf(o)], oneLine(o.said), when(o.said_at), guideNow(o), when(guideSince(o)), { '': 'No', si: 'Sí', volvio: 'Sí, pero volvió a salir' }[handledState(o)], o.novelty_solution, when(o.novelty_handled_at), requestOf(o)] : []),
+          ...(novelty ? [ANSWER_LABEL[answerOf(o)], oneLine(o.said), when(o.said_at), guideNow(o), when(guideSince(o)), { '': 'No', si: 'Sí', volvio: 'Sí, pero volvió a salir' }[handledState(o)], o.novelty_solution, when(o.novelty_handled_at), requestOf(o).request, requestOf(o).pending] : []),
         ]);
       }
       const NAME: Record<string, string> = { quieta: 'guias-quietas', novedad: 'novedad-logistica', devolucion: 'devolucion', rectificada: 'devoluciones-rectificadas', modificacion: 'para-modificacion', nuevo_intento: 'nuevo-intento', persona: 'te-toca', cliente: 'esperando-al-cliente', proceso: 'en-curso', cancelado: 'cancelados', cerrado: 'cerrados' };

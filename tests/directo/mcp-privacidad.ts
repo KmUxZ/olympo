@@ -37,18 +37,18 @@ is('gestionada hace más de 3 días pero ya avanzó: no sale', nov({ novelty_han
 is('en Hoko también vuelve a los 3 días', nov({ novelty_handled_at: ago(80), incident_at: ago(100), guide_platform: '', guide_platform_at: null, operator_state: '6' }), 'volvio');
 
 // Solicitud para la transportadora según lo que respondió el cliente.
-const sol = (o: object) => requestOf({ choice: null, incident: 'Intento de entrega', incident_at: ago(48), said_at: null, guide_platform: 'Intento de entrega', operator_state: '', ...o });
+const sol = (o: object) => { const r = requestOf({ choice: null, incident: 'Intento de entrega', incident_at: ago(48), said_at: null, guide_platform: 'Intento de entrega', operator_state: '', ...o }); return r.request || `(vacía) ${r.pending}`; };
 is('pide reprogramar', sol({ choice: 'reprogramar' }), 'VOLVER A OFRECER');
 is('corrigió la dirección', sol({ choice: 'corrige_direccion' }), 'VOLVER A OFRECER');
 is('no lo quiere', sol({ choice: 'rechaza' }), 'DEVOLVER AL REMITENTE');
-is('escribió otra cosa', sol({ said_at: ago(2) }), 'REVISAR: leer el mensaje');
+is('escribió otra cosa', sol({ said_at: ago(2) }), '(vacía) Leer el mensaje del cliente');
 is('no ha respondido: se insiste', sol({}), 'VOLVER A OFRECER');
-is('no ha respondido y la transportadora dice que canceló: no se devuelve solo', sol({ incident: 'Cliente Cancela la compra' }), 'REVISAR: llamar al cliente');
-is('la guía ya avanzó', sol({ choice: 'rechaza', guide_platform: 'Devolución ratificada' }), 'YA SE MOVIÓ');
+is('no ha respondido y la transportadora dice que canceló: no se devuelve solo', sol({ incident: 'Cliente Cancela la compra' }), '(vacía) Llamar al cliente');
+is('la guía ya avanzó', sol({ choice: 'rechaza', guide_platform: 'Devolución ratificada' }), '(vacía) Nada: la guía ya se movió');
 is('en Hoko, todavía en novedad', sol({ choice: 'reprogramar', guide_platform: '', operator_state: '6' }), 'VOLVER A OFRECER');
 is('en Hoko, en bodega: sigue esperando solución', sol({ choice: 'rechaza', guide_platform: '', operator_state: '8' }), 'DEVOLVER AL REMITENTE');
 is('en centro de acopio: sigue esperando solución', sol({ choice: 'reprogramar', guide_platform: 'Centro acopio' }), 'VOLVER A OFRECER');
-is('en Hoko, ya en reparto', sol({ guide_platform: '', operator_state: '7' }), 'YA SE MOVIÓ');
+is('en Hoko, ya en reparto', sol({ guide_platform: '', operator_state: '7' }), '(vacía) Nada: la guía ya se movió');
 
 const { mcpOn } = await import('../../apps/server/src/mcp/keys.ts');
 is('encendida si no se dice nada', mcpOn(), true);
