@@ -781,6 +781,12 @@ async function ingestLive(s: ShadowRow, conv: engine.Conversation, dated: pancak
       await engine.addMessage(conv, 'sistema', 'Athena retoma esta conversación: está encendido que atienda también los chats que ya respondió el equipo.');
     }
   }
+  // Respuestas que quedaron como no enviadas y de las que no salió después una igual: si Pancake las muestra en el chat, sí llegaron.
+  const unsent = (await db.query<{ id: string; body: string; at: Date }>(
+    `SELECT m.id, m.body, m.created_at AS at FROM athena_messages m WHERE m.conversation_id = $1 AND m.role = 'athena' AND m.meta->>'sent' = 'false' AND m.created_at > now() - interval '2 days'
+        AND NOT EXISTS (SELECT 1 FROM athena_messages y WHERE y.conversation_id = $1 AND y.role = 'athena' AND y.body = m.body AND y.created_at > m.created_at)`,
+    [conv.id],
+  )).rows;
   let clock = 0;
   let lastRole = '';
   let lastCustomerAt: Date | null = null;
@@ -793,6 +799,8 @@ async function ingestLive(s: ShadowRow, conv: engine.Conversation, dated: pancak
     if (m.sender === 'equipo' && !m.human) {
       // Envío por la API o automatización: si es lo que escribió Athena (texto o fotos), ya está guardado.
       const mine = Boolean(m.text) && ownFlat.has(pancake.flatText(m.text));
+      const arrived = mine ? unsent.find((u) => pancake.flatText(u.body) === pancake.flatText(m.text) && m.at!.getTime() > new Date(u.at).getTime() - 120_000) : undefined;
+      if (arrived) await db.query(`UPDATE athena_messages SET meta = (meta - 'sendError' - 'retake') || '{"sent":true}'::jsonb WHERE id = $1`, [arrived.id]);
       if (!m.text || mine) { lastRole = 'athena'; athenaAfter ||= mine && lastCustomerAt !== null; continue; }
     }
     const body = m.text || (m.sender === 'cliente' && m.photos?.length ? '[Foto]' : m.audio ? '[Audio]' : m.hasAttachment ? '[Foto o archivo]' : '');
@@ -831,7 +839,9 @@ async function ingestLive(s: ShadowRow, conv: engine.Conversation, dated: pancak
   // Solo se responde si el cliente fue el último en escribir, hace poco, y el modo en vivo sigue encendido.
   if (quiet || !s.live_enabled || conv.status !== 'bot' || lastRole !== 'cliente' || !lastCustomerAt) return 0;
   // Un chat que se le pasó a Athena (a mano o en el barrido por turnos) se responde aunque el cliente lleve horas esperando.
-  if (Date.now() - lastCustomerAt.getTime() > (adopting ? SWEEP_LOOKBACK_MS : LIVE_BACKLOG_MS + 30 * 60_000)) return 0;
+  // Igual si Athena ya le había respondido y WhatsApp no dejó salir el mensaje: al devolverle el chat, se le contesta.
+  const waited = Date.now() - lastCustomerAt.getTime();
+  if (waited > SWEEP_LOOKBACK_MS || (waited > LIVE_BACKLOG_MS + 30 * 60_000 && !adopting && !(await engine.unsentReply(conv.id)))) return 0;
   // Si el cliente está escogiendo, se espera a que termine de mandar antes de responder.
   if (!adopting && (await holdFor(conv.id, lastCustomerAt))) return 0;
   // Hermes le está llevando un pedido a este cliente por esta línea (le escribió en estos días o tiene un pedido en curso):
@@ -951,14 +961,19 @@ async function sweepChat(s: ShadowRow, ch: pancake.Channel, externalId: string, 
   // Una persona del equipo le escribió y el cliente solo respondió «ok, gracias»: no está esperando nada. El barrido no se mete.
   const lastTeam = [...dated].reverse().find((m) => m.sender === 'equipo');
   if (lastTeam?.human && onlyAck(last.text ?? '')) return 'nada';
-  const conv = (await db.query<engine.Conversation & { reply_lock: Date | null; handoff_reason: string }>(`SELECT * FROM athena_conversations WHERE company_id = $1 AND external_id = $2`, [s.company_id, externalId])).rows[0];
+  const conv = (await db.query<engine.Conversation & { reply_lock: Date | null; handoff_reason: string; taken_by: string }>(`SELECT * FROM athena_conversations WHERE company_id = $1 AND external_id = $2`, [s.company_id, externalId])).rows[0];
   if (conv?.quiet_at) return 'nada';
   // Una persona lo cerró después del último mensaje del cliente: ya quedó atendido, el barrido no lo retoma ni lo reabre.
   if (conv?.status === 'cerrada' && (!conv.closed_at || new Date(conv.closed_at).getTime() >= last.at!.getTime())) return 'nada';
   // Athena ya lo está respondiendo ahora mismo.
   if (conv?.reply_lock && new Date(conv.reply_lock).getTime() > Date.now()) return 'nada';
   // Athena lo dejó para una persona por un motivo (pidió un asesor, un reclamo, un fallo): no lo retoma sola.
-  if (conv?.status === 'humano' && conv.handoff_reason) return 'persona';
+  // Salvo que lo único que pasó es que WhatsApp no dejó salir su respuesta (la suscripción de Pancake vencida, una caída): el cliente
+  // sigue esperando y nadie lo tomó, así que se le vuelve a responder. Hasta tres intentos por mensaje.
+  if (conv?.status === 'humano' && conv.handoff_reason) {
+    const unsent = conv.handoff_reason.startsWith(engine.SEND_FAILED) && !conv.taken_by ? await engine.unsentReply(conv.id) : null;
+    if (!unsent?.retake || unsent.tries >= 3) return 'persona';
+  }
   // Athena ya pasó este chat por una queja o una novedad de un pedido en estos días: aunque después lo hayan cerrado o
   // devuelto, lo que el cliente escriba ahora es de ese mismo caso. No lo retoma ni le repite que ya le confirman.
   if (conv && !conv.is_shadow && conv.status !== 'bot') {

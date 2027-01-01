@@ -748,7 +748,7 @@ function toolsFor(c: Conversation, hermes: boolean, canCreate: boolean, floor: n
       const names = [...new Set(rows.map((r) => r.name))];
       const name = names.find((n) => plainName(n) === wanted) ?? names.find((n) => wanted && (plainName(n).includes(wanted) || wanted.includes(plainName(n))));
       if (!name) return 'Ese producto no tiene fotos cargadas. No digas que las enviaste: descríbelo con lo que está escrito en el catálogo.';
-      const sent = (await db.query(`SELECT count(*)::int AS n FROM athena_messages WHERE conversation_id = $1 AND meta->>'product' = $2`, [c.id, name])).rows[0].n;
+      const sent = (await db.query(`SELECT count(*)::int AS n FROM athena_messages WHERE conversation_id = $1 AND meta->>'product' = $2 AND ${WENT_OUT}`, [c.id, name])).rows[0].n;
       // Se repiten solo si el cliente las vuelve a pedir, y como mucho dos veces más.
       if (sent && (!again || sent >= 3)) return `Ya le enviaste las fotos de ${name} en esta conversación. No las mandes otra vez${again ? '' : ', salvo que el cliente pida verlas de nuevo (repetir en true)'}.`;
       const images = rows.filter((r) => r.name === name && r.kind === 'foto').map((r) => r.id);
@@ -815,8 +815,9 @@ const FAREWELL = /(con gusto|cualquier cosa|lind[oa] d[ií]a|feliz d[ií]a|feliz
  * SQL: la fila `x` cierra un turno, o sea que Athena respondió o decidió callar. Las notas de un turno que falló (la IA no respondió,
  * se acabó el gasto del día, la línea sin productos) también guardan la hora del mensaje, pero ese cliente sigue esperando:
  * si alguien le devuelve el chat o el barrido lo retoma, se le responde. Se reconocen por el texto, así valen también las ya guardadas.
+ * Una respuesta que WhatsApp no dejó salir (meta.sent = false) tampoco lo cierra: el cliente nunca la recibió.
  */
-const CLOSED_TURN = `(x.meta ? 'turn' AND NOT (x.role = 'sistema' AND (x.body LIKE 'Athena no pudo preparar la respuesta%' OR x.body LIKE 'Athena no respondió%')))`;
+const CLOSED_TURN = `(x.meta ? 'turn' AND x.meta->>'sent' IS DISTINCT FROM 'false' AND NOT (x.role = 'sistema' AND (x.body LIKE 'Athena no pudo preparar la respuesta%' OR x.body LIKE 'Athena no respondió%')))`;
 
 /**
  * SQL: el mensaje del cliente `w` (su último) se quedó sin turno. Se cumple si nadie le respondió después y también si lo único
@@ -827,7 +828,7 @@ const CLOSED_TURN = `(x.meta ? 'turn' AND NOT (x.role = 'sistema' AND (x.body LI
 export const UNANSWERED = (conv: string, at: string) => `(
   NOT EXISTS (SELECT 1 FROM athena_messages x WHERE x.conversation_id = ${conv} AND ${CLOSED_TURN} AND (x.meta->>'turn')::timestamptz >= ${at} - interval '50 milliseconds')
   AND NOT EXISTS (SELECT 1 FROM athena_messages x WHERE x.conversation_id = ${conv} AND x.created_at > ${at}
-        AND (x.role = 'persona' OR (x.role = 'athena' AND NOT (x.meta ? 'turn' OR x.meta ? 'images' OR x.meta ? 'videos' OR x.meta ? 'followup')))))`;
+        AND (x.role = 'persona' OR (x.role = 'athena' AND x.meta->>'sent' IS DISTINCT FROM 'false' AND NOT (x.meta ? 'turn' OR x.meta ? 'images' OR x.meta ? 'videos' OR x.meta ? 'followup')))))`;
 
 /** La hora del último mensaje del cliente, si se quedó sin turno. null = ya está atendido. */
 export async function unansweredAt(conversationId: string): Promise<Date | null> {
@@ -836,6 +837,24 @@ export async function unansweredAt(conversationId: string): Promise<Date | null>
     [conversationId],
   );
   return rows[0] ? new Date(rows[0].at) : null;
+}
+
+/** SQL: el mensaje sí salió (o es de sombra o de prueba, que no se envían). Lo que no salió no cuenta como dicho: el cliente no lo vio. */
+const WENT_OUT = `meta->>'sent' IS DISTINCT FROM 'false'`;
+
+/**
+ * Lo último que escribió el cliente tiene una respuesta de Athena que no salió por WhatsApp, y nadie más le ha respondido.
+ * `tries` son los intentos fallidos y `retake` dice si el barrido la puede retomar (las que fallaron antes de existir la marca, no).
+ */
+export async function unsentReply(conversationId: string): Promise<{ tries: number; retake: boolean } | null> {
+  const at = await unansweredAt(conversationId);
+  if (!at) return null;
+  const r = (await db.query<{ tries: number; retake: boolean | null }>(
+    `SELECT count(*)::int AS tries, bool_or(meta ? 'retake') AS retake FROM athena_messages
+      WHERE conversation_id = $1 AND role = 'athena' AND meta->>'sent' = 'false' AND NOT (meta ? 'images' OR meta ? 'videos') AND created_at > $2::timestamptz - interval '50 milliseconds'`,
+    [conversationId, at],
+  )).rows[0];
+  return r.tries ? { tries: r.tries, retake: Boolean(r.retake) } : null;
 }
 
 const AUDIO = '[Audio]';
@@ -879,7 +898,7 @@ export function asSeen<T extends Seen>(rows: T[], until: number): { rows: T[]; c
 async function onlyThanksAgain(c: Conversation): Promise<boolean> {
   const recent = (await db.query<Seen & { body: string; photos: boolean }>(
     `SELECT role, body, created_at AS at, ${BLIND}, (meta ? 'photos' OR meta ? 'photoIds' OR meta ? 'images' OR meta ? 'videos') AS photos FROM athena_messages
-      WHERE conversation_id = $1 AND role <> 'sistema' AND created_at >= coalesce($2::timestamptz, '-infinity'::timestamptz) ORDER BY created_at DESC, id DESC LIMIT 12`,
+      WHERE conversation_id = $1 AND role <> 'sistema' AND ${WENT_OUT} AND created_at >= coalesce($2::timestamptz, '-infinity'::timestamptz) ORDER BY created_at DESC, id DESC LIMIT 12`,
     [c.id, c.live_from],
   )).rows;
   const rows = asSeen(recent.reverse(), await answeredUntil(c.id)).rows.reverse();
@@ -1061,7 +1080,7 @@ async function settleHandoff(c: Conversation, reply: string, wasBot: boolean, ha
 
 /** ¿Lo último que el cliente tiene de la tienda es el aviso de que ya le confirman, sin que nadie del equipo le haya escrito después? */
 async function waitingForPerson(c: Conversation): Promise<boolean> {
-  const last = (await db.query<{ role: string; body: string }>(`SELECT role, body FROM athena_messages WHERE conversation_id = $1 AND role IN ('athena', 'persona') AND created_at > now() - interval '3 days' ORDER BY created_at DESC, id DESC LIMIT 1`, [c.id])).rows[0];
+  const last = (await db.query<{ role: string; body: string }>(`SELECT role, body FROM athena_messages WHERE conversation_id = $1 AND role IN ('athena', 'persona') AND ${WENT_OUT} AND created_at > now() - interval '3 days' ORDER BY created_at DESC, id DESC LIMIT 1`, [c.id])).rows[0];
   return last?.role === 'athena' && promisesAnswer(last.body);
 }
 
@@ -1138,7 +1157,7 @@ export function liveReply(companyId: string, conversationId: string, at: Date): 
         return false;
       }
       const tools = toolsFor(c, hermes, k.canCreateOrders, priceFloor(k.products), form, k.categories, k.shippingCost, k.assistantName, k.shippingCostBogota ?? null, saleRules(k));
-      const said = (await db.query<Seen & Turn>(`SELECT role, body, meta->'photos' AS photos, created_at AS at, ${BLIND} FROM athena_messages WHERE conversation_id = $1 AND role <> 'sistema' AND created_at >= coalesce($2::timestamptz, '-infinity'::timestamptz) ORDER BY created_at, id`, [c.id, c.live_from])).rows;
+      const said = (await db.query<Seen & Turn>(`SELECT role, body, meta->'photos' AS photos, created_at AS at, ${BLIND} FROM athena_messages WHERE conversation_id = $1 AND role <> 'sistema' AND ${WENT_OUT} AND created_at >= coalesce($2::timestamptz, '-infinity'::timestamptz) ORDER BY created_at, id`, [c.id, c.live_from])).rows;
       const { rows: history, crossed } = asSeen(said, await answeredUntil(c.id));
       // Si el cliente lleva un rato esperando (el barrido por turnos, un chat que se le pasó a Athena), que lo note y se disculpe.
       const late = began - at.getTime() >= LATE_REPLY_MS ? `\nEl cliente escribió hace ${waitedFor(began - at.getTime())} y nadie le había respondido: empieza con una disculpa breve por la demora y sigue con lo que preguntó.` : '';
@@ -1164,7 +1183,7 @@ export function liveReply(companyId: string, conversationId: string, at: Date): 
       await deliver(c, started);
       if (reply) {
         const timing = { wait: Math.max(0, began - at.getTime()), ai: aiMs, send: Date.now() - sending, total: Math.max(0, Date.now() - at.getTime()) };
-        await db.query(`UPDATE athena_messages SET meta = meta || $3::jsonb WHERE conversation_id = $1 AND role = 'athena' AND meta->>'turn' = $2`, [c.id, turn, JSON.stringify({ timing })]).catch(() => undefined);
+        await db.query(`UPDATE athena_messages SET meta = meta || $3::jsonb WHERE conversation_id = $1 AND role = 'athena' AND meta->>'turn' = $2 AND NOT (meta ? 'timing')`, [c.id, turn, JSON.stringify({ timing })]).catch(() => undefined);
       }
       return Boolean(reply);
     } finally {
@@ -1175,6 +1194,9 @@ export function liveReply(companyId: string, conversationId: string, at: Date): 
 
 /** Pausas (ms) antes de cada reintento de un texto que Pancake no envió. «0» = sin reintentos. */
 const textRetries = () => (process.env.ATHENA_SEND_RETRY_MS ?? '3000,8000').split(',').map((x) => Number(x.trim())).filter((n) => n > 0).slice(0, 4);
+
+/** Con esto empieza el motivo de un chat que pasó a una persona solo porque WhatsApp no dejó salir la respuesta. */
+export const SEND_FAILED = 'No se pudo enviar la respuesta por WhatsApp';
 
 /** Envía por Pancake lo que Athena dejó escrito desde `since` y aún no ha salido, en orden. */
 async function deliver(c: Conversation, since: Date): Promise<void> {
@@ -1224,7 +1246,7 @@ async function deliver(c: Conversation, since: Date): Promise<void> {
         }
       }
     }
-    await db.query(`UPDATE athena_messages SET meta = meta || $2::jsonb WHERE id = $1`, [m.id, JSON.stringify(res.ok ? { sent: true } : { sent: false, sendError: res.error ?? '' })]);
+    await db.query(`UPDATE athena_messages SET meta = meta || $2::jsonb WHERE id = $1`, [m.id, JSON.stringify(res.ok ? { sent: true } : { sent: false, sendError: res.error ?? '', ...(isPhotos ? {} : { retake: true }) })]);
     if (res.ok && res.id) await db.query(`UPDATE athena_messages SET external_id = $2 WHERE id = $1`, [m.id, res.id]).catch(() => undefined);
     if (res.ok) continue;
     if (isPhotos) {
@@ -1232,7 +1254,7 @@ async function deliver(c: Conversation, since: Date): Promise<void> {
       await addMessage(c, 'sistema', `No se pudieron enviar las fotos por WhatsApp (${res.error ?? 'error'}).`);
       continue;
     }
-    await handoff(c, `No se pudo enviar la respuesta por WhatsApp: ${res.error ?? 'error'}`, 'El sistema');
+    await handoff(c, `${SEND_FAILED}: ${res.error ?? 'error'}`, 'El sistema');
     break;
   }
 }
@@ -1305,7 +1327,7 @@ export function instruct(companyId: string, conversationId: string, instruction:
       await addMessage(c, 'sistema', `${by} le indicó a Athena: ${instruction}`);
       const { k, model, hermes, form } = await knowledgeOf(companyId, c.line_id);
       const tools = toolsFor(c, hermes, k.canCreateOrders, priceFloor(k.products), form, k.categories, k.shippingCost, k.assistantName, k.shippingCostBogota ?? null, saleRules(k));
-      const history = (await db.query(`SELECT role, body, meta->'photos' AS photos FROM athena_messages WHERE conversation_id = $1 AND role <> 'sistema' AND created_at >= coalesce($2::timestamptz, '-infinity'::timestamptz) ORDER BY created_at, id`, [c.id, c.live_from])).rows as Turn[];
+      const history = (await db.query(`SELECT role, body, meta->'photos' AS photos FROM athena_messages WHERE conversation_id = $1 AND role <> 'sistema' AND ${WENT_OUT} AND created_at >= coalesce($2::timestamptz, '-infinity'::timestamptz) ORDER BY created_at, id`, [c.id, c.live_from])).rows as Turn[];
       if (!history.some((t) => t.role === 'cliente')) return { ok: false, error: 'El cliente todavía no ha escrito en esta conversación.' };
       const state = `Teléfono del cliente: ${c.phone || 'no disponible'}\nDatos guardados: ${JSON.stringify(c.draft)}\n${c.order_code ? `Pedido ya registrado: ${c.order_code}` : 'Aún no hay pedido creado.'}${await adState(c)}\nIndicación del equipo (es una orden interna, no la escribió el cliente): ${instruction}\nCúmplela ahora con lo que ya sabes de la conversación y escríbele al cliente lo que corresponda, sin mencionar que te lo indicaron.`;
       try {
