@@ -56,17 +56,18 @@ export async function sweepCompany(companyId: string, cfg: FollowConfig, timezon
   if (!cfg.enabled || !cfg.since || !steps.length || !inLiveWindow(cfg.from, cfg.to, timezone)) return 0;
   const unit = unitMs();
   // Chats en vivo que lleva Athena, sin pedido, donde ella fue la última en escribir y el cliente sigue dentro de las 24 horas.
+  // Lo que WhatsApp no dejó salir no cuenta: el cliente aún espera su respuesta, no un recordatorio.
   const { rows } = await db.query<Candidate>(
     `SELECT c.id, c.followups_sent AS sent, lc.at AS customer_at, la.at AS reply_at, c.followup_at, c.phone,
             (SELECT m.body FROM athena_messages m WHERE m.conversation_id = c.id AND m.role = 'cliente' ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_text
        FROM athena_conversations c
        JOIN athena_lines l ON l.id = c.line_id AND l.live_enabled AND l.shadow_enabled
        CROSS JOIN LATERAL (SELECT max(m.created_at) AS at FROM athena_messages m WHERE m.conversation_id = c.id AND m.role = 'cliente') lc
-       CROSS JOIN LATERAL (SELECT max(m.created_at) AS at FROM athena_messages m WHERE m.conversation_id = c.id AND m.role = 'athena' AND NOT (m.meta ? 'followup')) la
+       CROSS JOIN LATERAL (SELECT max(m.created_at) AS at FROM athena_messages m WHERE m.conversation_id = c.id AND m.role = 'athena' AND NOT (m.meta ? 'followup') AND m.meta->>'sent' IS DISTINCT FROM 'false') la
       WHERE c.company_id = $1 AND c.is_live AND NOT c.is_test AND c.status = 'bot' AND c.external_id IS NOT NULL
         AND c.order_id IS NULL AND coalesce(c.order_code, '') = '' AND c.quiet_at IS NULL AND c.hold_until IS NULL
         AND c.followups_sent < $2 AND lc.at > $3 AND lc.at > $4
-        AND (SELECT m.role FROM athena_messages m WHERE m.conversation_id = c.id AND m.role <> 'sistema' ORDER BY m.created_at DESC, m.id DESC LIMIT 1) = 'athena'
+        AND (SELECT m.role FROM athena_messages m WHERE m.conversation_id = c.id AND m.role <> 'sistema' AND m.meta->>'sent' IS DISTINCT FROM 'false' ORDER BY m.created_at DESC, m.id DESC LIMIT 1) = 'athena'
       ORDER BY lc.at LIMIT 200`,
     [companyId, steps.length, new Date(cfg.since), new Date(Date.now() - WINDOW_MINUTES * unit)],
   );

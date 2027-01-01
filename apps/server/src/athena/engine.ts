@@ -843,18 +843,22 @@ export async function unansweredAt(conversationId: string): Promise<Date | null>
 const WENT_OUT = `meta->>'sent' IS DISTINCT FROM 'false'`;
 
 /**
- * Lo último que escribió el cliente tiene una respuesta de Athena que no salió por WhatsApp, y nadie más le ha respondido.
- * `tries` son los intentos fallidos y `retake` dice si el barrido la puede retomar (las que fallaron antes de existir la marca, no).
+ * El cliente espera y desde la última respuesta que sí le llegó hay una de Athena que no salió por WhatsApp. Cuenta aunque después
+ * haya seguido escribiendo. `tries` son los intentos fallidos a lo último que escribió y `retake` dice si el barrido la puede retomar
+ * (las que fallaron antes de existir la marca, no).
  */
 export async function unsentReply(conversationId: string): Promise<{ tries: number; retake: boolean } | null> {
   const at = await unansweredAt(conversationId);
   if (!at) return null;
-  const r = (await db.query<{ tries: number; retake: boolean | null }>(
-    `SELECT count(*)::int AS tries, bool_or(meta ? 'retake') AS retake FROM athena_messages
-      WHERE conversation_id = $1 AND role = 'athena' AND meta->>'sent' = 'false' AND NOT (meta ? 'images' OR meta ? 'videos') AND created_at > $2::timestamptz - interval '50 milliseconds'`,
+  const r = (await db.query<{ n: number; tries: number; retake: boolean | null }>(
+    `SELECT count(*)::int AS n, (count(*) FILTER (WHERE m.created_at > $2::timestamptz - interval '50 milliseconds'))::int AS tries, bool_or(m.meta ? 'retake') AS retake
+       FROM athena_messages m
+      WHERE m.conversation_id = $1 AND m.role = 'athena' AND m.meta->>'sent' = 'false' AND NOT (m.meta ? 'images' OR m.meta ? 'videos')
+        AND NOT EXISTS (SELECT 1 FROM athena_messages y WHERE y.conversation_id = $1 AND y.created_at > m.created_at
+                          AND (y.role = 'persona' OR (y.role = 'athena' AND y.meta->>'sent' IS DISTINCT FROM 'false' AND NOT (y.meta ? 'images' OR y.meta ? 'videos' OR y.meta ? 'followup'))))`,
     [conversationId, at],
   )).rows[0];
-  return r.tries ? { tries: r.tries, retake: Boolean(r.retake) } : null;
+  return r.n ? { tries: r.tries, retake: Boolean(r.retake) } : null;
 }
 
 const AUDIO = '[Audio]';
@@ -1281,7 +1285,7 @@ export function followUp(companyId: string, conversationId: string, step: number
     const c = await getConversation(companyId, conversationId);
     if (!c || !c.is_live || c.status !== 'bot' || !c.external_id || c.order_id || c.order_code) return false;
     const now = (await db.query<{ n: number; role: string | null }>(
-      `SELECT c.followups_sent AS n, (SELECT m.role FROM athena_messages m WHERE m.conversation_id = c.id AND m.role <> 'sistema' ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS role FROM athena_conversations c WHERE c.id = $1`,
+      `SELECT c.followups_sent AS n, (SELECT m.role FROM athena_messages m WHERE m.conversation_id = c.id AND m.role <> 'sistema' AND m.meta->>'sent' IS DISTINCT FROM 'false' ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS role FROM athena_conversations c WHERE c.id = $1`,
       [c.id],
     )).rows[0];
     if (!now || now.n !== step || now.role !== 'athena') return false;
