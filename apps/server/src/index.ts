@@ -34,6 +34,7 @@ import { athenaRoutes } from './athena/routes.ts';
 import { athenaInboxRoutes } from './athena/inbox.routes.ts';
 import { zeusRoutes } from './zeus/routes.ts';
 import { mcpRoutes } from './mcp/routes.ts';
+import { MEDIA_ORIGIN } from './hermes/pancake.ts';
 import { startJobs } from './argos/jobs.ts';
 
 // En producción el servidor está detrás del proxy del hosting: se confía en él para conocer la IP y el protocolo reales.
@@ -56,7 +57,9 @@ const CSP = [
   "default-src 'self'",
   "script-src 'self'",
   "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: blob:",
+  // Las fotos y audios de los chats de Hermes se abren directo de donde Pancake los guarda.
+  `img-src 'self' data: blob: ${MEDIA_ORIGIN}`,
+  `media-src 'self' blob: ${MEDIA_ORIGIN}`,
   "font-src 'self' data:",
   "connect-src 'self'",
   "object-src 'none'",

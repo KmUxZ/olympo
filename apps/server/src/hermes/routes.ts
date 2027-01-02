@@ -12,6 +12,7 @@ import { db } from '../db/db.ts';
 import { auditBy, badRequest, forbidden, guard, HttpError, notFound, parse } from '../core/http.ts';
 import type { Ctx } from '../core/http.ts';
 import * as bot from './bot.ts';
+import { recoverMedia } from './inbound.ts';
 import { rememberUnknown } from './returns.ts';
 import { CARRIER_NAMES, QUIET_SQL, carrierCode, storeByName, storesOf, validDocument, type LogighoConfig } from './logigho.ts';
 import { checkAddress, checkContact, composeAddress, summarizeHistory } from './address.ts';
@@ -480,7 +481,7 @@ export function hermesRoutes(app: FastifyInstance): void {
     const [order, events, messages, incidents, settings] = await Promise.all([
       db.query(`SELECT ${ORDER_COLUMNS} FROM hermes_orders o LEFT JOIN core_users u ON u.id = o.seller_user_id WHERE o.id = $1`, [id]),
       db.query(`SELECT id, at, type, detail, actor FROM hermes_events WHERE order_id = $1 ORDER BY at`, [id]),
-      db.query(`SELECT id, direction, kind, template, body, buttons, status, sender, error, created_at AS "createdAt" FROM hermes_messages WHERE order_id = $1 ORDER BY created_at`, [id]),
+      db.query(`SELECT id, direction, kind, template, body, buttons, status, sender, error, media, created_at AS "createdAt" FROM hermes_messages WHERE order_id = $1 ORDER BY created_at`, [id]),
       db.query(`SELECT id, type, description, status, customer_choice AS "customerChoice", resolution, created_at AS "createdAt", resolved_at AS "resolvedAt" FROM hermes_incidents WHERE order_id = $1 ORDER BY created_at`, [id]),
       bot.settingsOf(req.ctx.companyId),
     ]);
@@ -654,6 +655,30 @@ export function hermesRoutes(app: FastifyInstance): void {
     // Al responder una persona, el caso deja de estar pendiente: ahora se espera al cliente.
     await db.query(`UPDATE hermes_orders SET attention = false, attention_reason = '', seen_at = now(), updated_at = now() WHERE id = $1`, [id]);
     return { ok: true };
+  });
+
+  /** Foto que manda una persona del equipo. Llega ya reducida desde el navegador (Pancake recibe hasta 500 KB). */
+  app.post('/api/hermes/orders/:id/image', guard('admin', 'supervisor'), async (req) => {
+    const { id } = parse(idParam, req.params);
+    const b = parse(z.object({ mime: z.enum(['image/jpeg', 'image/png', 'image/webp']), data: z.string().min(100).max(680_000).regex(/^[A-Za-z0-9+/]+=*$/, 'la imagen no es válida') }), req.body);
+    const o = await loadOrder(req.ctx, id);
+    const photo = (await db.query<{ id: string }>(`INSERT INTO hermes_chat_images (company_id, order_id, mime, data) VALUES ($1, $2, $3, $4) RETURNING id`, [req.ctx.companyId, id, b.mime, b.data])).rows[0].id;
+    const sent = await bot.send(o, { template: '', body: '[Foto]', photo }, req.ctx.name);
+    if (!sent.ok) throw badRequest(`No se pudo enviar la foto: ${sent.error}. Puedes llamarlo o esperar a que escriba.`, 'no_enviado');
+    await db.query(`UPDATE hermes_orders SET attention = false, attention_reason = '', seen_at = now(), updated_at = now() WHERE id = $1`, [id]);
+    return { ok: true };
+  });
+  app.get('/api/hermes/chat-images/:id', guard('admin', 'supervisor'), async (req, reply) => {
+    const { id } = parse(idParam, req.params);
+    const img = (await db.query<{ mime: string; data: string }>(`SELECT mime, data FROM hermes_chat_images WHERE id = $1 AND company_id = $2`, [id, req.ctx.companyId])).rows[0];
+    if (!img) throw notFound('Foto no encontrada.');
+    return reply.header('content-type', img.mime).header('cache-control', 'private, max-age=86400').send(Buffer.from(img.data, 'base64'));
+  });
+  /** Busca en Pancake los audios y fotos que quedaron como «[Archivo adjunto]» antes de que se guardaran. */
+  app.post('/api/hermes/orders/:id/media', guard('admin', 'supervisor'), async (req) => {
+    const { id } = parse(idParam, req.params);
+    const o = await loadOrder(req.ctx, id);
+    return { found: await recoverMedia(req.ctx.companyId, o.phone) };
   });
 
   /** Marca una novedad como gestionada con la transportadora. */

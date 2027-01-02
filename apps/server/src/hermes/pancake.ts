@@ -256,7 +256,7 @@ export async function checkConnection(ch: Channel): Promise<{ ok: boolean; error
   }
 }
 
-export interface RemoteMessage { id: string; text: string; at: Date | null; sender: 'cliente' | 'equipo'; staffName?: string; /** Lo escribió una persona del equipo (no una automatización ni un envío por la API). */ human?: boolean; hasAttachment: boolean; /** El mensaje trae una nota de voz o un audio. */ audio?: boolean; /** Enlaces de las fotos que mandó el cliente en este mensaje. */ photos?: string[]; /** Enlace del anuncio desde el que escribió el cliente («fb.me/abc»), si el mensaje llegó por un anuncio. */ adLink?: string }
+export interface RemoteMessage { id: string; text: string; at: Date | null; sender: 'cliente' | 'equipo'; staffName?: string; /** Lo escribió una persona del equipo (no una automatización ni un envío por la API). */ human?: boolean; hasAttachment: boolean; /** Fotos, audios y videos del mensaje, para verlos en el chat del pedido. */ media?: Media[]; /** El mensaje trae una nota de voz o un audio. */ audio?: boolean; /** Enlaces de las fotos que mandó el cliente en este mensaje. */ photos?: string[]; /** Enlace del anuncio desde el que escribió el cliente («fb.me/abc»), si el mensaje llegó por un anuncio. */ adLink?: string }
 
 /** Deja un enlace de anuncio en su forma corta y comparable: «https://fb.me/abc?x=1» → «fb.me/abc». Vacío si no es un enlace. */
 export function adLinkOf(raw: unknown): string {
@@ -272,6 +272,20 @@ function photosIn(attachments: unknown): string[] {
     if (!a || typeof a !== 'object' || !/photo|image/i.test(String(a.type ?? a.mime_type ?? ''))) continue;
     const url = [a.url, a.image_data?.url, a.preview_url].find((u) => typeof u === 'string' && /^https:\/\/[^\s"'<>]+$/.test(u));
     if (url && out.length < 4) out.push(String(url).slice(0, 600));
+  }
+  return out;
+}
+export interface Media { type: 'audio' | 'image' | 'video'; url?: string; id?: string }
+/** Donde Pancake guarda los archivos de los chats. El navegador solo puede abrir los de aquí (ver la política de seguridad en index.ts). */
+export const MEDIA_ORIGIN = 'https://content.pancake.vn';
+function mediaIn(attachments: unknown): Media[] {
+  if (!Array.isArray(attachments)) return [];
+  const out: Media[] = [];
+  for (const a of attachments as Record<string, any>[]) {
+    const kind = String(a?.type ?? a?.mime_type ?? '');
+    const type = /audio|voice/i.test(kind) ? 'audio' : /video/i.test(kind) ? 'video' : /photo|image|sticker/i.test(kind) ? 'image' : null;
+    const url = [a?.url, a?.image_data?.url].find((u) => typeof u === 'string' && u.startsWith(`${MEDIA_ORIGIN}/`) && !/[\s"'<>]/.test(u));
+    if (type && url && out.length < 10) out.push({ type, url: String(url).slice(0, 600) });
   }
   return out;
 }
@@ -315,6 +329,7 @@ export async function listMessages(ch: Channel, conversation: string): Promise<R
         staffName: from.admin_name ? String(from.admin_name).slice(0, 80) : undefined,
         human: staff && Boolean(from.admin_id || from.uid || from.admin_name) && !from.is_automated && !from.ai_generated && !/^public api$/i.test(String(from.admin_name ?? '').trim()),
         hasAttachment: Array.isArray(m.attachments) && m.attachments.length > 0,
+        media: mediaIn(m.attachments),
         ...(staff ? {} : { adLink: adLinkIn(m.attachments) || undefined, photos: photosIn(m.attachments) }),
         audio: Array.isArray(m.attachments) && m.attachments.some((a: any) => /audio|voice/i.test(String(a?.type ?? a?.mime_type ?? ''))),
       });

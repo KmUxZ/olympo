@@ -48,6 +48,8 @@ export interface Order {
 interface Outgoing {
   template: string;
   body: string;
+  /** Foto que manda una persona del equipo (hermes_chat_images). Solo sale con la conversación abierta. */
+  photo?: string;
   buttons?: { label: string; payload: string }[];
   /** Variables de la plantilla de WhatsApp. Solo las tienen los avisos que pueden salir sin que el cliente haya escrito antes. */
   params?: Record<string, string>;
@@ -377,7 +379,7 @@ export async function send(o: Order, msg: Outgoing, sender = 'Hermes'): Promise<
   let status = 'simulado';
   let kind = msg.template ? 'plantilla' : 'texto';
   let body = msg.body;
-  let delivery: { mode: 'texto' | 'plantilla'; templateId?: string; params?: Record<string, string>; image?: string; fallback?: { template: string; templateId: string; params: Record<string, string> } } | null = null;
+  let delivery: { mode: 'texto' | 'plantilla' | 'imagen'; photo?: string; templateId?: string; params?: Record<string, string>; image?: string; fallback?: { template: string; templateId: string; params: Record<string, string> } } | null = null;
   let error = '';
   if (ch.driver !== 'simulado') {
     const windowOpen = isWindowOpen(o);
@@ -386,10 +388,10 @@ export async function send(o: Order, msg: Outgoing, sender = 'Hermes'): Promise<
       status = 'fallido';
       error = 'El canal de WhatsApp no está conectado';
     } else if (windowOpen) {
-      kind = 'texto';
+      kind = msg.photo ? 'imagen' : 'texto';
       body = withOptions(msg);
       status = 'en_cola';
-      delivery = { mode: 'texto' };
+      delivery = msg.photo ? { mode: 'imagen', photo: msg.photo } : { mode: 'texto' };
     } else if (templateId && msg.params) {
       kind = 'plantilla';
       body = `${msg.image ? '🖼️ Foto de la guía\n\n' : ''}${renderTemplate(msg.template, msg.params)}`;
@@ -410,9 +412,9 @@ export async function send(o: Order, msg: Outgoing, sender = 'Hermes'): Promise<
     }
   }
   await db.query(
-    `INSERT INTO hermes_messages (company_id, order_id, phone, direction, kind, template, body, buttons, status, sender, error, delivery)
-     VALUES ($1, $2, $3, 'out', $4, $5, $6, $7::jsonb, $8, $9, $10, $11::jsonb)`,
-    [o.company_id, o.id, o.phone, kind, msg.template, body, JSON.stringify(msg.buttons ?? []), status, sender, error, delivery ? JSON.stringify(delivery) : null],
+    `INSERT INTO hermes_messages (company_id, order_id, phone, direction, kind, template, body, buttons, status, sender, error, delivery, media)
+     VALUES ($1, $2, $3, 'out', $4, $5, $6, $7::jsonb, $8, $9, $10, $11::jsonb, $12::jsonb)`,
+    [o.company_id, o.id, o.phone, kind, msg.template, body, JSON.stringify(msg.buttons ?? []), status, sender, error, delivery ? JSON.stringify(delivery) : null, msg.photo ? JSON.stringify([{ type: 'image', id: msg.photo }]) : null],
   );
   await patch(o, { last_outbound_at: new Date().toISOString() });
   if (status === 'fallido') await setAttention(o, `No se pudo enviar un mensaje por WhatsApp: ${error}`);
@@ -454,7 +456,7 @@ export async function deliverQueued(): Promise<void> {
   }
 }
 
-type Queued = { id: string; company_id: string; order_id: string | null; phone: string; body: string; delivery: { mode: string; templateId?: string; params?: Record<string, string>; link?: string; image?: string; direct?: boolean; guide?: string; fallback?: { template: string; templateId: string; params: Record<string, string> } } | null; attempts: number };
+type Queued = { id: string; company_id: string; order_id: string | null; phone: string; body: string; delivery: { mode: string; photo?: string; templateId?: string; params?: Record<string, string>; link?: string; image?: string; direct?: boolean; guide?: string; fallback?: { template: string; templateId: string; params: Record<string, string> } } | null; attempts: number };
 
 /**
  * La foto de la guía: se saca del PDF del operador y se manda como imagen.
@@ -521,7 +523,10 @@ async function deliverOne(m: Queued): Promise<void> {
     }
   }
   if ((ch.driver !== 'pancake' && !m.delivery?.direct) || !ch.channel) res = { ok: false, error: 'El canal de WhatsApp se desactivó antes de enviar este mensaje' };
-  else if (m.delivery?.mode === 'guia_foto') res = await deliverGuidePhoto(ch.channel, m);
+  else if (m.delivery?.mode === 'imagen') {
+    const img = (await db.query<{ mime: string; data: string }>(`SELECT mime, data FROM hermes_chat_images WHERE company_id = $1 AND id = $2`, [m.company_id, m.delivery.photo ?? null])).rows[0];
+    res = img ? await pancake.replyPhoto(ch.channel, pancake.conversationId(ch.channel.pageId, m.phone), img.mime, img.data) : { ok: false, error: 'la foto ya no está guardada' };
+  } else if (m.delivery?.mode === 'guia_foto') res = await deliverGuidePhoto(ch.channel, m);
   else if (m.delivery?.mode === 'plantilla' && m.delivery.templateId && m.delivery.image) res = await deliverPhotoTemplate(ch.channel, m);
   else if (m.delivery?.mode === 'plantilla' && m.delivery.templateId) res = await pancake.sendTemplate(ch.channel, m.phone, m.delivery.templateId, m.delivery.params ?? {});
   else res = await pancake.sendText(ch.channel, m.phone, m.body);
@@ -546,14 +551,14 @@ async function deliverOne(m: Queued): Promise<void> {
 }
 
 /** Alguien del equipo le escribió al cliente desde Pancake: queda en la conversación del pedido. */
-export async function recordStaffMessage(companyId: string, rawPhone: string, body: string, name: string, externalId: string): Promise<void> {
+export async function recordStaffMessage(companyId: string, rawPhone: string, body: string, name: string, externalId: string, media: pancake.Media[] = []): Promise<void> {
   const phone = normalizePhone(rawPhone);
   const { rows } = await db.query(`SELECT id FROM hermes_orders WHERE company_id = $1 AND phone = $2 ORDER BY (status IN ('entregado', 'devuelto', 'cancelado')), created_at DESC LIMIT 1`, [companyId, phone]);
   if (!rows[0]) return;
   await db.query(
-    `INSERT INTO hermes_messages (company_id, order_id, phone, direction, kind, body, status, sender, external_id) VALUES ($1, $2, $3, 'out', 'texto', $4, 'enviado', $5, $6)
+    `INSERT INTO hermes_messages (company_id, order_id, phone, direction, kind, body, status, sender, external_id, media) VALUES ($1, $2, $3, 'out', 'texto', $4, 'enviado', $5, $6, $7::jsonb)
      ON CONFLICT (company_id, external_id) WHERE external_id IS NOT NULL DO NOTHING`,
-    [companyId, rows[0].id, phone, body, `${name} (desde Pancake)`, externalId],
+    [companyId, rows[0].id, phone, body, `${name} (desde Pancake)`, externalId, media.length ? JSON.stringify(media) : null],
   );
 }
 
@@ -798,7 +803,7 @@ export async function handleInbound(
   rawPhone: string,
   input: { text?: string; payload?: string },
   /** `observeOnly`: el mensaje no se pudo comprobar con el canal; se guarda y se avisa a una persona, pero el bot no actúa. */
-  opts: { externalId?: string; observeOnly?: boolean } = {},
+  opts: { externalId?: string; observeOnly?: boolean; media?: pancake.Media[] } = {},
 ): Promise<{ orderId: string | null }> {
   const phone = normalizePhone(rawPhone);
   const text = (input.text ?? '').trim();
@@ -810,8 +815,8 @@ export async function handleInbound(
   );
   const o: Order | undefined = rows[0];
   await db.query(
-    `INSERT INTO hermes_messages (company_id, order_id, phone, direction, kind, body, status, sender, external_id) VALUES ($1, $2, $3, 'in', $4, $5, 'recibido', 'Cliente', $6)`,
-    [companyId, o?.id ?? null, phone, input.payload ? 'boton' : 'texto', text || input.payload || '', opts.externalId ?? null],
+    `INSERT INTO hermes_messages (company_id, order_id, phone, direction, kind, body, status, sender, external_id, media) VALUES ($1, $2, $3, 'in', $4, $5, 'recibido', 'Cliente', $6, $7::jsonb)`,
+    [companyId, o?.id ?? null, phone, input.payload ? 'boton' : 'texto', text || input.payload || '', opts.externalId ?? null, opts.media?.length ? JSON.stringify(opts.media) : null],
   );
   if (!o) return { orderId: null };
   if (opts.observeOnly) {

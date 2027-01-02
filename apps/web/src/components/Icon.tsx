@@ -23,6 +23,7 @@ const ICONS: Record<string, ReactNode> = {
   logout: P('M9 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h4M16 8l4 4-4 4M20 12H9'),
   signal: P('M2 9a15 15 0 0 1 20 0M5.5 12.5a10 10 0 0 1 13 0M9 16a5 5 0 0 1 6 0M12 19.5v.01'),
   pulse: P('M3 12h4l3-8 4 16 3-8h4'),
+  image: <><rect x="3" y="4" width="18" height="16" rx="2" /><circle cx="8.5" cy="9.5" r="1.5" />{P('m4 18 5-5 3 3 4-4 4 4')}</>,
   note: <><rect x="5" y="3" width="14" height="18" rx="2" />{P('M9 8h6M9 12h6M9 16h3')}</>,
   check: P('M4 12.5 9.5 18 20 6.5'),
   chevron: P('m7 9 5 5 5-5'),

@@ -5,6 +5,9 @@ import { db } from '../db/db.ts';
 import * as bot from './bot.ts';
 import * as pancake from './pancake.ts';
 
+/** Con qué texto queda en el chat un mensaje que solo trae un archivo. */
+const MEDIA_LABEL: Record<string, string> = { audio: '[Audio]', image: '[Foto]', video: '[Video]' };
+
 // Un cliente que escribe dos mensajes seguidos: el segundo espera a que termine el primero.
 const queues = new Map<string, Promise<unknown>>();
 function inOrder<T>(key: string, task: () => Promise<T>): Promise<T> {
@@ -35,19 +38,32 @@ export function ingestConversation(companyId: string, ch: pancake.Channel, phone
       if (!m.at || m.at.getTime() < from) continue;
       const seen = await db.query(`SELECT 1 FROM hermes_messages WHERE company_id = $1 AND external_id = $2`, [companyId, m.id]);
       if (seen.rows.length) continue; // ya procesado, o es un mensaje que envió Hermes
-      const text = m.text || (m.hasAttachment ? '[Archivo adjunto]' : '');
+      const text = m.text || (m.hasAttachment ? MEDIA_LABEL[m.media?.[0]?.type ?? ''] ?? '[Archivo adjunto]' : '');
       if (!text) continue;
       if (m.sender === 'equipo') {
         // Solo se anota lo que escribió una persona desde Pancake; lo automático (incluidos los envíos de Hermes) se ignora.
         // «Public API» es como Pancake llama a lo que envió Hermes por la API: no es una persona.
-        if (m.staffName && !/^public api$/i.test(m.staffName.trim())) await bot.recordStaffMessage(companyId, phone, text, m.staffName, m.id);
+        if (m.staffName && !/^public api$/i.test(m.staffName.trim())) await bot.recordStaffMessage(companyId, phone, text, m.staffName, m.id, m.media);
         continue;
       }
-      await bot.handleInbound(companyId, phone, { text, payload: bot.payloadOfLabel(text) }, { externalId: m.id });
+      await bot.handleInbound(companyId, phone, { text, payload: bot.payloadOfLabel(text) }, { externalId: m.id, media: m.media });
       handled++;
     }
     return handled;
   });
+}
+
+/** Archivos que llegaron antes de que Hermes guardara su enlace: se buscan en los últimos mensajes de la conversación. Devuelve cuántos encontró. */
+export async function recoverMedia(companyId: string, phone: string): Promise<number> {
+  const ch = (await bot.channelOf(companyId)).channel;
+  const messages = ch && (await pancake.listMessages(ch, pancake.conversationId(ch.pageId, phone)));
+  let found = 0;
+  for (const m of messages || []) {
+    if (!m.media?.length) continue;
+    const r = await db.query(`UPDATE hermes_messages SET media = $3::jsonb WHERE company_id = $1 AND external_id = $2 AND media IS NULL RETURNING id`, [companyId, m.id, JSON.stringify(m.media)]);
+    found += r.rows.length;
+  }
+  return found;
 }
 
 /** Cada cuánto conviene revisar la conversación de un pedido, según hace cuánto hubo movimiento. */

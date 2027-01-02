@@ -47,7 +47,7 @@ export const EVENT_LABEL: Record<string, string> = {
   correccion_pedida: 'Corrección pedida a la vendedora', correccion_retirada: 'Corrección retirada', corregido: 'Datos corregidos por la vendedora', editado: 'Pedido editado',
 };
 
-export interface Message { id: string; direction: 'in' | 'out'; kind: string; template: string; body: string; buttons: { label: string; payload: string }[]; status: string; sender: string; error?: string; createdAt: string }
+export interface Message { id: string; direction: 'in' | 'out'; kind: string; template: string; body: string; buttons: { label: string; payload: string }[]; status: string; sender: string; error?: string; createdAt: string; media?: { type: 'audio' | 'image' | 'video'; url?: string; id?: string }[] | null }
 
 /** Detalle de un pedido: datos, avance, acciones, novedades, historial y la conversación con el cliente. */
 export function OrderDetailModal({ orderId, onClose, onChanged }: { orderId: string; onClose: () => void; onChanged?: () => void }) {

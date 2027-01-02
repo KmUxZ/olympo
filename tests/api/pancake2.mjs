@@ -15,6 +15,7 @@ const until = async (cond, ms = 6000) => { const end = Date.now() + ms; while (D
 const PAGE = 'waba_1', TOKEN = 'tok-bueno-1234567890';
 const stamp = (d = new Date()) => d.toISOString().replace('Z', '000'); // como Pancake: UTC, sin zona
 const sent = []; const unread = []; const convs = {}; const updated = {}; const postTimes = []; let seq = 0;
+const uploads = [];
 const state = { throttle: 0, listBroken: false, gets: 0, lists: 0 };
 const mock = createServer((req, res) => {
   const url = new URL(req.url, 'http://x'); let raw = '';
@@ -22,10 +23,11 @@ const mock = createServer((req, res) => {
   req.on('end', () => {
     const reply = (status, json) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(json)); };
     if (url.searchParams.get('page_access_token') !== TOKEN) return reply(401, { success: false, message: 'invalid token' });
-    const m = /^\/(v1|v2)\/pages\/([^/]+)\/(users|conversations|conversations\/([^/]+)\/(?:messages|unread))$/.exec(url.pathname);
+    const m = /^\/(v1|v2)\/pages\/([^/]+)\/(users|upload_contents|conversations|conversations\/([^/]+)\/(?:messages|unread))$/.exec(url.pathname);
     if (!m || m[2] !== PAGE) return reply(404, { success: false });
     if (url.pathname.endsWith('/unread')) { if (req.method === 'POST' && m[1] === 'v1') unread.push(decodeURIComponent(m[4])); return reply(200, { success: true }); }
     if (m[3] === 'users') return reply(200, { success: true, users: [] });
+    if (m[3] === 'upload_contents') { uploads.push(raw); return reply(200, { success: true, id: `foto_${uploads.length}` }); }
     if (m[3] === 'conversations') {
       state.lists++;
       if (m[1] !== 'v2' || state.listBroken) return reply(500, { success: false });
@@ -192,6 +194,38 @@ try {
   d = await detail(o9);
   check('una pregunta de verdad sí pasa a una persona', d.order.attention === true, d.order);
   check('…y se le avisa que lo atiende el equipo', await until(() => lastTo('573009998877')?.message?.includes('equipo'), 9000), lastTo('573009998877'));
+
+  // ── Fotos y audios ──
+  const CDN = 'https://content.pancake.vn/2-27/2027/1/2/';
+  const withFile = (phone, id, attachments, message = null, from = undefined) => { inbound(phone, id, message, from); convs[`${PAGE}_${phone}`][0].attachments = attachments; };
+  withFile('573009998877', 'aud_1', [{ type: 'audio', url: `${CDN}voz` }]);
+  withFile('573009998877', 'fot_1', [{ type: 'photo', url: `${CDN}foto` }], 'esta es la casa');
+  withFile('573009998877', 'mal_1', [{ type: 'audio', url: 'https://otro-sitio.test/voz' }]);
+  withFile('573009998877', 'fot_2', [{ type: 'photo', url: `${CDN}equipo` }], null, { id: PAGE, admin_id: 'u1', admin_name: 'Ana' });
+  await poll(); d = await detail(o9);
+  const byMedia = (url) => d.messages.find((m) => m.media?.[0]?.url === url);
+  check('el audio del cliente llega con su enlace para escucharlo', byMedia(`${CDN}voz`)?.media[0].type === 'audio' && byMedia(`${CDN}voz`).body === '[Audio]', d.messages.slice(-5));
+  check('una foto con texto conserva las dos cosas', byMedia(`${CDN}foto`)?.media[0].type === 'image' && byMedia(`${CDN}foto`).body === 'esta es la casa', d.messages.slice(-5));
+  check('la foto que mandó el equipo desde Pancake también se ve', byMedia(`${CDN}equipo`)?.direction === 'out');
+  check('un archivo de otro sitio no se enlaza', !JSON.stringify(d.messages).includes('otro-sitio') && d.messages.some((m) => m.body === '[Archivo adjunto]' && !m.media), d.messages.slice(-5));
+  check('un audio no se contesta como si fuera texto: lo ve una persona', d.order.attention === true, d.order.attentionReason);
+  // Un adjunto que entró antes de que se guardaran los enlaces.
+  convs[`${PAGE}_573009998877`].find((m) => m.id === 'mal_1').attachments[0].url = `${CDN}viejo`;
+  r = await call('POST', `/api/hermes/orders/${o9}/media`, sup, {}); d = await detail(o9);
+  check('un archivo anterior se recupera de Pancake al abrir el chat', r.json.found === 1 && Boolean(byMedia(`${CDN}viejo`)), r.json);
+  const IMG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg' + 'A'.repeat(40) + '==';
+  r = await call('POST', `/api/hermes/orders/${o9}/image`, sup, { mime: 'image/png', data: IMG });
+  check('una persona manda una foto: se sube a Pancake y sale en el chat', r.status === 200 && await until(() => lastTo('573009998877')?.content_ids?.[0] === 'foto_1') && /filename="foto.png"/.test(uploads[0]), [r.json, lastTo('573009998877')]);
+  await until(async () => (await detail(o9)).messages.at(-1).status === 'enviado'); d = await detail(o9);
+  const mine = d.messages.at(-1);
+  check('queda en la conversación con quien la mandó y el caso deja de estar pendiente', mine.media?.[0]?.id && mine.status === 'enviado' && mine.sender !== 'Hermes' && d.order.attention === false, mine);
+  const see = await fetch(`${BASE}/api/hermes/chat-images/${mine.media[0].id}`, { headers: { cookie: sup } });
+  check('la foto enviada se puede ver, pero no sin entrar', see.status === 200 && see.headers.get('content-type') === 'image/png' && (await fetch(`${BASE}/api/hermes/chat-images/${mine.media[0].id}`)).status === 401);
+  check('el navegador puede abrir los archivos de Pancake y de ningún otro sitio', /media-src 'self' blob: https:\/\/content\.pancake\.vn;/.test(see.headers.get('content-security-policy')), see.headers.get('content-security-policy'));
+  check('un archivo que no es imagen se rechaza', (await call('POST', `/api/hermes/orders/${o9}/image`, sup, { mime: 'application/pdf', data: IMG })).status === 400);
+  const o10 = await order('3004445566'); await until(() => lastTo('573004445566')); const s10 = uploads.length;
+  r = await call('POST', `/api/hermes/orders/${o10}/image`, sup, { mime: 'image/png', data: IMG });
+  check('si el cliente no ha escrito en 24 horas, avisa que la foto no se puede mandar', r.status === 400 && r.json.error.code === 'no_enviado' && uploads.length === s10, r.json);
 
   // ── Apagar ──
   check('con el canal real activo, el simulador queda bloqueado', (await call('POST', `/api/hermes/orders/${o1}/simulate-reply`, adm, { text: 'hola' })).status === 403);

@@ -2,7 +2,7 @@
 // Cada conversación dice quién "tiene la pelota" (una persona, el cliente o nadie) y cuánto lleva esperando.
 // En el hilo se mezclan los mensajes con los hitos del pedido, para leer la historia completa de arriba abajo.
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { FormEvent, KeyboardEvent } from 'react';
+import type { ClipboardEvent, FormEvent, KeyboardEvent } from 'react';
 import { useAuth } from '../../auth';
 import { api, useApi, useNow } from '../../lib/api';
 import { fmtDateTime, fmtTime } from '../../lib/format';
@@ -11,6 +11,7 @@ import { Icon } from '../../components/Icon';
 import { CUSTOMER_CHOICE, EVENT_LABEL, INCIDENT_STATUS, INCIDENT_TYPE, itemsLabel, money, OrderDetailModal, ORDER_STATUS, STEPS, ValidationBox } from './shared';
 import type { Message } from './shared';
 import { BlockCustomerModal } from './Blocked';
+import { shrink } from '../athena/catalog/media';
 
 interface Chat {
   /** Etapa de la guía en Hoko, si el pedido está enlazado a una orden suya. */
@@ -356,10 +357,30 @@ export function HermesChats() {
   );
 }
 
+const MAX_PHOTOS = 5;
+/** Textos que solo dicen que llegó un archivo: si el archivo se ve, sobran. */
+const MEDIA_ONLY = new Set(['[Audio]', '[Foto]', '[Video]', '[Archivo adjunto]']);
+
+function MessageMedia({ media }: { media: NonNullable<Message['media']> }) {
+  return (
+    <div className="bubble-media">
+      {media.map((x, i) => {
+        const src = x.id ? `/api/hermes/chat-images/${x.id}` : x.url;
+        if (!src) return null;
+        if (x.type === 'audio') return <audio key={i} controls preload="none" src={src} aria-label="Audio del chat">Tu navegador no puede reproducir este audio.</audio>;
+        if (x.type === 'video') return <video key={i} controls preload="none" src={src} aria-label="Video del chat" />;
+        return <a key={i} href={src} target="_blank" rel="noopener noreferrer" title="Ver la foto completa"><img src={src} alt="Foto del chat" loading="lazy" /></a>;
+      })}
+    </div>
+  );
+}
+
 function Conversation({ orderId, agent, onChanged }: { orderId: string; agent: string; onChanged: () => void }) {
   const detail = useApi(`/api/hermes/orders/${orderId}`, 4000);
   const now = useNow(5000);
   const [text, setText] = useState('');
+  const [photos, setPhotos] = useState<{ mime: string; data: string }[]>([]);
+  const picker = useRef<HTMLInputElement>(null);
   const [simText, setSimText] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -376,6 +397,12 @@ function Conversation({ orderId, agent, onChanged }: { orderId: string; agent: s
     void api('POST', `/api/hermes/orders/${orderId}/seen`).then(onChanged).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [orderId, lastInbound]);
+  // Audios y fotos de antes de que Hermes los guardara: se buscan una vez en Pancake al abrir la conversación.
+  const missing = detail.data?.messages.some((m: Message) => m.body === '[Archivo adjunto]' && !m.media) ?? false;
+  useEffect(() => {
+    if (missing) void api<{ found: number }>('POST', `/api/hermes/orders/${orderId}/media`, {}).then((r) => (r.found ? detail.reload() : undefined)).catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [orderId, missing]);
   // El hilo baja solo al último mensaje.
   useEffect(() => {
     scroller.current?.scrollTo({ top: scroller.current.scrollHeight });
@@ -412,8 +439,31 @@ function Conversation({ orderId, agent, onChanged }: { orderId: string; agent: s
   const sendText = (e?: FormEvent) => {
     e?.preventDefault();
     const body = text.trim();
-    if (!body || busy) return;
-    void run(() => api('POST', `/api/hermes/orders/${orderId}/message`, { body })).then(() => setText(''));
+    if ((!body && !photos.length) || busy) return;
+    // Cada foto que sale se quita de la lista: si una falla, quedan las que faltan y el texto, sin repetir las enviadas.
+    void run(async () => {
+      for (const p of photos) {
+        await api('POST', `/api/hermes/orders/${orderId}/image`, p);
+        setPhotos((left) => left.filter((x) => x !== p));
+      }
+      if (body) await api('POST', `/api/hermes/orders/${orderId}/message`, { body });
+      setText('');
+    });
+  };
+  const addPhotos = async (files: File[]) => {
+    const images = files.filter((x) => x.type.startsWith('image/'));
+    if (!images.length) return;
+    setError(null);
+    try {
+      const ready = await Promise.all(images.slice(0, MAX_PHOTOS).map(shrink));
+      setPhotos((now) => [...now, ...ready].slice(0, MAX_PHOTOS));
+    } catch {
+      setError('No se pudo abrir esa imagen. Prueba con otra en JPG o PNG.');
+    }
+  };
+  const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    const files = [...e.clipboardData.files].filter((x) => x.type.startsWith('image/'));
+    if (files.length) { e.preventDefault(); void addPhotos(files); }
   };
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -477,7 +527,8 @@ function Conversation({ orderId, agent, onChanged }: { orderId: string; agent: s
           ) : (
             <div key={item.message.id} className={`bubble ${item.message.direction} ${item.message.direction === 'out' && item.message.sender !== 'Hermes' ? 'human' : ''}`}>
               <div className="bubble-meta">{item.message.direction === 'in' ? 'Cliente' : item.message.sender === 'Hermes' ? 'Bot' : item.message.sender} · {fmtTime(item.message.createdAt)}</div>
-              <div style={{ whiteSpace: 'pre-wrap' }}>{item.message.body}</div>
+              {item.message.media?.length ? <MessageMedia media={item.message.media} /> : null}
+              {!(item.message.media?.length && MEDIA_ONLY.has(item.message.body)) && <div style={{ whiteSpace: 'pre-wrap' }}>{item.message.body}</div>}
               {item.message.buttons.length > 0 && <div className="bubble-buttons">{item.message.buttons.map((b) => <span key={b.payload}>{b.label}</span>)}</div>}
               {item.message.status === 'en_cola' && <div className="bubble-meta">En cola de envío…</div>}
                   {(item.message.status === 'fallido' || item.message.status === 'omitido') && <div className="bubble-error" role="note">{item.message.status === 'fallido' ? 'No se envió' : 'No se envió (aviso opcional)'}{item.message.error ? `: ${item.message.error}` : ''}</div>}
@@ -489,9 +540,20 @@ function Conversation({ orderId, agent, onChanged }: { orderId: string; agent: s
           {quickReplies(o, agent).map((r) => <button key={r} type="button" onClick={() => setText(r)} title="Rellena el cuadro de texto; revisa antes de enviar">{r}</button>)}
           {o.status === 'por_confirmar' && <button type="button" className="quick-action" disabled={busy} onClick={() => void run(() => api('POST', `/api/hermes/orders/${orderId}/resend-confirmation`))}>↻ Reenviar confirmación con botones</button>}
         </div>
+        {photos.length > 0 && (
+          <div className="composer-photos" aria-label="Fotos por enviar">
+            {photos.map((p, i) => (
+              <button key={i} type="button" disabled={busy} onClick={() => setPhotos((now) => now.filter((x) => x !== p))} title="Quitar esta foto" aria-label={`Quitar la foto ${i + 1}`}>
+                <img src={`data:${p.mime};base64,${p.data}`} alt="" /><span aria-hidden="true">×</span>
+              </button>
+            ))}
+          </div>
+        )}
         <form className="composer" onSubmit={sendText}>
-          <textarea aria-label="Escribir al cliente" value={text} onChange={(e) => setText(e.target.value)} onKeyDown={onKey} placeholder="Escribe como persona… (Enter envía, Mayús+Enter salta de línea)" maxLength={1000} rows={2} />
-          <button className="btn primary" disabled={busy || !text.trim()}>Enviar</button>
+          <input ref={picker} type="file" accept="image/*" multiple hidden onChange={(e) => { void addPhotos([...(e.target.files ?? [])]); e.target.value = ''; }} />
+          <button type="button" className="btn" disabled={busy || photos.length >= MAX_PHOTOS} onClick={() => picker.current?.click()} title="Adjuntar fotos (también puedes pegarlas)" aria-label="Adjuntar fotos"><Icon name="image" /></button>
+          <textarea aria-label="Escribir al cliente" value={text} onChange={(e) => setText(e.target.value)} onKeyDown={onKey} onPaste={onPaste} placeholder="Escribe como persona… (Enter envía, Mayús+Enter salta de línea)" maxLength={1000} rows={2} />
+          <button className="btn primary" disabled={busy || (!text.trim() && !photos.length)}>Enviar</button>
         </form>
         {driver === 'simulado' && (
           <div className="sim">
