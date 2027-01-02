@@ -1,7 +1,7 @@
 // Athena · catálogo: la ficha de un producto. Es el único formulario de producto: lo usan la vista compacta y la completa.
 import { useState } from 'react';
 import { api, useApi } from '../../../lib/api';
-import { Field, FormModal } from '../../../components/ui';
+import { Field, FormModal, PesosInput } from '../../../components/ui';
 import { ProductPhotos, ProductVideos } from './media';
 import { linesOf, plural } from './types';
 import type { LineOption, Product } from './types';
@@ -61,7 +61,7 @@ export function ProductSheet({ product, lines, onClose, onSaved, onChanged, onRe
       </label>
       <div className="row">
         <div className="grow" style={{ flex: 2 }}><Field label="Nombre"><input required minLength={2} maxLength={120} value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></Field></div>
-        <div className="grow"><Field label="Precio"><input required type="number" min={0} value={f.price} onChange={(e) => setF({ ...f, price: e.target.value })} /></Field></div>
+        <div className="grow"><Field label="Precio"><PesosInput required value={f.price} onChange={(price) => setF({ ...f, price })} /></Field></div>
       </div>
       <Field label="Ofertas (opcional)" hint="Ej.: 2 por $170.000 · 3 por $240.000. Athena no ofrece descuentos que no estén aquí.">
         <input maxLength={600} value={f.offers} onChange={(e) => setF({ ...f, offers: e.target.value })} />

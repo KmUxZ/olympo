@@ -22,6 +22,7 @@ export const SUITES = [
   { name: 'vendedora', kind: 'api', file: 'seller.mjs', what: 'Lo que puede hacer una vendedora con sus pedidos', prep: [{ file: 'confirmacion-obligatoria.ts' }] },
   { name: 'validar', kind: 'api', file: 'validate.mjs', what: 'Validación de dirección, teléfono y duplicados al crear' },
   { name: 'importar', kind: 'api', file: 'import.mjs', what: 'Importación de pedidos en lote', prep: [{ file: 'confirmacion-obligatoria.ts' }] },
+  { name: 'pesos', kind: 'directo', file: 'pesos.ts', what: 'Casillas de pesos: aceptan puntos de miles sin tomarlos como decimales' },
   { name: 'importar-hoja', kind: 'directo', file: 'import-hoja.ts', what: 'Lectura de hojas de otras plataformas: títulos, comillas y saltos de línea' },
   { name: 'chats', kind: 'api', file: 'chats.mjs', what: 'Bandeja de conversaciones de Hermes', prep: [{ file: 'confirmacion-obligatoria.ts' }] },
   { name: 'etapas-hoko', kind: 'api', file: 'etapas.mjs', what: 'Filtro de Chats por la etapa de la guía en Hoko' },

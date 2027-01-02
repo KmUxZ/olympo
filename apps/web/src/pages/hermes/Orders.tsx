@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../../auth';
 import { api, useApi } from '../../lib/api';
 import { fmtDateTime } from '../../lib/format';
-import { Badge, Empty, ErrorNote, Field, FormModal, Freshness, Loading, PageHero } from '../../components/ui';
+import { Badge, Empty, ErrorNote, Field, FormModal, Freshness, Loading, PageHero, PesosInput } from '../../components/ui';
 import { itemsLabel, money, OrderDetailModal, ORDER_STATUS, ValidationBox } from './shared';
 import type { Validation } from './shared';
 import { ImportModal } from './Import';
@@ -342,7 +342,7 @@ export function CreateOrderModal({ canAssign, onClose, onSaved }: { canAssign: b
           <div className="row" key={i}>
             <div className="grow" style={{ flex: 3 }}><input aria-label={`Producto ${i + 1}`} placeholder="Producto" value={it.name} onChange={(e) => setItem(i, 'name', e.target.value)} /></div>
             <input aria-label={`Cantidad del producto ${i + 1}`} type="number" min={1} value={it.qty} onChange={(e) => setItem(i, 'qty', e.target.value)} style={{ width: 80 }} />
-            <input aria-label={`Precio unitario del producto ${i + 1}`} type="number" min={0} placeholder="Precio unitario" value={it.price} onChange={(e) => setItem(i, 'price', e.target.value)} style={{ width: 150 }} />
+            <PesosInput label={`Precio unitario del producto ${i + 1}`} placeholder="Precio unitario" value={it.price} onChange={(v) => setItem(i, 'price', v)} style={{ width: 150 }} />
           </div>
         ))}
         <div className="row">

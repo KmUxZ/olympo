@@ -1,3 +1,10 @@
+/** Pesos escritos a mano o pegados («99.900», «$ 99900», «99.900,00») como solo dígitos: el punto separa miles, no decimales. */
+export function pesosDigits(text: string): string {
+  return text.trim().replace(/,\d{1,2}$/, '').replace(/(\d{4,})\.\d{2}$/, '$1').replace(/\D/g, '').replace(/^0+(?=\d)/, '');
+}
+/** Solo dígitos → con puntos de miles, para mostrar en la casilla. */
+export const withDots = (digits: string) => digits.replace(/\B(?=(\d{3})+$)/g, '.');
+
 export const ROLE_LABEL: Record<string, string> = { admin: 'Administrador', supervisor: 'Supervisor', seller: 'Vendedora' };
 export const BREAK_LABEL: Record<string, string> = { descanso: 'Descanso', almuerzo: 'Almuerzo', personal: 'Personal', capacitacion: 'Capacitación o reunión', otro: 'Otro' };
 export const INCIDENT_LABEL: Record<string, string> = { conexion: 'Falla de conexión', linea: 'Problema con la línea', plataforma: 'Falla de una plataforma', ausencia: 'Ausencia', otro: 'Otro' };

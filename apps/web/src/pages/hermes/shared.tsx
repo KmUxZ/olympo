@@ -4,7 +4,7 @@ import type { FormEvent } from 'react';
 import { useAuth } from '../../auth';
 import { api, useApi } from '../../lib/api';
 import { fmtDateTime, fmtTime } from '../../lib/format';
-import { Badge, ErrorNote, Field, Loading, Modal } from '../../components/ui';
+import { Badge, ErrorNote, Field, Loading, Modal, PesosInput } from '../../components/ui';
 import { CARRIER_LABEL, carrierLabel, storeForLine } from './sheet';
 
 export const ORDER_STATUS: Record<string, { label: string; tone: string }> = {
@@ -317,7 +317,7 @@ export function OrderDetailModal({ orderId, onClose, onChanged }: { orderId: str
                       <div className="row" key={n} style={{ flexWrap: 'wrap', alignItems: 'flex-end' }}>
                         <div className="grow" style={{ minWidth: 220 }}><Field label={n === 0 ? 'Producto' : `Producto ${n + 1}`}><input required maxLength={400} value={it.name} onChange={(e) => setEdit({ ...edit, items: edit.items.map((x, k) => (k === n ? { ...x, name: e.target.value } : x)) })} /></Field></div>
                         <div style={{ width: 90 }}><Field label="Cantidad"><input required type="number" min={1} max={999} value={it.qty} onChange={(e) => setEdit({ ...edit, items: edit.items.map((x, k) => (k === n ? { ...x, qty: Number(e.target.value) } : x)) })} /></Field></div>
-                        <div style={{ width: 150 }}><Field label="Valor de cada uno"><input required type="number" min={0} max={100000000} step={100} value={it.price} onChange={(e) => setEdit({ ...edit, items: edit.items.map((x, k) => (k === n ? { ...x, price: Number(e.target.value) } : x)) })} /></Field></div>
+                        <div style={{ width: 150 }}><Field label="Valor de cada uno"><PesosInput required value={it.price} onChange={(v) => setEdit({ ...edit, items: edit.items.map((x, k) => (k === n ? { ...x, price: Number(v) } : x)) })} /></Field></div>
                       </div>
                     ))}
                     <div className="small">Total del pedido: <strong>{money(edit.items.reduce((s, i) => s + (Number(i.qty) || 0) * (Number(i.price) || 0), 0))}</strong>{is('por_confirmar') && ' · Al guardar, Hermes le vuelve a pedir la confirmación al cliente con los datos corregidos.'}</div>

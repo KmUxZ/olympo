@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
-import type { FormEvent, ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import type { CSSProperties, FormEvent, ReactNode } from 'react';
 import type { ApiError } from '../lib/api';
 import { useNow } from '../lib/api';
-import { ago, fmtTimeSec, LIVE_STATE, MINUTE_STATE } from '../lib/format';
+import { ago, fmtTimeSec, LIVE_STATE, MINUTE_STATE, pesosDigits, withDots } from '../lib/format';
 import { Emblem, PRODUCT_INFO } from './brand';
 
 export function PageHead({ title, subtitle, children }: { title: string; subtitle?: string; children?: ReactNode }) {
@@ -100,6 +100,40 @@ export function StatePill({ state }: { state: string }) {
     <span className={`badge ${s.tone}`} title={s.help}>
       {s.label}
     </span>
+  );
+}
+
+/**
+ * Casilla de pesos: «99900» y «99.900» son lo mismo. Una casilla numérica del navegador toma el punto como decimal
+ * y guardaba 170 al escribir «170.000». Entrega solo dígitos; el mínimo y el máximo se aplican al salir de la casilla.
+ */
+export function PesosInput({ value, onChange, min = 0, max = 100_000_000, required, placeholder, style, label }: {
+  value: string | number | null | undefined; onChange: (digits: string) => void; min?: number; max?: number;
+  required?: boolean; placeholder?: string; style?: CSSProperties; label?: string;
+}) {
+  const ref = useRef<HTMLInputElement>(null);
+  const after = useRef<number | null>(null);
+  const [, redraw] = useState(0);
+  const digits = typeof value === 'number' ? String(Math.round(value)) : pesosDigits(value ?? '');
+  const shown = withDots(digits);
+  // Al poner los puntos, el cursor se queda junto a la cifra que se estaba editando.
+  useLayoutEffect(() => {
+    if (after.current === null || !ref.current) return;
+    let pos = shown.length;
+    for (let left = after.current; pos > 0 && left > 0; pos--) if (shown[pos - 1] !== '.') left--;
+    if (shown[pos - 1] === '.') pos--;
+    ref.current.setSelectionRange(pos, pos);
+    after.current = null;
+  });
+  return (
+    <input ref={ref} type="text" inputMode="numeric" autoComplete="off" aria-label={label} required={required} placeholder={placeholder} style={style} value={shown}
+      onChange={(e) => {
+        const text = e.target.value;
+        after.current = text.slice(e.target.selectionStart ?? text.length).replace(/\D/g, '').length;
+        redraw((n) => n + 1);
+        onChange(pesosDigits(text).slice(0, 12));
+      }}
+      onBlur={() => { if (digits) { const n = Math.min(max, Math.max(min, Number(digits))); if (String(n) !== digits) onChange(String(n)); } }} />
   );
 }
 

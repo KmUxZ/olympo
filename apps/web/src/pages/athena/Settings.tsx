@@ -5,7 +5,7 @@ import type { ReactNode } from 'react';
 import { useAuth } from '../../auth';
 import { api, useApi } from '../../lib/api';
 import { fmtDate } from '../../lib/format';
-import { Badge, ErrorNote, Field, Loading, PageHero, Section } from '../../components/ui';
+import { Badge, ErrorNote, Field, Loading, PageHero, PesosInput, Section } from '../../components/ui';
 import { AlertsCard, FollowupsCard, SpeedCard } from './settings/cards';
 import { LinesSection } from './settings/Lines';
 import { MODEL_LABEL, balanceText, balanceTone, modelShort } from './settings/types';
@@ -150,12 +150,12 @@ export function AthenaSettings() {
               <div className="row" style={{ alignItems: 'flex-start' }}>
                 <div className="grow">
                   <Field label="Envío en Bogotá (opcional)" hint="Solo si en Bogotá se cobra distinto. Athena usa este valor cuando la ciudad del cliente es Bogotá. Vacío = el mismo valor del resto del país.">
-                    <input type="number" min={0} max={500000} step={100} style={{ maxWidth: 200 }} placeholder="Igual al del resto del país" value={f.shippingCostBogota ?? ''} onChange={(e) => set('shippingCostBogota', e.target.value === '' ? null : Math.max(0, Math.round(Number(e.target.value) || 0)))} />
+                    <PesosInput max={500000} style={{ maxWidth: 200 }} placeholder="Igual al del resto del país" value={f.shippingCostBogota} onChange={(v) => set('shippingCostBogota', v === '' ? null : Number(v))} />
                   </Field>
                 </div>
                 <div className="grow">
                   <Field label="Envío en el resto de Colombia" hint="Se suma al valor de los productos: es el total que Athena le dice al cliente y el que registra. Pon 0 si el envío va incluido en el precio.">
-                    <input type="number" min={0} max={500000} step={100} style={{ maxWidth: 200 }} value={f.shippingCost} onChange={(e) => set('shippingCost', Math.max(0, Math.round(Number(e.target.value) || 0)))} />
+                    <PesosInput max={500000} style={{ maxWidth: 200 }} value={f.shippingCost} onChange={(v) => set('shippingCost', Number(v))} />
                   </Field>
                 </div>
               </div>
@@ -182,7 +182,7 @@ export function AthenaSettings() {
                 </div>
               </div>
               <Field label="Pago por adelantado desde (opcional)" hint="Si el total con el envío pasa de este valor, Athena no lo registra contraentrega: pasa el chat a una persona para darle los datos del pago. Las compras al por mayor también se pasan. Vacío = todo contraentrega.">
-                <input type="number" min={1000} max={100000000} step={1000} style={{ maxWidth: 200 }} placeholder="Sin tope" value={f.prepayFrom ?? ''} onChange={(e) => set('prepayFrom', e.target.value === '' ? null : Math.max(1000, Math.round(Number(e.target.value) || 0)))} />
+                <PesosInput min={1000} style={{ maxWidth: 200 }} placeholder="Sin tope" value={f.prepayFrom} onChange={(v) => set('prepayFrom', v === '' ? null : Number(v))} />
               </Field>
             </div>
             <div className="subsection">
