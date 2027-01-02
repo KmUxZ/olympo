@@ -266,6 +266,20 @@ async function leftWaiting(companyId: string, externalId: string): Promise<boole
   );
   return rows.length > 0;
 }
+/**
+ * Pancake entrega su lista de chats con atraso: lo normal es medio minuto, pero el 1 de enero de 2027 pasó de una hora.
+ * La lectura de cada pocos segundos solo repasa el último minuto, así que lo que llegaba más tarde se perdía sin ningún error.
+ * Por eso, cada minuto, la línea además repasa todo lo que Athena todavía puede responder sola. Los chats ya leídos no se
+ * vuelven a abrir (`seenUpdate`), así que lo único que cuesta es pedir la lista.
+ */
+const DEEP_LOOKBACK_MS = LIVE_BACKLOG_MS + 30 * 60_000;
+const deepEveryMs = () => Math.max(0, Number(process.env.ATHENA_DEEP_POLL_MS ?? 60_000) || 0);
+/** Cuándo fue el último repaso largo de cada línea. */
+const deepAt = new Map<string, number>();
+
+/** Pancake no entregó los mensajes de un chat. No es culpa del chat: se vuelve a intentar hasta que los entregue. */
+class Unreadable extends Error {}
+
 /** Un chat se da por leído solo si llevaba este tiempo quieto al listarlo: si cambió hace nada, pudo entrar otro mensaje en el mismo instante. */
 const SETTLED_MS = 2000;
 
@@ -327,17 +341,27 @@ async function pollOnce(s: ShadowRow): Promise<PollResult> {
   const until = new Date();
   const epoch = seenEpoch.get(s.company_id) ?? 0;
   // Se retrocede un minuto: un mensaje pudo llegar justo cuando terminaba la consulta anterior.
-  const since = new Date((s.shadow_cursor ?? s.shadow_since).getTime() - 60_000);
-  const list = await pancake.listUpdatedConversations(ch, since, until);
+  const recent = (s.shadow_cursor ?? s.shadow_since).getTime() - 60_000;
+  // El repaso largo: lo que Pancake entregó tarde. Nunca antes de haber conectado la línea.
+  const deep = until.getTime() - (deepAt.get(s.id) ?? 0) >= deepEveryMs();
+  if (deep) deepAt.set(s.id, until.getTime());
+  const back = Math.min(recent, Math.max(until.getTime() - DEEP_LOOKBACK_MS, s.shadow_since.getTime() - 60_000));
+  // Si el repaso largo falla, la línea sigue con la lectura rápida de siempre y el repaso se intenta al minuto siguiente.
+  const list = (deep ? await pancake.listUpdatedConversations(ch, new Date(back), until, 20) : null) ?? (await pancake.listUpdatedConversations(ch, new Date(recent), until));
   if (!list) {
     await setStatus(s.id, 'Pancake no entregó la lista de conversaciones. Se reintenta sola en un minuto.');
     return { conversations: 0, suggestions: 0, status: 'error' };
   }
-  let conversations = 0, suggestions = 0, failed = 0;
-  const items = list.slice(0, MAX_CONVERSATIONS_PER_RUN).filter((item) => {
+  let conversations = 0, suggestions = 0, failed = 0, read = 0, unreadable = 0;
+  const late: number[] = [];
+  // Primero se quitan los ya leídos y después se aplica el tope: si no, en una línea con mucho movimiento los atrasados nunca entrarían.
+  const listed = new Set<string>();
+  const items = list.filter((item) => {
     const key = `${s.company_id}|${item.id}`;
+    if (listed.has(key)) return false;
+    listed.add(key);
     return !skipped.has(key) && !(item.updatedAt && (seenUpdate.get(key) ?? 0) >= item.updatedAt.getTime());
-  });
+  }).slice(0, MAX_CONVERSATIONS_PER_RUN);
   // Varios chats a la vez: cada uno es independiente, así que el que tarda no deja esperando a los demás.
   let next = 0;
   const worker = async () => {
@@ -353,6 +377,7 @@ async function pollOnce(s: ShadowRow): Promise<PollResult> {
       inFlight.set(s.id, (inFlight.get(s.id) ?? 0) + 1);
       try {
         const n = await ingest(s, ch, item.id, false, item.tags);
+        read++;
         stumbles.delete(key);
         beat(s.id);
         // Si el cliente quedó sin respuesta (otra respuesta iba en curso, un fallo pasajero), no se da por leído: se vuelve a mirar.
@@ -363,7 +388,10 @@ async function pollOnce(s: ShadowRow): Promise<PollResult> {
         if (n === null) continue;
         conversations++;
         suggestions += n;
-      } catch {
+        if (n && item.updatedAt && item.updatedAt.getTime() < recent) late.push(until.getTime() - item.updatedAt.getTime());
+      } catch (err) {
+        // Si Pancake no entregó los mensajes, el chat no se da por leído ni se deja de lado: entra en la próxima lectura.
+        if (err instanceof Unreadable) { unreadable++; continue; }
         // Un chat que falla no frena a los demás. Se reintenta en la siguiente lectura; si sigue fallando, se deja de lado.
         const times = (stumbles.get(key) ?? 0) + 1;
         if (times >= 3) { stumbles.delete(key); skipped.add(key); } else { stumbles.set(key, times); failed++; }
@@ -378,8 +406,14 @@ async function pollOnce(s: ShadowRow): Promise<PollResult> {
   };
   // Los cupos son de la línea, no de la pasada: dos pasadas a la vez no atienden más chats de los permitidos.
   await Promise.all(Array.from({ length: Math.max(1, Math.min(lineConcurrency(s) - (inFlight.get(s.id) ?? 0), items.length)) }, worker));
+  if (late.length) console.warn(`Athena · «${s.name || s.pancake_page_id}»: respondió ${late.length} chat(s) que Pancake entregó tarde (hasta ${Math.round(Math.max(...late) / 60_000)} min)`);
+  // La lista llegó pero ningún chat se pudo abrir: la línea no se está leyendo, aunque no haya dado error.
+  if (unreadable >= 3 && !read) {
+    await setStatus(s.id, `Pancake entregó la lista de chats, pero no los mensajes (${unreadable} sin poder leerse). Se reintenta sola.`);
+    return { conversations, suggestions, status: 'error' };
+  }
   // Si algún chat falló, la próxima lectura vuelve a mirar desde el mismo punto (lo ya respondido no se repite).
-  await setStatus(s.id, `Última lectura: ${conversations} conversación(es) con novedad, ${suggestions} respuesta(s) ${s.live_enabled ? 'enviada(s) o preparada(s)' : 'preparada(s)'}${failed ? `, ${failed} por reintentar` : ''}.`, failed ? (s.shadow_cursor ?? s.shadow_since) : until);
+  await setStatus(s.id, `Última lectura: ${conversations} conversación(es) con novedad, ${suggestions} respuesta(s) ${s.live_enabled ? 'enviada(s) o preparada(s)' : 'preparada(s)'}${failed + unreadable ? `, ${failed + unreadable} por reintentar` : ''}.`, failed ? (s.shadow_cursor ?? s.shadow_since) : until);
   return { conversations, suggestions, status: 'ok' };
 }
 
@@ -410,7 +444,8 @@ const sawAd = (companyId: string, lineId: string | null, link: string, externalI
  */
 async function collectAds(s: ShadowRow, ch: pancake.Channel, externalId: string): Promise<null> {
   const messages = await pancake.listMessages(ch, externalId);
-  for (const m of messages ?? []) {
+  if (!messages) throw new Unreadable();
+  for (const m of messages) {
     if (m.sender !== 'cliente' || !m.adLink || !m.at || m.at.getTime() < s.shadow_since.getTime()) continue;
     await sawAd(s.company_id, s.id, m.adLink, externalId, m.at);
     // Con Meta conectado, el anuncio se revisa sin esperar: aquí no se le responde a nadie.
@@ -603,6 +638,8 @@ async function ingest(s: ShadowRow, ch: pancake.Channel, externalId: string, ado
   if (s.collect_only && !adopting) return collectAds(s, ch, externalId);
   if (!adopting && (await isTeamPhone(s.company_id, externalId))) return null;
   const messages = await pancake.listMessages(ch, externalId);
+  // Al pasarle un chat a mano o en un barrido se sigue como siempre; en la lectura periódica, se vuelve a intentar.
+  if (!messages && !adopting) throw new Unreadable();
   if (!messages?.length) return null;
   const dated = inOrder(messages);
   // Llegó por un anuncio que aún no tiene producto: con Meta conectado, se averigua cuál es antes de decidir y responder.

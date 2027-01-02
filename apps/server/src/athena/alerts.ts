@@ -8,7 +8,7 @@ import * as pancake from '../hermes/pancake.ts';
 import { healthOf } from './health.ts';
 
 /** Avisos que son una caída (una línea que no se lee, la IA que no responde): de esos se avisa también cuando se resuelven. */
-const isOutage = (key: string) => key.startsWith('linea:') || key === 'ia:caida';
+const isOutage = (key: string) => key.startsWith('linea:') || key.startsWith('silencio') || key === 'ia:caida';
 
 /** Mientras un aviso siga vigente, se repite como mucho cada tanto. */
 const REPEAT_MS = 3 * 60 * 60_000;
@@ -97,7 +97,7 @@ export async function checkCompany(companyId: string): Promise<number> {
   const telegram = !!telegramTarget();
   if (!cfg.phones.length && !telegram) return 0;
   const company = telegram ? (await db.query<{ name: string }>(`SELECT name FROM core_companies WHERE id = $1`, [companyId])).rows[0]?.name ?? '' : '';
-  const { alerts } = await healthOf(companyId);
+  const { alerts, unsure } = await healthOf(companyId);
   const now = Date.now();
   const state: Record<string, string> = {};
   let sent = 0;
@@ -111,9 +111,12 @@ export async function checkCompany(companyId: string): Promise<number> {
     if (res.sent || byTelegram) { state[a.key] = new Date(now).toISOString(); sent++; }
     if (cfg.phones.length) status = res.failed ? `Último aviso: no llegó a ${res.failed} número(s). ${res.error}` : `Último aviso enviado a ${res.sent} número(s).`;
   }
+  // De noche no se sabe si los mensajes volvieron: el aviso sigue pendiente hasta que se vean entrar otra vez.
+  const pending = unsure.filter((key) => cfg.state[key]);
+  for (const key of pending) state[key] = cfg.state[key];
   // Cuando ya no queda ninguna caída (línea o IA) de las que se avisaron, se cuenta que volvió.
   const wasDown = Object.keys(cfg.state).some(isOutage);
-  if (telegram && wasDown && !alerts.some((a) => isOutage(a.key))) await notifyTelegram(`✅ OLYMPO · Athena${company ? ` · ${company}` : ''}\nYa volvió a la normalidad: las líneas se están leyendo y la IA está respondiendo.`);
+  if (telegram && wasDown && !pending.length && !alerts.some((a) => isOutage(a.key))) await notifyTelegram(`✅ OLYMPO · Athena${company ? ` · ${company}` : ''}\nYa volvió a la normalidad: las líneas se están leyendo y la IA está respondiendo.`);
   // Los avisos que ya se resolvieron se olvidan: si vuelven a pasar, se avisa otra vez.
   if (JSON.stringify(state) !== JSON.stringify(cfg.state) || status !== cfg.status) {
     // Con solo Telegram la empresa puede no tener todavía su fila de ajustes: se crea, o el aviso se repetiría cada minuto.

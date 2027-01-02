@@ -291,13 +291,28 @@ export async function conversationTags(ch: Channel, conversation: string, around
 export async function listUpdatedConversations(ch: Channel, since: Date, until: Date, maxPages = 6): Promise<{ id: string; updatedAt: Date | null; /** Nombres de sus etiquetas, si Pancake las entregó. */ tags?: string[] }[] | null> {
   try {
     const out: { id: string; updatedAt: Date | null; tags?: string[] }[] = [];
-    let last = '';
+    const known = new Set<string>();
+    let last = '', top = until, stuck = false;
     for (let page = 0; page < maxPages; page++) {
-      const query = `/conversations?type=INBOX&order_by=updated_at&since=${Math.floor(since.getTime() / 1000)}&until=${Math.ceil(until.getTime() / 1000)}${last ? `&last_conversation_id=${encodeURIComponent(last)}` : ''}`;
+      const query = `/conversations?type=INBOX&order_by=updated_at&since=${Math.floor(since.getTime() / 1000)}&until=${Math.ceil(top.getTime() / 1000)}${last ? `&last_conversation_id=${encodeURIComponent(last)}` : ''}`;
       const { status, json } = await request(ch, 'GET', query, undefined, baseV2());
       if (status !== 200 || !Array.isArray(json?.conversations)) return null;
-      for (const c of json.conversations) if (c?.id) out.push({ id: String(c.id), updatedAt: parseDate(c.updated_at), ...(Array.isArray(c.tags) ? { tags: tagNames(c.tags) } : {}) });
+      let fresh = 0;
+      for (const c of json.conversations) {
+        if (!c?.id || known.has(String(c.id))) continue;
+        known.add(String(c.id));
+        fresh++;
+        out.push({ id: String(c.id), updatedAt: parseDate(c.updated_at), ...(Array.isArray(c.tags) ? { tags: tagNames(c.tags) } : {}) });
+      }
       if (json.conversations.length < 60) break;
+      // Pancake a veces repite la misma página en vez de pasar a la siguiente: entonces se sigue desde la hora del chat más viejo ya visto.
+      if (!fresh) {
+        const oldest = Math.min(...out.map((c) => c.updatedAt?.getTime() ?? Infinity));
+        if (stuck || !Number.isFinite(oldest)) break;
+        stuck = true; top = new Date(oldest); last = '';
+        continue;
+      }
+      stuck = false;
       last = String(json.conversations.at(-1)?.id ?? '');
       if (!last) break;
     }

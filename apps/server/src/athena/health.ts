@@ -1,6 +1,6 @@
 // Athena · salud: cuánto ha gastado hoy la IA frente al límite, y qué líneas dejaron de leerse.
 import { db } from '../db/db.ts';
-import { startOfLocalDay } from '../core/time.ts';
+import { localParts, startOfLocalDay } from '../core/time.ts';
 import { balanceAlert, balanceOf } from '../core/ai-balance.ts';
 import type { AiBalance } from '../core/ai-balance.ts';
 
@@ -68,6 +68,8 @@ export interface Health {
   warnings: string[];
   /** Los mismos avisos con una clave fija cada uno, para saber cuáles ya se enviaron. */
   alerts: { key: string; text: string }[];
+  /** Avisos de silencio que ahora no se pueden comprobar (es de noche o casi nadie escribe): si ya se avisaron, no se dan por resueltos. */
+  unsure: string[];
 }
 
 export async function spendOf(companyId: string): Promise<{ spendTodayUsd: number; budgetUsd: number; overBudget: boolean }> {
@@ -120,6 +122,84 @@ export async function speedOf(companyId: string): Promise<{ all: Speed; lines: S
   };
 }
 
+// ── Silencio: la lectura no da error, pero los clientes dejaron de aparecer ──
+/** Cuánto silencio hace falta para avisar. */
+const SILENCE_MIN = 20;
+/** Horas del día (de la empresa) en que se avisa: de madrugada es normal que casi nadie escriba. */
+const silenceHours = (): [number, number] => {
+  const m = /^(\d{1,2})-(\d{1,2})$/.exec(process.env.ATHENA_SILENCE_HOURS ?? '');
+  return m ? [Number(m[1]), Number(m[2])] : [7, 22];
+};
+/** ¿Casi no entró nada frente a lo esperado? Con pocos mensajes esperados se exige que no haya entrado prácticamente ninguno. */
+const almostNone = (seen: number, expected: number) => seen <= expected * (expected >= 40 ? 0.1 : 0.05);
+
+/** `callado`: hay que avisar. `bien`: están entrando mensajes. `sin_dato`: a esta hora, o con tan pocos mensajes, no se puede saber. */
+export interface Silence { key: string; state: 'callado' | 'bien' | 'sin_dato'; text: string }
+
+/** Lo que suele entrar en cada línea que se está leyendo: las seis horas anteriores a la ventana, y la misma hora de los otros días. */
+interface Usual { at: number; timezone: string; lines: { id: string; name: string; before: number }[]; days: { id: string; day: number; n: number }[] }
+const usualKnown = new Map<string, Usual>();
+/** Cambia despacio y cuesta contarlo, así que se recuerda diez minutos. */
+const USUAL_MS = 10 * 60_000;
+export function forgetUsual(): void { usualKnown.clear(); }
+async function usualOf(companyId: string, now: Date): Promise<Usual> {
+  const known = usualKnown.get(companyId);
+  if (known && Math.abs(now.getTime() - known.at) < USUAL_MS) return known;
+  const from = (minutes: number) => new Date(now.getTime() - minutes * 60_000);
+  const [lines, days, company] = await Promise.all([
+    db.query<Usual['lines'][number]>(
+      `SELECT l.id, coalesce(nullif(l.name, ''), l.pancake_page_id) AS name, coalesce(x.n, 0)::int AS before
+         FROM athena_lines l LEFT JOIN (
+           SELECT c.line_id, count(*) AS n FROM athena_messages m JOIN athena_conversations c ON c.id = m.conversation_id AND NOT c.is_test
+            WHERE m.company_id = $1 AND m.role = 'cliente' AND m.created_at > $2 AND m.created_at <= $3 GROUP BY 1) x ON x.line_id = l.id
+        WHERE l.company_id = $1 AND l.shadow_enabled AND l.pancake_token IS NOT NULL`,
+      [companyId, from(SILENCE_MIN * 19), from(SILENCE_MIN)]),
+    // Una hora alrededor de la ventana, para que no dependa de un minuto suelto.
+    db.query<Usual['days'][number]>(
+      `SELECT c.line_id AS id, d.day, count(*)::int AS n FROM generate_series(1, 7) AS d(day)
+         JOIN athena_messages m ON m.company_id = $1 AND m.role = 'cliente' AND m.created_at > $2::timestamptz - d.day * interval '24 hours' - interval '40 minutes'
+          AND m.created_at <= $2::timestamptz - d.day * interval '24 hours' + interval '20 minutes'
+         JOIN athena_conversations c ON c.id = m.conversation_id AND NOT c.is_test
+         JOIN athena_lines l ON l.id = c.line_id AND l.shadow_enabled AND l.pancake_token IS NOT NULL GROUP BY 1, 2`, [companyId, now]),
+    db.query<{ timezone: string }>(`SELECT timezone FROM core_companies WHERE id = $1`, [companyId]),
+  ]);
+  const usual = { at: now.getTime(), timezone: company.rows[0]?.timezone || 'America/Bogota', lines: lines.rows, days: days.rows };
+  usualKnown.set(companyId, usual);
+  return usual;
+}
+
+/**
+ * ¿Olympo dejó de ver mensajes de clientes? Compara los últimos 20 minutos con lo que suele entrar: lo menor entre el ritmo de
+ * las seis horas anteriores y el de los otros días a esta misma hora. Así no avisa porque anocheció ni porque hoy hay menos pauta.
+ * Se mira la empresa completa y, aparte, las líneas muy grandes: en una línea pequeña, veinte minutos sin mensajes es normal.
+ */
+export async function silenceOf(companyId: string, now = new Date()): Promise<Silence[]> {
+  const usual = await usualOf(companyId, now);
+  const { rows: lately } = await db.query<{ id: string; seen: number }>(
+    `SELECT c.line_id AS id, count(*)::int AS seen FROM athena_messages m JOIN athena_conversations c ON c.id = m.conversation_id AND NOT c.is_test AND c.line_id IS NOT NULL
+      WHERE m.company_id = $1 AND m.role = 'cliente' AND m.created_at > $2 AND m.created_at <= $3 GROUP BY 1`,
+    [companyId, new Date(now.getTime() - SILENCE_MIN * 60_000), now]);
+  const seenIn = new Map(lately.map((r) => [r.id, r.seen]));
+  const hour = localParts(usual.timezone, now).hour;
+  const [open, close] = silenceHours();
+  const judge = (key: string, where: string, ids: Set<string> | null, min: number): Silence => {
+    const mine = usual.lines.filter((r) => !ids || ids.has(r.id));
+    const seen = mine.reduce((n, r) => n + (seenIn.get(r.id) ?? 0), 0);
+    const days = new Map<number, number>();
+    for (const r of usual.days) if (!ids || ids.has(r.id)) days.set(r.day, (days.get(r.day) ?? 0) + r.n);
+    const sameHour = days.size >= 2 ? [...days.values()].reduce((a, b) => a + b, 0) / days.size / 3 : 0;
+    const expected = Math.min(mine.reduce((n, r) => n + r.before, 0) / 18, sameHour);
+    const low = almostNone(seen, expected);
+    if (expected < min || hour < open || hour >= close) return { key, state: seen >= 3 && !low ? 'bien' : 'sin_dato', text: '' };
+    if (!low) return { key, state: 'bien', text: '' };
+    return { key, state: 'callado', text: `Olympo casi no está viendo mensajes de clientes${where}: en los últimos ${SILENCE_MIN} minutos ${seen === 1 ? 'entró 1' : `entraron ${seen}`} y a esta hora suelen entrar unos ${Math.round(expected)}. Revisa en Pancake si hay chats sin responder. Si los hay, Pancake los está entregando tarde: Athena los responde apenas lleguen.` };
+  };
+  const all = judge('silencio', '', null, 15);
+  const lines = usual.lines.map((r) => judge(`silencio:${r.id}`, ` en la línea «${r.name}»`, new Set([r.id]), 50));
+  // Si está callada la empresa completa, un solo aviso: no uno por cada línea.
+  return [all, ...(all.state === 'callado' ? lines.map((l) => ({ ...l, state: 'sin_dato' as const, text: '' })) : lines)];
+}
+
 export async function healthOf(companyId: string): Promise<Health> {
   const spend = await spendOf(companyId);
   const { rows } = await db.query<{ id: string; name: string; page: string; error_for: number | null; unread_for: number | null; status: string; live: boolean }>(
@@ -139,6 +219,9 @@ export async function healthOf(companyId: string): Promise<Health> {
   }
   const warnings = lines.map((l) => l.problem);
   const alerts = lines.map((l) => ({ key: `linea:${l.id}`, text: l.problem }));
+  // La lectura no falla, pero los clientes dejaron de aparecer.
+  const silence = await silenceOf(companyId);
+  for (const s of silence) if (s.state === 'callado') { warnings.push(s.text); alerts.push({ key: s.key, text: s.text }); }
   // La IA caída solo importa donde Athena responde en vivo.
   const down = rows.some((l) => l.live) ? aiAlert() : null;
   if (down) { warnings.unshift(down.text); alerts.unshift(down); }
@@ -173,5 +256,5 @@ export async function healthOf(companyId: string): Promise<Health> {
   if (spend.overBudget) warnings.unshift(`Se alcanzó el límite de gasto de la IA de hoy (${money(spend.spendTodayUsd)} de ${money(spend.budgetUsd)}): Athena dejó de responder y pasa los chats a una persona hasta mañana. Puedes subir el límite en Ajustes de Athena → Ventas y pedidos.`);
   else if (spend.budgetUsd > 0 && spend.spendTodayUsd >= spend.budgetUsd * 0.8) warnings.unshift(`La IA va en ${money(spend.spendTodayUsd)} de los ${money(spend.budgetUsd)} del límite de hoy. Al llegar al límite Athena deja de responder.`);
   if (warnings.length > before) alerts.unshift({ key: spend.overBudget ? 'gasto:limite' : 'gasto:80', text: warnings[0] });
-  return { ...spend, balance, lines, warnings, alerts };
+  return { ...spend, balance, lines, warnings, alerts, unsure: silence.filter((s) => s.state === 'sin_dato').map((s) => s.key) };
 }
