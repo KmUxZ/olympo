@@ -9,6 +9,7 @@ import { checkAddress, composeAddress } from '../hermes/address.ts';
 import { createOrder, inspectOrder, parseOrder } from '../hermes/routes.ts';
 import { aiReady, complaintByWords, looksLikeComplaint, replyWithAI, replyWithScript } from './brain.ts';
 import { MAX_SEEN_PHOTOS } from './brain.ts';
+import { lightPhotos } from './light-photos.ts';
 import type { CatalogPhoto, Knowledge, Tools, Turn } from './brain.ts';
 import { categoriesOf, isMobile, missingForForm, nameProblem, contactPhoneProblem, sendSale } from './form-orders.ts';
 import type { FormConfig } from './form-orders.ts';
@@ -288,14 +289,14 @@ async function askAI(companyId: string, ...args: AfterClient<Parameters<typeof r
 async function catalogRefs(companyId: string, history: Turn[], lineId: string | null = null): Promise<CatalogPhoto[]> {
   const last = history.at(-1);
   if (!last || last.role !== 'cliente' || !last.photos?.length) return [];
-  const { rows } = await db.query<CatalogPhoto>(
-    `SELECT name, mime, data FROM (
-       SELECT p.name, p.created_at AS product_at, i.mime, i.data, row_number() OVER (PARTITION BY p.id ORDER BY i.created_at) AS n
+  const { rows } = await db.query<{ id: string; name: string }>(
+    `SELECT id, name FROM (
+       SELECT p.name, p.created_at AS product_at, i.id, row_number() OVER (PARTITION BY p.id ORDER BY i.created_at) AS n
          FROM athena_products p JOIN athena_images i ON i.product_id = p.id WHERE p.company_id = $1 AND p.active AND ${IN_LINE}) x
       WHERE n <= 2 ORDER BY product_at, n LIMIT 6`,
     [companyId, lineId],
   );
-  return rows;
+  return lightPhotos(companyId, rows);
 }
 
 export async function addMessage(c: { id: string; company_id: string }, role: 'cliente' | 'athena' | 'persona' | 'sistema', body: string, sender = '', meta: Record<string, unknown> = {}): Promise<void> {
@@ -1215,12 +1216,13 @@ async function deliver(c: Conversation, since: Date): Promise<void> {
     if (ch && c.external_id) {
       if (isPhotos) {
         const ids = (m.meta.images ?? []).slice(0, LIVE_PHOTOS);
-        const stored = (await db.query<{ id: string; mime: string; data: string }>(`SELECT id, mime, data FROM athena_images WHERE company_id = $1 AND id = ANY($2::uuid[])`, [c.company_id, ids])).rows;
+        const stored = (await db.query<{ id: string; mime: string }>(`SELECT id, mime FROM athena_images WHERE company_id = $1 AND id = ANY($2::uuid[])`, [c.company_id, ids])).rows;
+        const dataOf = (table: 'athena_images' | 'athena_videos', id: string) => async () => (await db.query<{ data: string }>(`SELECT data FROM ${table} WHERE company_id = $1 AND id = $2`, [c.company_id, id])).rows[0]?.data ?? null;
         let sent = 0;
         let together = 0, apart = 0;
         const began = Date.now();
         let last: pancake.SendResult = { ok: false, error: 'El producto ya no tiene esas fotos' };
-        const photos = ids.map((id) => stored.find((x) => x.id === id)).filter((x) => !!x);
+        const photos = ids.map((id) => stored.find((x) => x.id === id)).filter((x) => !!x).map((x) => ({ ...x, load: dataOf('athena_images', x.id) }));
         // Varias fotos por mensaje: de a una, 35 fotos tardan minutos en llegar y frenan los demás chats de la página.
         for (let i = 0; i < photos.length; i += photosPerMessage()) {
           const out = await pancake.replyPhotos(ch, c.external_id, photos.slice(i, i + photosPerMessage()));
@@ -1232,9 +1234,9 @@ async function deliver(c: Conversation, since: Date): Promise<void> {
         await db.query(`UPDATE athena_messages SET meta = meta || $2::jsonb WHERE id = $1`, [m.id, JSON.stringify({ photoSend: { together, apart, seconds: Math.round((Date.now() - began) / 1000) } })]);
         // Los videos van después de las fotos y de a uno: cada uno pesa varios megas.
         for (const id of (m.meta.videos ?? []).slice(0, 2)) {
-          const video = (await db.query<{ mime: string; data: string }>(`SELECT mime, data FROM athena_videos WHERE company_id = $1 AND id = $2`, [c.company_id, id])).rows[0];
+          const video = (await db.query<{ mime: string }>(`SELECT mime FROM athena_videos WHERE company_id = $1 AND id = $2`, [c.company_id, id])).rows[0];
           if (!video) continue;
-          last = await pancake.replyVideo(ch, c.external_id, video.mime, video.data);
+          last = await pancake.replyVideo(ch, c.external_id, { id, mime: video.mime, load: dataOf('athena_videos', id) });
           if (last.ok) sent++;
         }
         res = sent ? { ok: true } : last;
